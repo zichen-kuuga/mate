@@ -1,0 +1,3 @@
+[submodule "3rdparty/mutlass"]
+	path = 3rdparty/mutlass
+	url = git@sh-code.mthreads.com:sw/mutlass.git
