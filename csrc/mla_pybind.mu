@@ -1,0 +1,216 @@
+#include <mutlass/device_kernel.h>
+#include <torch/all.h>
+#include <torch/torch.h>
+#include <torch_musa/csrc/core/MUSAGuard.h>
+
+#include "collective/fmha_collective_epilogue.hpp"
+#include "collective/fmha_fusion.hpp"
+#include "collective/fmha_mla_collective_tme_warpspecialized.hpp"
+#include "kernel/mla_kernel_tme_warpspecialzed.hpp"
+#include "pytorch_extention_utils.hpp"
+#include "utils/macros.hpp"
+using namespace mute;
+
+template <typename Element, typename ElementO, bool IsCausal>
+void dispatch_mla_kernel(
+    at::Tensor q_nope, at::Tensor q_pe, at::Tensor ckv, at::Tensor kpe, at::Tensor out,
+    at::Tensor softmax_lse, at::Tensor page_table, at::Tensor kv_len,
+
+    float sm_scale, int batch, int page_count, int page_size, int head_num_q, int head_dim_ckv,
+    int head_dim_kpe, int seqlen_q, int64_t q_nope_stride_batch, int64_t q_nope_stride_num_heads,
+    int64_t q_pe_stride_batch, int64_t q_pe_stride_num_heads, int64_t ckv_stride_page_num,
+    int64_t ckv_stride_num_heads, int64_t kpe_stride_page_num, int64_t kpe_stride_num_heads,
+    int32_t pt_stride_batch, int64_t o_stride_batch, int64_t o_stride_num_heads,
+    int32_t lse_stride_batch, int32_t lse_stride_num_heads) {
+  // unused q_stride_seqlen,
+  auto stride_q_nope =
+      make_stride(q_nope_stride_num_heads, _1{}, make_stride(_0{}, q_nope_stride_batch));
+  auto stride_q_pe = make_stride(q_pe_stride_num_heads, _1{}, make_stride(_0{}, q_pe_stride_batch));
+  auto stride_ckv = make_stride(ckv_stride_num_heads, _1{}, make_stride(_0{}, ckv_stride_page_num));
+  auto stride_kpe = make_stride(kpe_stride_num_heads, _1{}, make_stride(_0{}, kpe_stride_page_num));
+  auto stride_pt = make_stride(pt_stride_batch, _1{});
+  auto stride_o = make_stride(o_stride_num_heads, _1{}, make_stride(_0{}, o_stride_batch));
+  auto stride_lse = make_stride(_1{}, make_stride(lse_stride_num_heads, lse_stride_batch));
+
+  using StrideQ = decltype(stride_q_nope);
+  // using StrideQPe = decltype(stride_q_pe);
+  using StrideC = decltype(stride_ckv);
+  // using StrideKPe = decltype(stride_kpe);
+  using StrideO = decltype(stride_o);
+  using StrideLse = decltype(stride_lse);
+
+  // CTA_Q, CTA_KV, D_QK, D_VO
+  // using TileShape = Shape<Int<CTA_Q>, Int<CTA_K>, Shape<Int<Latent>, Int<Rope>>>;
+  using TileShape = Shape<_32, _64, Shape<_512, _64>>;
+
+  using Fusion = conditional_t<IsCausal, mutlass::fmha::collective::CausalFusion<false, true>,
+                               mutlass::fmha::collective::DefaultFusion<false>>;
+
+  using CollectiveMainloop =
+      mutlass::fmha::collective::FmhaMlaMainloopTmeWarpSpecializedV2<Element, float, TileShape,
+                                                                     StrideQ, StrideC, Fusion>;
+
+  using CollectiveEpilogue =
+      mutlass::fmha::collective::FmhaFwdEpilogue<Element, float, Shape<_32, _512>, StrideO,
+                                                 StrideLse>;
+
+  using MlaKernel =
+      mutlass::fmha::kernel::MlaKernelTmeWarpSpecialized<CollectiveMainloop, CollectiveEpilogue>;
+
+  using ProblemShapeType = typename MlaKernel::ProblemShape;
+  ProblemShapeType problem_shape = make_shape(
+      seqlen_q, page_size, make_shape(head_dim_ckv, head_dim_kpe), head_num_q, page_count, batch);
+  typename MlaKernel::CollectiveMainloop::Fusion::Arguments fusion;
+  int head_num_kv = 1;
+  mutlass::FastDivmod divmod_hr(head_num_q / head_num_kv);
+  fusion.fast_divmod_hr = divmod_hr;
+
+  typename MlaKernel::Arguments arguments{
+      problem_shape,
+      {static_cast<Element*>(q_nope.data_ptr()), stride_q_nope,
+       static_cast<Element*>(q_pe.data_ptr()), stride_q_pe, static_cast<Element*>(ckv.data_ptr()),
+       stride_ckv, static_cast<Element*>(kpe.data_ptr()), stride_kpe,
+       static_cast<int*>(page_table.data_ptr()), stride_pt, static_cast<int*>(kv_len.data_ptr()),
+       sm_scale, fusion},
+      {
+          static_cast<ElementO*>(out.data_ptr()),
+          stride_o,
+          static_cast<float*>(softmax_lse.data_ptr()),
+          stride_lse,
+      },
+  };
+
+  musaStream_t stream = at::musa::getCurrentMUSAStream();
+  typename MlaKernel::Params params = MlaKernel::to_underlying_arguments(arguments);
+  int num_splits = 1;
+
+  dim3 grid_dim{static_cast<uint32_t>(ceil_div(head_num_q * seqlen_q, get<0>(TileShape{}))),
+                static_cast<uint32_t>(num_splits), static_cast<uint32_t>(get<5>(problem_shape))};
+  mutlass::device_kernel<MlaKernel>
+      <<<grid_dim, MlaKernel::MaxThreadsPerBlock, MlaKernel::SharedStorageSize, stream>>>(params);
+  MUSA_CHECK(musaGetLastError());
+}
+
+std::tuple<at::Tensor, at::Tensor> mla(at::Tensor q_nope, at::Tensor q_pe, at::Tensor ckv,
+                                       at::Tensor kpe,
+                                       at::Tensor page_table,  // (batch, max_num_pages) int32
+                                       at::Tensor kv_len,      // (batch) int32
+                                       double sm_scale, std::optional<at::Tensor> out_,
+                                       std::optional<at::Tensor> lse_, bool is_causal) {
+  musaDeviceProp dprops;
+  MUSA_CHECK(musaGetDeviceProperties(&dprops, q_nope.device().index()));
+  TORCH_CHECK(dprops.major >= 3, "mla only supports MP31 GPUs or newer.");
+
+  auto q_type = q_nope.scalar_type();
+
+  const int batch = kv_len.size(0);
+  int seqlen_q = q_nope.size(1);
+  int head_num_q = q_nope.size(-2);
+  int head_dim_ckv = q_nope.size(-1);
+  int head_dim_kpe = q_pe.size(-1);
+  int page_size = ckv.size(1);
+  int page_count = ckv.size(0);
+
+  auto opts = q_nope.options();
+  auto out_type = q_type;
+  at::Tensor out;
+  if (out_.has_value()) {
+    out = out_.value();
+  } else {
+    out = torch::empty({batch, seqlen_q, head_num_q, head_dim_ckv}, opts.dtype(out_type));
+  }
+
+  auto lse_type = at::ScalarType::Float;
+  at::Tensor lse;
+  if (lse_.has_value()) {
+    lse = lse_.value();
+  } else {
+    lse = torch::empty({batch, seqlen_q, head_num_q}, opts.dtype(lse_type));
+  }
+
+  TORCH_CHECK(page_size == 64, "page size only support 64 now");
+  TORCH_CHECK(head_dim_ckv == 512, "head dim ckv only support 512 now");
+  TORCH_CHECK(head_dim_kpe == 64, "head dim kpe only support 64 now");
+
+  TORCH_CHECK(q_type == at::ScalarType::Half || q_type == at::ScalarType::BFloat16,
+              "mla only supports fp16 and bf16 data type");
+  TORCH_CHECK(
+      q_pe.scalar_type() == q_type && ckv.scalar_type() == q_type && kpe.scalar_type() == q_type,
+      "input tensor must have the same dtype");
+  TORCH_CHECK(out.scalar_type() == out_type,
+              "For FP16/BF16 input, output must have the same dtype as inputs");
+  TORCH_CHECK(lse.scalar_type() == lse_type, "lse must have dtype float");
+  TORCH_CHECK(page_table.scalar_type() == at::ScalarType::Int &&
+                  kv_len.scalar_type() == at::ScalarType::Int,
+              "page_table and kv_len must have dtype int32");
+
+  CHECK_SHAPE(q_nope, batch, seqlen_q, head_num_q, head_dim_ckv);
+  CHECK_SHAPE(q_pe, batch, seqlen_q, head_num_q, head_dim_kpe);
+  CHECK_SHAPE(ckv, page_count, page_size, head_dim_ckv);
+  CHECK_SHAPE(kpe, page_count, page_size, head_dim_kpe);
+  CHECK_SHAPE(out, batch, seqlen_q, head_num_q, head_dim_ckv);
+  CHECK_SHAPE(lse, batch, seqlen_q, head_num_q);
+  CHECK_SHAPE(kv_len, batch);
+  TORCH_CHECK(page_table.size(0) == batch, "page_table size(0) must equal batch size");
+
+  TORCH_CHECK(q_nope.stride(-1) == 1, "Input tensor must have contiguous last dimension");
+  TORCH_CHECK(q_pe.stride(-1) == 1, "Input tensor must have contiguous last dimension");
+  TORCH_CHECK(ckv.stride(-1) == 1, "Input tensor must have contiguous last dimension");
+  TORCH_CHECK(kpe.stride(-1) == 1, "Input tensor must have contiguous last dimension");
+  TORCH_CHECK(page_table.stride(-1) == 1, "Input tensor must have contiguous last dimension");
+  TORCH_CHECK(kv_len.stride(-1) == 1, "Input tensor must have contiguous last dimension");
+  TORCH_CHECK(out.stride(-1) == 1, "Output tensor must have contiguous last dimension");
+
+  CHECK_DEVICE(q_nope);
+  CHECK_DEVICE(q_pe);
+  CHECK_DEVICE(ckv);
+  CHECK_DEVICE(kpe);
+  CHECK_DEVICE(page_table);
+  CHECK_DEVICE(kv_len);
+  CHECK_DEVICE(out);
+
+  const at::musa::OptionalMUSAGuard device_guard(device_of(q_nope));
+
+#define LAUNCH_KERNEL(QKV_TYPE, OUT_TYPE, IS_CAUSAL)                                       \
+  [&] {                                                                                    \
+    dispatch_mla_kernel<QKV_TYPE, OUT_TYPE, IS_CAUSAL>(                                    \
+        q_nope, q_pe, ckv, kpe, out, lse, page_table, kv_len, sm_scale, batch, page_count, \
+        page_size, head_num_q, head_dim_ckv, head_dim_kpe, seqlen_q, q_nope.stride(0),     \
+        q_nope.stride(2), q_pe.stride(0), q_pe.stride(2), ckv.stride(0), ckv.stride(1),    \
+        kpe.stride(0), kpe.stride(1), page_table.stride(0), out.stride(0), out.stride(2),  \
+        lse.stride(0), lse.stride(2));                                                     \
+  }()
+
+  if (q_type == at::ScalarType::Half) {
+    if (is_causal) {
+      LAUNCH_KERNEL(mutlass::half_t, mutlass::half_t, true);
+    } else {
+      LAUNCH_KERNEL(mutlass::half_t, mutlass::half_t, false);
+    }
+  } else if (q_type == at::ScalarType::BFloat16) {
+    if (is_causal) {
+      LAUNCH_KERNEL(mutlass::bfloat16_t, mutlass::bfloat16_t, true);
+    } else {
+      LAUNCH_KERNEL(mutlass::bfloat16_t, mutlass::bfloat16_t, false);
+    }
+  }
+
+  return {out, lse};
+}
+
+TORCH_LIBRARY_FRAGMENT(mate, m) {
+  m.def(
+      "mla("
+      "Tensor q_nope,"
+      "Tensor q_pe,"
+      "Tensor ckv,"
+      "Tensor kpe,"
+      "Tensor page_table,"
+      "Tensor kv_len,"
+      "float sm_scale,"
+      "Tensor? out_ = None,"
+      "Tensor? lse_ = None,"
+      "bool is_causal = False) -> (Tensor, Tensor)");
+}
+
+TORCH_LIBRARY_IMPL(mate, PrivateUse1, m) { m.impl("mla", &mla); }
