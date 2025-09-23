@@ -281,8 +281,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> fmha_fwd(
     CHECK_SHAPE(page_table, batch_size_k, max_num_pages_per_seq);
   }
 
-  TORCH_CHECK(seqused_q_.has_value() == false && seqused_k_.has_value() == false,
-              "mha not supported Specified seqused_q_ and seqused_k_ yet");
+  TORCH_CHECK(seqused_q_.has_value() == false, "mha not supported Specified seqused_q_ yet");
   if (seqused_q_.has_value()) {
     auto seqused_q = seqused_q_.value();
     TORCH_CHECK(seqused_q.dtype() == torch::kInt32, "seqused_q must have dtype int32");
@@ -353,8 +352,8 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> fmha_fwd(
                    /*p_dropout=*/0.f, softmax_scale, window_size_left, window_size_right,
                    attention_chunk, softcap, sm_margin);
 
-  params.lse_batch_stride = is_varlen ? 0 : softmax_lse.stride(0);
-  params.lse_head_stride = is_varlen ? softmax_lse.stride(0) : softmax_lse.stride(1);
+  params.lse_batch_stride = is_varlen_q ? 0 : softmax_lse.stride(0);
+  params.lse_head_stride = is_varlen_q ? softmax_lse.stride(0) : softmax_lse.stride(1);
   params.is_varlen_q = is_varlen_q;
   params.is_varlen_k = is_varlen_k;
   params.total_q = total_q;
@@ -466,6 +465,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> fmha_fwd(
     params.rotary_dim = 0;
   }
 
+  TORCH_CHECK(kv_batch_idx_.has_value() == false, "mha not supported kv_batch_idx_ yet");
   if (kv_batch_idx_.has_value()) {
     auto kv_batch_idx = kv_batch_idx_.value();
     CHECK_DEVICE(kv_batch_idx);

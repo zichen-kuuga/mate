@@ -186,7 +186,7 @@ void fmha_paged_kernel_launcher(Flash_fwd_params params) {
           stride_v,
           static_cast<int*>(params.page_table),
           stride_pt,
-          static_cast<int*>(params.kv_batch_idx),  // TODO: stride?
+          static_cast<int*>(params.seqused_k),
           params.scale_softmax,
           params.page_size,
           params.num_pages,

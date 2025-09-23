@@ -306,8 +306,8 @@ def test_varlen_with_paged_kv(
         None,
         None,
         None,
-        None,
-        kv_lens,  # cache_batch_idx
+        kv_lens,  # cache_seqlens
+        None,  # cache_batch_idx
         None,
         block_tables,  # page_table
         None,  # cu_query_lens
