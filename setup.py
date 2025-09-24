@@ -53,9 +53,15 @@ try:
 finally:
     os.chdir(current_dir)
 
-instantiations_dir = os.path.abspath("csrc/instantiations")
+# instantiations_dir = os.path.abspath("csrc/instantiations")
+# instantiation_files = glob.glob(os.path.join(instantiations_dir, "*.mu"))
+
+instantiations_dir = os.path.join("csrc", "instantiations")
 instantiation_files = glob.glob(os.path.join(instantiations_dir, "*.mu"))
+instantiation_files = [f.replace(os.sep, "/") for f in instantiation_files]
+
 kernel_sources.extend(instantiation_files)
+# include_path.extend(["csrc/instantiations", "csrc"])
 include_path.append(os.path.abspath("csrc"))
 
 ext_modules.append(
