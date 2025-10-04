@@ -7,8 +7,9 @@
 #include "collective/fmha_fusion.hpp"
 #include "collective/fmha_mla_collective_tme_warpspecialized.hpp"
 #include "kernel/mla_kernel_tme_warpspecialzed.hpp"
-#include "pytorch_extention_utils.hpp"
-#include "utils/macros.hpp"
+#include "mate_utils.muh"
+#include "torch_utils.hpp"
+
 using namespace mute;
 
 template <typename Element, typename ElementO, bool IsCausal>
@@ -88,7 +89,7 @@ void dispatch_mla_kernel(
                 static_cast<uint32_t>(num_splits), static_cast<uint32_t>(get<5>(problem_shape))};
   mutlass::device_kernel<MlaKernel>
       <<<grid_dim, MlaKernel::MaxThreadsPerBlock, MlaKernel::SharedStorageSize, stream>>>(params);
-  MUSA_CHECK(musaGetLastError());
+  MATE_MUSA_RUNTIME_CHECK(musaGetLastError());
 }
 
 std::tuple<at::Tensor, at::Tensor> mla(at::Tensor q_nope, at::Tensor q_pe, at::Tensor ckv,
@@ -98,7 +99,7 @@ std::tuple<at::Tensor, at::Tensor> mla(at::Tensor q_nope, at::Tensor q_pe, at::T
                                        double sm_scale, std::optional<at::Tensor> out_,
                                        std::optional<at::Tensor> lse_, bool is_causal) {
   musaDeviceProp dprops;
-  MUSA_CHECK(musaGetDeviceProperties(&dprops, q_nope.device().index()));
+  MATE_MUSA_RUNTIME_CHECK(musaGetDeviceProperties(&dprops, q_nope.device().index()));
   TORCH_CHECK(dprops.major >= 3, "mla only supports MP31 GPUs or newer.");
 
   auto q_type = q_nope.scalar_type();
@@ -161,13 +162,13 @@ std::tuple<at::Tensor, at::Tensor> mla(at::Tensor q_nope, at::Tensor q_pe, at::T
   TORCH_CHECK(kv_len.stride(-1) == 1, "Input tensor must have contiguous last dimension");
   TORCH_CHECK(out.stride(-1) == 1, "Output tensor must have contiguous last dimension");
 
-  CHECK_DEVICE(q_nope);
-  CHECK_DEVICE(q_pe);
-  CHECK_DEVICE(ckv);
-  CHECK_DEVICE(kpe);
-  CHECK_DEVICE(page_table);
-  CHECK_DEVICE(kv_len);
-  CHECK_DEVICE(out);
+  CHECK_MUSA(q_nope);
+  CHECK_MUSA(q_pe);
+  CHECK_MUSA(ckv);
+  CHECK_MUSA(kpe);
+  CHECK_MUSA(page_table);
+  CHECK_MUSA(kv_len);
+  CHECK_MUSA(out);
 
   const at::musa::OptionalMUSAGuard device_guard(device_of(q_nope));
 

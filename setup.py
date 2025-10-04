@@ -6,8 +6,28 @@ from typing import List
 
 from torch_musa.utils.musa_extension import MUSAExtension, BuildExtension
 
+
+mate_sources = []
+mate_libraries = []
+mate_link_path = []
 ext_modules: List[Extension] = []
 
+# setup musa path
+musa_path_default = "/usr/local/musa"
+musa_path = os.environ.get("MUSA_PATH", musa_path_default)
+
+if not os.path.exists(musa_path):
+    raise EnvironmentError(f"MUSA_PATH {musa_path} does not exist!")
+
+musa_lib_path = os.path.join(musa_path, "lib")
+if not os.path.exists(musa_lib_path):
+    raise EnvironmentError(f"MUSA lib path {musa_lib_path} does not exist!")
+
+# setup mudnn
+mate_link_path.extend([musa_lib_path])
+mate_libraries.extend(["mudnn"])
+
+# flags
 mcc_flags = [
     "-Od3",
     "-O2",
@@ -34,11 +54,33 @@ cxx_flags = [
     "-DPy_LIMITED_API=0x03090000",
 ]
 
+# common source
+mate_sources.extend(["csrc/torch_bindings.cpp"])
+
+# gemm source
+mate_sources.extend(
+    [
+        "csrc/batch_gemm_fp8_pybind.mu",
+        "csrc/batch_gemm_fp8.mu",
+        "csrc/gemm_fp8_groupwise_pybind.mu",
+        "csrc/gemm_fp8_groupwise.mu",
+        "csrc/group_gemm_fp8_groupwise_deepgemm_pybind.mu",
+        "csrc/group_gemm_fp8_groupwise_deepgemm.mu",
+    ]
+)
+
+# gemm mubin source
+mp31_gemm_mubin_src_dir = os.path.join("csrc", "mubin", "mp31", "gemm")
+mp31_gemm_mubin = glob.glob(os.path.join(mp31_gemm_mubin_src_dir, "*.cpp"))
+mate_sources.extend(mp31_gemm_mubin)
+
 # mla
-kernel_sources = [
-    "csrc/mla_pybind.mu",
-    "csrc/fmha_pybind.mu",
-]
+mate_sources.extend(
+    [
+        "csrc/mla_pybind.mu",
+        "csrc/fmha_pybind.mu",
+    ]
+)
 
 include_path = [
     os.path.abspath("3rdparty/mutlass/include"),
@@ -46,29 +88,29 @@ include_path = [
 ]
 
 # fmha
-current_dir = os.getcwd()
-try:
-    os.chdir(os.path.join(current_dir, "csrc"))
-    os.system(f"{sys.executable} -m generate_kernels")
-finally:
-    os.chdir(current_dir)
-
-# instantiations_dir = os.path.abspath("csrc/instantiations")
-# instantiation_files = glob.glob(os.path.join(instantiations_dir, "*.mu"))
-
 instantiations_dir = os.path.join("csrc", "instantiations")
+# instantiations_dir = os.path.abspath("csrc/instantiations")
+if not os.path.exists(instantiations_dir):
+    current_dir = os.getcwd()
+    try:
+        os.chdir(os.path.join(current_dir, "csrc"))
+        os.system(f"{sys.executable} -m generate_kernels")
+    finally:
+        os.chdir(current_dir)
+
 instantiation_files = glob.glob(os.path.join(instantiations_dir, "*.mu"))
 instantiation_files = [f.replace(os.sep, "/") for f in instantiation_files]
 
-kernel_sources.extend(instantiation_files)
-# include_path.extend(["csrc/instantiations", "csrc"])
-include_path.append(os.path.abspath("csrc"))
+mate_sources.extend(instantiation_files)
+# include_path.append(os.path.abspath("csrc"))
 
 ext_modules.append(
     MUSAExtension(
         name="mate._C",
-        sources=kernel_sources,
+        sources=mate_sources,
         include_dirs=include_path,
+        library_dirs=mate_link_path,
+        libraries=mate_libraries,
         extra_compile_args={
             "cxx": cxx_flags,
             "mcc": mcc_flags,

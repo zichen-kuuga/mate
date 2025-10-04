@@ -3,9 +3,9 @@
 #include <torch_musa/csrc/core/MUSAGuard.h>
 
 #include "flash.hpp"
-#include "pytorch_extention_utils.hpp"
+#include "mate_utils.muh"
 #include "static_switch.hpp"
-#include "utils/macros.hpp"
+#include "torch_utils.hpp"
 
 void set_params_fprop(Flash_fwd_params& params,
                       // sizes
@@ -153,7 +153,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> fmha_fwd(
     std::optional<at::Tensor> scheduler_metadata_,  // (b + 1)
     int64_t num_splits, std::optional<bool> pack_gqa_, int64_t sm_margin) {
   musaDeviceProp dprops;
-  MUSA_CHECK(musaGetDeviceProperties(&dprops, q.device().index()));
+  MATE_MUSA_RUNTIME_CHECK(musaGetDeviceProperties(&dprops, q.device().index()));
   TORCH_CHECK(dprops.major >= 3, "Fmha fwd only supports MP31 GPUs or newer.");
 
   Flash_fwd_params params;
@@ -163,9 +163,9 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> fmha_fwd(
   TORCH_CHECK(k.scalar_type() == q_type, "query and key must have the same dtype");
   TORCH_CHECK(v.scalar_type() == q_type, "query and value must have the same dtype");
 
-  CHECK_DEVICE(q);
-  CHECK_DEVICE(k);
-  CHECK_DEVICE(v);
+  CHECK_MUSA(q);
+  CHECK_MUSA(k);
+  CHECK_MUSA(v);
 
   TORCH_CHECK(q.stride(-1) == 1, "Input tensor must have contiguous last dimension");
   TORCH_CHECK(k.stride(-1) == 1, "Input tensor must have contiguous last dimension");
@@ -175,7 +175,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> fmha_fwd(
   const bool paged_KV = page_table_.has_value();
   if (paged_KV) {
     page_table = page_table_.value();
-    CHECK_DEVICE(page_table);
+    CHECK_MUSA(page_table);
     TORCH_CHECK(page_table.dtype() == torch::kInt32, "page_table must have dtype torch.int32");
     TORCH_CHECK(page_table.stride(-1) == 1, "page_table must have contiguous last dimension");
   }
@@ -184,7 +184,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> fmha_fwd(
   bool const is_varlen_q = cu_seqlens_q_.has_value();
   if (is_varlen_q) {
     cu_seqlens_q = cu_seqlens_q_.value();
-    CHECK_DEVICE(cu_seqlens_q);
+    CHECK_MUSA(cu_seqlens_q);
     CHECK_CONTIGUOUS(cu_seqlens_q);
     TORCH_CHECK(cu_seqlens_q.dtype() == torch::kInt32, "cu_seqlens_q must have dtype torch.int32");
     TORCH_CHECK(max_seqlen_q_.has_value(),
@@ -196,7 +196,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> fmha_fwd(
   void* cu_seqlens_k_ptr = nullptr;
   if (is_varlen_k) {
     cu_seqlens_k = cu_seqlens_k_.value();
-    CHECK_DEVICE(cu_seqlens_k);
+    CHECK_MUSA(cu_seqlens_k);
     CHECK_CONTIGUOUS(cu_seqlens_k);
     TORCH_CHECK(cu_seqlens_k.dtype() == torch::kInt32, "cu_seqlens_k must have dtype torch.int32");
     TORCH_CHECK(max_seqlen_k_.has_value(),
@@ -285,14 +285,14 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> fmha_fwd(
   if (seqused_q_.has_value()) {
     auto seqused_q = seqused_q_.value();
     TORCH_CHECK(seqused_q.dtype() == torch::kInt32, "seqused_q must have dtype int32");
-    CHECK_DEVICE(seqused_q);
+    CHECK_MUSA(seqused_q);
     CHECK_CONTIGUOUS(seqused_q);
     CHECK_SHAPE(seqused_q, batch_size);
   }
   if (seqused_k_.has_value()) {
     auto seqused_k = seqused_k_.value();
     TORCH_CHECK(seqused_k.dtype() == torch::kInt32, "seqused_k must have dtype int32");
-    CHECK_DEVICE(seqused_k);
+    CHECK_MUSA(seqused_k);
     CHECK_CONTIGUOUS(seqused_k);
     CHECK_SHAPE(seqused_k, batch_size);
   }
@@ -301,7 +301,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> fmha_fwd(
   if (leftpad_k_.has_value()) {
     auto leftpad_k = leftpad_k_.value();
     TORCH_CHECK(leftpad_k.dtype() == torch::kInt32, "leftpad_k must have dtype int32");
-    CHECK_DEVICE(leftpad_k);
+    CHECK_MUSA(leftpad_k);
     CHECK_CONTIGUOUS(leftpad_k);
     CHECK_SHAPE(leftpad_k, batch_size);
   }
@@ -316,7 +316,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> fmha_fwd(
     TORCH_CHECK(out.scalar_type() == out_type,
                 "For FP16/BF16 input, output must have the same dtype as inputs. For FP8 input, "
                 "output must have dtype BF16");
-    CHECK_DEVICE(out);
+    CHECK_MUSA(out);
     TORCH_CHECK(out.stride(-1) == 1, "Output tensor must have contiguous last dimension");
     if (!is_varlen_q) {
       CHECK_SHAPE(out, batch_size, seqlen_q, num_heads, head_size_v);
@@ -382,7 +382,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> fmha_fwd(
     bool const is_varlen_k_new = cu_seqlens_k_new_.has_value();
     if (is_varlen_k_new) {
       cu_seqlens_k_new = cu_seqlens_k_new_.value();
-      CHECK_DEVICE(cu_seqlens_k_new);
+      CHECK_MUSA(cu_seqlens_k_new);
       CHECK_CONTIGUOUS(cu_seqlens_k_new);
       TORCH_CHECK(cu_seqlens_k_new.dtype() == torch::kInt32,
                   "cu_seqlens_k_new must have dtype torch.int32");
@@ -391,8 +391,8 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> fmha_fwd(
     v_new = v_new_.value();
     TORCH_CHECK(k_new.dtype() == q_type, "k_new must have the same dtype as query");
     TORCH_CHECK(v_new.dtype() == q_type, "v_new must have the same dtype as query");
-    CHECK_DEVICE(k_new);
-    CHECK_DEVICE(v_new);
+    CHECK_MUSA(k_new);
+    CHECK_MUSA(v_new);
     TORCH_CHECK(k_new.stride(-1) == 1, "k_new tensor must have contiguous last dimension");
     TORCH_CHECK(v_new.stride(-1) == 1, "v_new tensor must have contiguous last dimension");
     // We don't need max_seqlen_k_new, so seqlen_k_new can be whatever when is_varlen_k_new
@@ -429,7 +429,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> fmha_fwd(
                 "If rotary cos/sin are provided, new key / value to be appended to KV cache must "
                 "also be provided");
     auto rotary_cos = rotary_cos_.value();
-    CHECK_DEVICE(rotary_cos);
+    CHECK_MUSA(rotary_cos);
     CHECK_CONTIGUOUS(rotary_cos);
     params.rotary_dim = rotary_cos.size(1) * 2;
     TORCH_CHECK(params.rotary_dim <= head_size, "rotary_dim must be <= headdim");
@@ -445,7 +445,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> fmha_fwd(
     TORCH_CHECK(rotary_sin_.has_value(),
                 "If rotary cos is provided, rotary sin must also be provided");
     auto rotary_sin = rotary_sin_.value();
-    CHECK_DEVICE(rotary_sin);
+    CHECK_MUSA(rotary_sin);
     CHECK_CONTIGUOUS(rotary_sin);
     CHECK_SHAPE(rotary_sin, seqlen_ro, params.rotary_dim / 2);
     TORCH_CHECK(rotary_sin.scalar_type() == q_type, "rotary_cos must have the same dtype as query");
@@ -454,7 +454,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> fmha_fwd(
     params.is_rotary_interleaved = is_rotary_interleaved;
     if (seqlens_rotary_.has_value()) {
       at::Tensor seqlens_rotary = seqlens_rotary_.value();
-      CHECK_DEVICE(seqlens_rotary);
+      CHECK_MUSA(seqlens_rotary);
       CHECK_CONTIGUOUS(seqlens_rotary);
       TORCH_CHECK(seqlens_rotary.dtype() == torch::kInt32,
                   "seqlens_rotary must have dtype torch.int32");
@@ -468,7 +468,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> fmha_fwd(
   TORCH_CHECK(kv_batch_idx_.has_value() == false, "mha not supported kv_batch_idx_ yet");
   if (kv_batch_idx_.has_value()) {
     auto kv_batch_idx = kv_batch_idx_.value();
-    CHECK_DEVICE(kv_batch_idx);
+    CHECK_MUSA(kv_batch_idx);
     CHECK_CONTIGUOUS(kv_batch_idx);
     TORCH_CHECK(kv_batch_idx.scalar_type() == torch::kInt32, "kv_batch_idx must have dtype int32");
     params.kv_batch_idx = reinterpret_cast<int*>(kv_batch_idx.data_ptr());
@@ -505,7 +505,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> fmha_fwd(
   if (q_type == at::ScalarType::Float8_e4m3fn) {
     if (q_descale_.has_value()) {
       auto q_descale = q_descale_.value();
-      CHECK_DEVICE(q_descale);
+      CHECK_MUSA(q_descale);
       CHECK_SHAPE(q_descale, batch_size, num_heads_k);
       params.q_descale_ptr = q_descale.data_ptr<float>();
       params.q_descale_batch_stride = q_descale.stride(0);
@@ -515,7 +515,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> fmha_fwd(
     }
     if (k_descale_.has_value()) {
       auto k_descale = k_descale_.value();
-      CHECK_DEVICE(k_descale);
+      CHECK_MUSA(k_descale);
       CHECK_SHAPE(k_descale, batch_size, num_heads_k);
       params.k_descale_ptr = k_descale.data_ptr<float>();
       params.k_descale_batch_stride = k_descale.stride(0);
@@ -525,7 +525,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> fmha_fwd(
     }
     if (v_descale_.has_value()) {
       auto v_descale = v_descale_.value();
-      CHECK_DEVICE(v_descale);
+      CHECK_MUSA(v_descale);
       CHECK_SHAPE(v_descale, batch_size, num_heads_k);
       params.v_descale_ptr = v_descale.data_ptr<float>();
       params.v_descale_batch_stride = v_descale.stride(0);
@@ -577,25 +577,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> fmha_fwd(
   return {out, softmax_lse, out_accum, softmax_lse_accum};
 }
 
-extern "C" {
-/* Creates a dummy empty _C module that can be imported from Python.
-   The import from Python will load the .so consisting of this file
-   in this extension, so that the TORCH_LIBRARY static initializers
-   below are run. */
-PyObject* PyInit__C(void) {
-  static struct PyModuleDef module_def = {
-      PyModuleDef_HEAD_INIT,
-      "_C", /* name of module */
-      NULL, /* module documentation, may be NULL */
-      -1,   /* size of per-interpreter state of the module,
-               or -1 if the module keeps state in global variables. */
-      NULL, /* methods */
-  };
-  return PyModule_Create(&module_def);
-}
-}
-
-TORCH_LIBRARY(mate, m) {
+TORCH_LIBRARY_FRAGMENT(mate, m) {
   m.def(
       "fmha_fwd("
       "Tensor q,"
@@ -633,4 +615,5 @@ TORCH_LIBRARY(mate, m) {
       "bool? pack_gqa = None,"
       "int sm_margin = 0) -> (Tensor(out!), Tensor, Tensor, Tensor)");
 }
+
 TORCH_LIBRARY_IMPL(mate, PrivateUse1, m) { m.impl("fmha_fwd", &fmha_fwd); }

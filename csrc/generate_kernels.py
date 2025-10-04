@@ -32,7 +32,7 @@ CAUSAL = [True, False]
 VERLEN = [True, False]
 # PAGEDKV = [True, False]
 
-KERNEL_IMPL_TEMPLATE_FWD_MP31 = """#include "flash_fwd_launch_template.hpp"
+KERNEL_IMPL_TEMPLATE_FWD_MP31 = """#include "../flash_fwd_launch_template.hpp"
 
 #ifndef FLASHATTENTION_DISABLE_HDIM{HEAD_DIM}_{HEAD_DIM_V}
 template void dispatch_fmha_kernel<{ARCH}, {DTYPE}, {DTYPE}, {CAUSAL}, {VERLEN}, {CTA_Q}, {CTA_KV}, {HEAD_DIM}, {HEAD_DIM_V}, {SPLIT}, {PAGEDKV}>(Flash_fwd_params params);

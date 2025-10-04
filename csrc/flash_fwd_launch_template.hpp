@@ -14,8 +14,9 @@
 #include "kernel/fmha_kernel_tme_warpspecialzed.hpp"
 #include "kernel/fmha_paged_kernel_tme_warpspecialzed.hpp"
 #include "kernel/fmha_tile_scheduler.hpp"
+#include "mate_utils.muh"
 #include "pytorch_extention_utils.hpp"
-#include "utils/macros.hpp"
+#include "torch_utils.hpp"
 
 using namespace mute;
 
@@ -116,7 +117,7 @@ void fmha_kernel_launcher(Flash_fwd_params params) {
   auto grid_dim = TileScheduler::get_grid_shape(kernel_params.scheduler);
   mutlass::device_kernel<Kernel>
       <<<grid_dim, Kernel::MaxThreadsPerBlock, Kernel::SharedStorageSize, stream>>>(kernel_params);
-  MUSA_CHECK(musaGetLastError());
+  MATE_MUSA_RUNTIME_CHECK(musaGetLastError());
 }
 
 template <int Arch, typename Element, typename ElementO, bool Causal, bool Varlen, int CTA_Q,
@@ -205,7 +206,7 @@ void fmha_paged_kernel_launcher(Flash_fwd_params params) {
   auto grid_dim = TileScheduler::get_grid_shape(kernel_params.scheduler);
   mutlass::device_kernel<Kernel>
       <<<grid_dim, Kernel::MaxThreadsPerBlock, Kernel::SharedStorageSize, stream>>>(kernel_params);
-  MUSA_CHECK(musaGetLastError());
+  MATE_MUSA_RUNTIME_CHECK(musaGetLastError());
 }
 
 template <int Arch, typename Element, typename ElementO, bool Causal, bool Varlen, int CTA_Q,
