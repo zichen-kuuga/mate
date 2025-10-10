@@ -1,0 +1,336 @@
+#pragma once
+
+#include <iostream>
+
+#include "asm_common.hpp"
+#include "mubin/mp31/mp31_flash_atten_mubin.hpp"
+
+#define FA_ASM_KERNEL_PERSISTENCE_VARIABLE_NAME(DTYPE, SHAPE) persistence_##DTYPE##_##SHAPE
+
+#define FA_ASM_KERNEL_VARLEN_VARIABLE_NAME(DTYPE, SHAPE) varlen_##DTYPE##_##SHAPE
+
+#define FA_ASM_KERNEL_PERSISTENCE_MATE_ASM(DTYPE, SHAPE)                                          \
+  do {                                                                                            \
+    static auto FA_ASM_KERNEL_PERSISTENCE_VARIABLE_NAME(DTYPE, SHAPE) = MateAsmKernel(            \
+        FA_ASM_KERNEL_PERSISTENCE(DTYPE, SHAPE), FA_ASM_KERNEL_PERSISTENCE_STRING(DTYPE, SHAPE)); \
+    blk_param.asm_func = &(FA_ASM_KERNEL_PERSISTENCE_VARIABLE_NAME(DTYPE, SHAPE).asm_func);       \
+  } while (0)
+
+#define FA_ASM_KERNEL_VARLEN_MATE_ASM(DTYPE, SHAPE)                                     \
+  do {                                                                                  \
+    static auto FA_ASM_KERNEL_VARLEN_VARIABLE_NAME(DTYPE, SHAPE) = MateAsmKernel(       \
+        FA_ASM_KERNEL_VARLEN(DTYPE, SHAPE), FA_ASM_KERNEL_VARLEN_STRING(DTYPE, SHAPE)); \
+    blk_param.asm_func = &(FA_ASM_KERNEL_VARLEN_VARIABLE_NAME(DTYPE, SHAPE).asm_func);  \
+  } while (0)
+
+struct FlashAttenASMBlockThreadParam {
+  int nr_thr{};
+
+  int tile_m{};
+  int tile_n{};
+  int tile_k{};
+  int tile_hdim{};
+
+  MUfunction* asm_func{};
+
+};  // struct FlashAttenASMBlockThreadParam
+
+struct FlashAttenASMParam {
+  DataType data_type;
+
+  // shape
+  int32_t batch{};
+  int32_t nr_heads{};
+  int32_t seqlen_q{};
+  int32_t headdim_qk{};
+
+  int32_t seqlen_kv{};
+  int32_t nr_heads_kv{};
+
+  int32_t headdim_v{};
+
+  // stride
+  int32_t batch_stride_q{};
+  int32_t head_stride_q{};
+  int32_t seq_stride_q{};
+
+  int32_t batch_stride_k{};
+  int32_t head_stride_k{};
+  int32_t seq_stride_k{};
+
+  int32_t batch_stride_v{};
+  int32_t head_stride_v{};
+  int32_t seq_stride_v{};
+
+  // unused
+  int32_t batch_stride_mask{};
+  int32_t head_stride_mask{};
+  int32_t seq_stride_mask{};
+
+  int32_t batch_stride_out{};
+  int32_t head_stride_out{};
+  int32_t seq_stride_out{};
+
+  int32_t nr_k{};
+  int32_t nr_mask{};  // unused
+
+  double softmax_scale{};
+
+  void* p_q{};
+  void* p_k{};
+  void* p_v{};
+
+  void* p_input_mask{};  // unused
+
+  void* p_output{};
+  void* p_lse_output{};
+
+};  // struct FlashAttenASMParam
+
+struct FlashAttenASMArgs {
+  // non varlen ==> persistence
+
+  void* output_ptr;
+  void* out_lse_ptr;
+
+  MUtensorDescriptor q_desc;
+  MUtensorDescriptor k_desc_0;
+  MUtensorDescriptor k_desc_1;
+  MUtensorDescriptor v_desc;
+  MUtensorDescriptor out_desc;
+  mute::RobustReg robust_mask;
+  mute::RobustReg robust_key;
+
+  float scale;
+  float rln2_scale;
+  float nr_ln2;
+
+  int32_t batch;
+  int32_t nheads;
+  int32_t kv_heads;
+  int32_t seqlen_q;
+  int32_t seqlen_kv;
+  int32_t headdim_v;
+
+  int32_t head_group_ori;
+  uint32_t head_group_mul;
+  uint32_t head_group_sft;
+
+  int32_t ldg_key_stride;
+
+  int32_t batch_stride_k;
+  int32_t head_stride_k;
+  int32_t seq_stride_k;
+
+  int64_t batch_stride_mask;
+  int64_t head_stride_mask;
+  int32_t seq_stride_mask;
+
+  int32_t batch_stride_out;
+  int32_t head_stride_out;
+  int32_t seq_stride_out;
+
+  int32_t tile_size_q;
+  int32_t tile_size_k;
+  int32_t tile_size_v;
+  int32_t tile_num;
+
+  int32_t double_block_num_sub1;
+  int32_t double_block_num;
+
+  int32_t seqq_mul_heads_div;
+  uint32_t seqq_mul_heads_mul;
+  uint32_t seqq_mul_heads_sft;
+
+  int32_t seqq_div;
+  uint32_t seqq_mul;
+  uint32_t seqq_sft;
+
+  int32_t tile_q_dim0;
+  int32_t tile_q_dim1;
+  int32_t tile_q_dim2;
+  int32_t tile_q_dim3;
+
+  int32_t tile_k_dim0;
+  int32_t tile_k_dim1;
+  int32_t tile_k_dim2;
+  int32_t tile_k_dim3;
+
+  int32_t tile_v_dim0;
+  int32_t tile_v_dim1;
+  int32_t tile_v_dim2;
+  int32_t tile_v_dim3;
+
+  int32_t tile_out_dim0;
+  int32_t tile_out_dim1;
+  int32_t tile_out_dim2;
+  int32_t tile_out_dim3;
+
+};  // struct FlashAttenASMArgs
+
+struct FlashAttenVarlenASMParam {
+  DataType data_type;
+
+  int32_t batch{};
+
+  // shape
+  int32_t total_seqlen_q{};
+  int32_t nr_heads{};
+  int32_t headdim_qk{};
+
+  int32_t total_seqlen_kv{};
+  int32_t nr_heads_kv{};
+
+  int32_t headdim_v{};
+
+  // stride
+  int32_t total_seqlen_stride_q{};
+  int32_t head_stride_q{};
+
+  int32_t total_seqlen_stride_k{};
+  int32_t head_stride_k{};
+
+  int32_t total_seqlen_stride_v{};
+  int32_t head_stride_v{};
+
+  int32_t total_seqlen_stride_out{};
+  int32_t head_stride_out{};
+
+  int32_t nr_k{};  // k.numel()
+  int32_t max_seqlen_q{};
+  int32_t max_seqlen_kv{};
+
+  double softmax_scale{};
+
+  void* p_q{};
+  void* p_k{};
+  void* p_v{};
+
+  void* p_input_cu_seqlen_q{};
+  void* p_input_cu_seqlen_k{};
+
+  void* p_output{};
+  void* p_lse_output{};
+
+};  // struct FlashAttenVarlenASMParam
+
+struct FlashAttenVarlenASMArgs {
+  void* output_ptr{};
+  void* out_lse_ptr{};
+
+  MUtensorDescriptor q_desc{};
+  MUtensorDescriptor k_desc{};
+  MUtensorDescriptor v_desc{};
+  mute::RobustReg robust_key{};
+
+  int32_t* input_cu_seqlen_q_ptr{};
+  int32_t* input_cu_seqlen_k_ptr{};
+
+  float scale{};
+  float rln2_scale{};
+  float nr_ln2{};
+
+  int32_t batch{};
+  int32_t nheads{};
+  int32_t kv_heads{};
+  int32_t max_seqlen_q{};
+  int32_t max_seqlen_kv{};
+  int32_t headdim_v{};
+
+  int32_t head_group_ori{};
+  uint32_t head_group_mul{};
+  uint32_t head_group_sft{};
+
+  int32_t ldg_key_stride{};
+
+  int32_t total_seqlen_q{};
+
+  int32_t total_seqlen_stride_k{};
+  int32_t head_stride_k{};
+
+  int32_t total_seqlen_stride_out{};
+  int32_t head_stride_out{};
+
+  int32_t tile_size_q{};
+  int32_t tile_size_k{};
+  int32_t tile_size_v{};
+
+  int32_t tile_q_dim0{};
+  int32_t tile_q_dim1{};
+  int32_t tile_q_dim2{};
+
+  int32_t tile_k_dim0{};
+  int32_t tile_k_dim1{};
+  int32_t tile_k_dim2{};
+
+  int32_t tile_v_dim0{};
+  int32_t tile_v_dim1{};
+  int32_t tile_v_dim2{};
+
+};  // struct FlashAttenVarlenASMArgs
+
+template <class Param>
+struct FlashAttenASMDispatcher {
+  FlashAttenASMBlockThreadParam operator()(const Param& param) {
+    constexpr bool is_varlen = std::is_same_v<Param, FlashAttenVarlenASMParam>;
+
+    FlashAttenASMBlockThreadParam blk_param;
+
+    const int headdim_qk = param.headdim_qk;
+
+    if (headdim_qk == 128) {
+      blk_param.nr_thr = 512;
+      blk_param.tile_m = 256;
+      blk_param.tile_n = 128;
+      blk_param.tile_k = 64;
+      blk_param.tile_hdim = 128;
+    } else {
+      // headdim_qk == 192
+      blk_param.nr_thr = 512;
+      blk_param.tile_m = 256;
+      blk_param.tile_n = 64;
+      blk_param.tile_k = 64;
+      blk_param.tile_hdim = 128;
+    }
+
+    if constexpr (is_varlen) {
+      if (param.data_type == DataType::FP16) {
+        if (headdim_qk == 128) {
+          FA_ASM_KERNEL_VARLEN_MATE_ASM(h, 512_256x128x128);
+        } else {
+          // headdim_qk == 192
+          FA_ASM_KERNEL_VARLEN_MATE_ASM(h, 512_256x64_192_128);
+        }
+      } else {
+        // bf16
+        if (headdim_qk == 128) {
+          FA_ASM_KERNEL_VARLEN_MATE_ASM(bf16, 512_256x128x128);
+        } else {
+          // headdim_qk == 192
+          FA_ASM_KERNEL_VARLEN_MATE_ASM(bf16, 512_256x64_192_128);
+        }
+      }
+    } else {
+      // is NOT varlen
+      if (param.data_type == DataType::FP16) {
+        if (headdim_qk == 128) {
+          FA_ASM_KERNEL_PERSISTENCE_MATE_ASM(h, 512_256x128x128);
+        } else {
+          // headdim_qk == 192
+          FA_ASM_KERNEL_PERSISTENCE_MATE_ASM(h, 512_256x64_192_128);
+        }
+      } else {
+        // bf16
+        if (headdim_qk == 128) {
+          FA_ASM_KERNEL_PERSISTENCE_MATE_ASM(bf16, 512_256x128x128);
+        } else {
+          // headdim_qk == 192
+          FA_ASM_KERNEL_PERSISTENCE_MATE_ASM(bf16, 512_256x64_192_128);
+        }
+      }
+    }
+
+    return blk_param;
+  }
+
+};  // struct FlashAttenASMDispatcher

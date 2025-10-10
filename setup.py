@@ -70,7 +70,18 @@ mate_sources.extend(
 )
 
 # gemm mubin source
+mate_sources.extend(
+    [
+        "csrc/flash_atten_asm_pybind.mu",
+        "csrc/flash_atten_asm.mu",
+    ]
+)
 mp31_gemm_mubin_src_dir = os.path.join("csrc", "mubin", "mp31", "gemm")
+mp31_gemm_mubin = glob.glob(os.path.join(mp31_gemm_mubin_src_dir, "*.cpp"))
+mate_sources.extend(mp31_gemm_mubin)
+
+# flash atten mubin source
+mp31_gemm_mubin_src_dir = os.path.join("csrc", "mubin", "mp31", "flash_atten")
 mp31_gemm_mubin = glob.glob(os.path.join(mp31_gemm_mubin_src_dir, "*.cpp"))
 mate_sources.extend(mp31_gemm_mubin)
 

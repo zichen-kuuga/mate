@@ -3,8 +3,92 @@ import mate._C  # noqa: F401
 from typing import Optional, Union
 
 
+def _check_valid_asm_input(
+    q,
+    k,
+    v,
+    cu_seqlens_q,
+    cu_seqlens_k,
+    max_seqlen_q,
+    max_seqlen_k,
+):
+    enable_mubin = True
+
+    enable_mubin &= q.is_musa
+    enable_mubin &= k.is_musa
+    enable_mubin &= v.is_musa
+
+    enable_mubin &= q.dtype == torch.float16 or q.dtype == torch.bfloat16
+    enable_mubin &= k.dtype == torch.float16 or k.dtype == torch.bfloat16
+    enable_mubin &= v.dtype == torch.float16 or v.dtype == torch.bfloat16
+    enable_mubin &= q.dtype == k.dtype and q.dtype == v.dtype
+
+    enable_mubin &= q.dim() == 3 or q.dim() == 4
+    enable_mubin &= k.dim() == 3 or k.dim() == 4
+    enable_mubin &= v.dim() == 3 or v.dim() == 4
+    enable_mubin &= q.dim() == k.dim() and q.dim() == v.dim()
+
+    headdim_qk = q.shape[-1]
+    enable_mubin &= headdim_qk == 192 or headdim_qk == 128
+
+    headdim_v = v.shape[-1]
+    enable_mubin &= headdim_v == 128
+
+    if q.dim() == 3:
+        total_seq_q, nr_heads, headdim_qk = q.shape
+        total_seq_kv, nr_heads_kv, _ = k.shape
+        _, _, headdim_v = v.shape
+
+        enable_mubin &= k.shape == (total_seq_kv, nr_heads_kv, headdim_qk)
+        enable_mubin &= v.shape == (total_seq_kv, nr_heads_kv, headdim_v)
+
+        enable_mubin &= cu_seqlens_q.is_musa
+        enable_mubin &= cu_seqlens_k.is_musa
+
+        enable_mubin &= cu_seqlens_q is not None
+        enable_mubin &= cu_seqlens_k is not None
+        enable_mubin &= cu_seqlens_k.numel() == cu_seqlens_q.numel()
+
+        enable_mubin &= max_seqlen_q is not None
+        enable_mubin &= max_seqlen_k is not None
+
+    if q.dim() == 4:
+        batch, seq_q, nr_heads, headdim_qk = q.shape
+        _, seq_kv, nr_heads_kv, _ = k.shape
+        _, _, _, headdim_v = v.shape
+
+        enable_mubin &= k.shape == (batch, seq_kv, nr_heads_kv, headdim_qk)
+        enable_mubin &= v.shape == (batch, seq_kv, nr_heads_kv, headdim_v)
+
+    return enable_mubin
+
+
 def maybe_contiguous(x):
     return x.contiguous() if x is not None and x.stride(-1) != 1 else x
+
+
+def _flash_attn_varlen_asm_forward(
+    q,
+    k,
+    v,
+    input_cu_seqlen_q,
+    input_cu_seqlen_k,
+    max_seqlen_q,
+    max_seqlen_kv,
+    out,
+    out_lse,
+):
+    return torch.ops.mate.flash_atten_varlen_asm(
+        q,
+        k,
+        v,
+        input_cu_seqlen_q,
+        input_cu_seqlen_k,
+        max_seqlen_q,
+        max_seqlen_kv,
+        out,
+        out_lse,
+    )
 
 
 def _flash_attn_forward(
@@ -116,45 +200,121 @@ def flash_attn_varlen_func(
     deterministic=False,
     sm_margin=0,
     return_attn_probs=False,
+    backend="auto",  # "auto", "mutlass", "mubin"
 ):
+    if backend == "auto":
+        enable_mubin = _check_valid_asm_input(
+            q, k, v, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k
+        )
+
+        if enable_mubin:
+            backend = "mubin"
+        else:
+            backend = "mutlass"
+
     if softmax_scale is None:
         softmax_scale = (q.shape[-1] + (qv.shape[-1] if qv is not None else 0)) ** (
             -0.5
         )
-    # out, q, k, v, out_padded, softmax_lse = _flash_attn_varlen_forward(
-    out, softmax_lse, *rest = _flash_attn_forward(
-        q,
-        k,
-        v,
-        None,
-        None,  # k_new, v_new
-        qv,  # qv
-        None,  # out
-        cu_seqlens_q,
-        cu_seqlens_k,
-        None,  # cu_seqlens_k_new
-        seqused_q,
-        seqused_k,
-        max_seqlen_q,
-        max_seqlen_k,
-        None,
-        None,
-        None,  # page_table, kv_batch_idx, leftpad_k,
-        None,
-        None,
-        None,  # rotary_cos/sin, seqlens_rotary
-        q_descale,
-        k_descale,
-        v_descale,
-        softmax_scale,
-        causal=causal,
-        window_size=window_size,
-        attention_chunk=attention_chunk,
-        softcap=softcap,
-        num_splits=num_splits,
-        pack_gqa=pack_gqa,
-        sm_margin=sm_margin,
-    )
+
+    if backend == "mutlass":
+        # out, q, k, v, out_padded, softmax_lse = _flash_attn_varlen_forward(
+        out, softmax_lse, *rest = _flash_attn_forward(
+            q,
+            k,
+            v,
+            None,
+            None,  # k_new, v_new
+            qv,  # qv
+            None,  # out
+            cu_seqlens_q,
+            cu_seqlens_k,
+            None,  # cu_seqlens_k_new
+            seqused_q,
+            seqused_k,
+            max_seqlen_q,
+            max_seqlen_k,
+            None,
+            None,
+            None,  # page_table, kv_batch_idx, leftpad_k,
+            None,
+            None,
+            None,  # rotary_cos/sin, seqlens_rotary
+            q_descale,
+            k_descale,
+            v_descale,
+            softmax_scale,
+            causal=causal,
+            window_size=window_size,
+            attention_chunk=attention_chunk,
+            softcap=softcap,
+            num_splits=num_splits,
+            pack_gqa=pack_gqa,
+            sm_margin=sm_margin,
+        )
+
+    elif backend == "mubin":
+        is_varlen = (
+            cu_seqlens_q is not None
+            or cu_seqlens_k is not None
+            or max_seqlen_k is not None
+            or max_seqlen_q is not None
+            or seqused_q is not None
+            or seqused_k is not None
+        )
+
+        if is_varlen:
+            assert cu_seqlens_q is not None
+            assert cu_seqlens_k is not None
+            assert max_seqlen_k is not None
+            assert max_seqlen_q is not None
+
+            total_seqlen, nr_heads, _ = q.shape
+            headdim_v = v.shape[-1]
+
+            out = torch.empty(
+                (total_seqlen, nr_heads, headdim_v), dtype=q.dtype, device=q.device
+            )
+
+            batch = cu_seqlens_q.shape[0] - 1
+            softmax_lse = torch.zeros(
+                (nr_heads, total_seqlen),
+                dtype=torch.float32,
+                device=q.device,
+            )
+
+        else:
+            # is no varlen
+            # bshd
+            batch, seq_q, nr_heads, _ = q.shape
+            headdim_v = v.shape[-1]
+
+            out = torch.empty(
+                (batch, seq_q, nr_heads, headdim_v), dtype=q.dtype, device=q.device
+            )
+
+            softmax_lse = torch.empty(
+                (batch, nr_heads, seq_q), dtype=torch.float32, device=q.device
+            )
+
+        out, softmax_lse = torch.ops.mate.flash_atten_varlen_asm(
+            q,
+            k,
+            v,
+            softmax_scale,
+            out,
+            softmax_lse,
+            cu_seqlens_q,
+            cu_seqlens_k,
+            max_seqlen_q,
+            max_seqlen_k,
+        )
+
+    else:
+        raise ValueError(
+            f"Only support backend 'mutlass', 'mubin' and 'auto'! Get unknown backend {backend}!"
+        )
+
     return (out, softmax_lse) if return_attn_probs else out
 
 
@@ -286,6 +446,7 @@ def flash_attn_with_kvcache(
             (k_cache.shape[0],), cache_seqlens, dtype=torch.int32, device=k_cache.device
         )
         cache_seqlens = maybe_contiguous(cache_seqlens)
+
     out, softmax_lse, *rest = _flash_attn_forward(
         q,
         k_cache,
@@ -321,5 +482,6 @@ def flash_attn_with_kvcache(
         pack_gqa=pack_gqa,
         sm_margin=sm_margin,
     )
+
     # return (out, softmax_lse) if return_softmax_lse else out
     return (out, softmax_lse, *rest) if return_softmax_lse else out

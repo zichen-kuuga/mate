@@ -16,19 +16,41 @@
                                   "_" #TILE_M "x" #TILE_N "B" #TILE_K_BYTE                         \
                                   "_epilogue_" #QUANT_MODE_A "_" #QUANT_MODE_B "_" #QUANT_SZ
 
+#define FA_ASM_KERNEL_BASE(DTYPE, SHAPE, SUFFIX) DTYPE##tce_flash_atten_##SHAPE##SUFFIX
+
+#define FA_ASM_KERNEL_VARLEN(DTYPE, SHAPE) FA_ASM_KERNEL_BASE(DTYPE, SHAPE, _varlen_causal)
+
+#define FA_ASM_KERNEL_PERSISTENCE(DTYPE, SHAPE) \
+  FA_ASM_KERNEL_BASE(DTYPE, SHAPE, _causal_persistence)
+
+#define FA_ASM_KERNEL_BASE_STRING(DTYPE, SHAPE, SUFFIX) #DTYPE "tce_flash_atten_" #SHAPE #SUFFIX
+
+#define FA_ASM_KERNEL_VARLEN_STRING(DTYPE, SHAPE) \
+  FA_ASM_KERNEL_BASE_STRING(DTYPE, SHAPE, _varlen_causal)
+
+#define FA_ASM_KERNEL_PERSISTENCE_STRING(DTYPE, SHAPE) \
+  FA_ASM_KERNEL_BASE_STRING(DTYPE, SHAPE, _causal_persistence)
+
 struct MateAsmKernel {
  public:
   MUmodule asm_module;
   MUfunction asm_func;
 
  public:
-  MateAsmKernel(const std::string& module_path, const std::string& func_name) {
-    MATE_MUSA_DRIVER_CHECK(muModuleLoad(&asm_module, module_path.c_str()));
+  MateAsmKernel() = default;
+  // TODO: optimize this to load
+  MateAsmKernel(const unsigned char* path, const std::string& func_name) {
+    MATE_MUSA_DRIVER_CHECK(muModuleLoadData(&asm_module, path));
     MATE_MUSA_DRIVER_CHECK(muModuleGetFunction(&asm_func, asm_module, func_name.c_str()));
   }
 
-  MateAsmKernel(const unsigned char* data, const std::string& func_name) {
-    MATE_MUSA_DRIVER_CHECK(muModuleLoadData(&asm_module, data));
+  void load(const std::string& path, const std::string& func_name) {
+    MATE_MUSA_DRIVER_CHECK(muModuleLoad(&asm_module, path.c_str()));
+    MATE_MUSA_DRIVER_CHECK(muModuleGetFunction(&asm_func, asm_module, func_name.c_str()));
+  }
+
+  void loadData(const void* path, const std::string& func_name) {
+    MATE_MUSA_DRIVER_CHECK(muModuleLoadData(&asm_module, path));
     MATE_MUSA_DRIVER_CHECK(muModuleGetFunction(&asm_func, asm_module, func_name.c_str()));
   }
 
