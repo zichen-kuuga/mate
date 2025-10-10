@@ -137,7 +137,7 @@ at::Tensor gemm_fp8_nt_groupwise(const at::Tensor& a, const at::Tensor& b,
   TORCH_CHECK(scale_a.scalar_type() == at::kFloat,
               "gemm_fp8_nt_groupwise: scale_b must be float type");
 
-  c10::musa::OptionalMUSAGuard guard(a.device());
+  at::musa::OptionalMUSAGuard guard(a.device());
   MatMulFP8ScaledParam param;
 
   param.major_a = TensorMajor::K;  // !trans_a

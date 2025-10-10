@@ -8,6 +8,7 @@
 #include "collective/fmha_mla_collective_tme_warpspecialized.hpp"
 #include "kernel/mla_kernel_tme_warpspecialzed.hpp"
 #include "mate_utils.muh"
+#include "mla_utils.hpp"
 #include "torch_utils.hpp"
 
 using namespace mute;
@@ -199,6 +200,81 @@ std::tuple<at::Tensor, at::Tensor> mla(at::Tensor q_nope, at::Tensor q_pe, at::T
   return {out, lse};
 }
 
+template <int TILE_M = 128>
+DecodingAttnImplMeta get_attn_impl_meta(Arch arch, int mp_count, int num_q_tokens_per_head_k,
+                                        int h_k, std::optional<int> h_q_, bool is_fp8_kvcache,
+                                        bool is_sparse_attn) {
+  if (arch.is_mp31()) {
+    if (is_sparse_attn) {
+      if (is_fp8_kvcache) {
+        // FP8 + Sparse MLA
+        TORCH_CHECK(false, "Sparse FP8 MLA is not supported on MP31");
+      } else {
+        // Sparse BF16 MLA
+        TORCH_CHECK(false, "Sparse BF16 MLA is not supported on MP31");
+      }
+    } else {
+      if (is_fp8_kvcache) {
+        // Dense FP8 MLA
+        TORCH_CHECK(false, "Dense FP8 MLA is not supported on MP31");
+      } else {
+        // Dense BF16 MLA
+        return {std::max(mp_count / h_k / mutlass::ceil_div(num_q_tokens_per_head_k, TILE_M), 1), 5,
+                64};
+      }
+    }
+  } else {
+    TORCH_CHECK(false, "Unsupported GPU architecture");
+  }
+}
+
+std::vector<at::Tensor> get_mla_decoding_metadata(at::Tensor& seqlens_k,
+                                                  const int64_t num_q_tokens_per_head_k,
+                                                  const int64_t h_k,
+                                                  const std::optional<int64_t> h_q,
+                                                  const bool is_fp8_kvcache,
+                                                  const std::optional<int64_t> topk) {
+  bool is_sparse_attn = topk.has_value();
+  CHECK_MUSA(seqlens_k);
+  TORCH_CHECK(seqlens_k.is_contiguous());
+  TORCH_CHECK(seqlens_k.dtype() == torch::kInt32);
+  if (is_sparse_attn) {
+    TORCH_CHECK(h_q.has_value(), "num_heads_q must be provided when topk is provided");
+  }
+
+  int batch_size = seqlens_k.size(0);
+  int* seqlens_k_ptr = seqlens_k.data_ptr<int>();
+  auto options = seqlens_k.options();
+
+  auto dprops = at::musa::getCurrentDeviceProperties();
+  int mp_count = dprops->multiProcessorCount;
+  Arch arch = {dprops->major, dprops->minor};
+  TORCH_CHECK(arch.is_mp31(), "Only MP31 is supported");
+  DecodingAttnImplMeta attn_impl_meta = get_attn_impl_meta(
+      arch, mp_count, num_q_tokens_per_head_k, h_k, h_q, is_fp8_kvcache, is_sparse_attn);
+
+  auto tile_scheduler_metadata =
+      torch::empty({attn_impl_meta.num_mp_parts, TileSchedulerMetaDataSize}, options);
+  auto num_splits = torch::empty({batch_size + 1}, options);
+  int* tile_scheduler_metadata_ptr = tile_scheduler_metadata.data_ptr<int>();
+  int* num_splits_ptr = num_splits.data_ptr<int>();
+
+  at::musa::OptionalMUSAGuard device_guard(seqlens_k.device());
+  auto stream = at::musa::getCurrentMUSAStream().stream();
+  GetDecodingMetadataParams params = {};
+  params.seqlens_k_ptr = seqlens_k_ptr;
+  params.tile_scheduler_metadata_ptr = tile_scheduler_metadata_ptr;
+  params.num_splits_ptr = num_splits_ptr;
+  params.batch_size = batch_size;
+  params.block_size_n = attn_impl_meta.k_block_size;
+  params.fixed_overhead_num_blocks = attn_impl_meta.fixed_overhead_num_blocks;
+  params.num_mp_parts = attn_impl_meta.num_mp_parts;
+  params.topk = is_sparse_attn ? topk.value() : -1;
+  run_get_mla_metadata_kernel(params, stream);
+
+  return {tile_scheduler_metadata, num_splits};
+}
+
 TORCH_LIBRARY_FRAGMENT(mate, m) {
   m.def(
       "mla("
@@ -212,6 +288,19 @@ TORCH_LIBRARY_FRAGMENT(mate, m) {
       "Tensor? out_ = None,"
       "Tensor? lse_ = None,"
       "bool is_causal = False) -> (Tensor, Tensor)");
+
+  m.def(
+      "get_mla_decoding_metadata("
+      "Tensor seqlens_k,"
+      "int num_q_tokens_per_head_k,"
+      "int h_k,"
+      "int? h_q = None,"
+      "bool is_fp8_kvcache = False,"
+      "int? topk = None"
+      ") -> Tensor[]");
 }
 
-TORCH_LIBRARY_IMPL(mate, PrivateUse1, m) { m.impl("mla", &mla); }
+TORCH_LIBRARY_IMPL(mate, PrivateUse1, m) {
+  m.impl("mla", &mla);
+  m.impl("get_mla_decoding_metadata", &get_mla_decoding_metadata);
+}

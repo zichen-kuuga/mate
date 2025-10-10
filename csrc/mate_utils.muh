@@ -39,6 +39,20 @@
   } while (0)
 #endif
 
+#ifndef MATE_CHECK_MUSA_KERNEL_LAUNCH
+#define MATE_CHECK_MUSA_KERNEL_LAUNCH() MATE_MUSA_RUNTIME_CHECK(musaGetLastError())
+#endif
+
+#ifndef MATE_DEVICE_ASSERT
+#define MATE_DEVICE_ASSERT(cond)                                           \
+  do {                                                                     \
+    if (not(cond)) {                                                       \
+      printf("Assertion failed (%s:%d): %s\n", __FILE__, __LINE__, #cond); \
+      __trap();                                                            \
+    }                                                                      \
+  } while (0)
+#endif
+
 enum class TensorMajor {
 
   MN = 0,
@@ -133,6 +147,13 @@ struct TmeDesc {
     }
   }
 };  // struct TmeDesc
+
+struct Arch {
+  int major;
+  int minor;
+
+  bool is_mp31() const { return major == 3 && minor == 1; }
+};
 
 template <class T>
 auto get_fast_div_mod(T val) {

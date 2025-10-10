@@ -27,3 +27,21 @@ def mla(
         lse,
         is_causal,
     )
+
+
+def get_mla_metadata(
+    seqlens_k: torch.Tensor,
+    num_q_tokens_per_head_k: int,
+    h_k: int,
+    h_q: Optional[int] = None,
+    is_fp8_kvcache: bool = False,
+    topk: Optional[int] = None,
+):
+    return torch.ops.mate.get_mla_decoding_metadata(
+        seqlens_k,
+        num_q_tokens_per_head_k,
+        h_k,
+        h_q,
+        is_fp8_kvcache,
+        topk,
+    )

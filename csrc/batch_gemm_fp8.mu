@@ -111,7 +111,7 @@ at::Tensor bmm_fp8(const at::Tensor& a, const at::Tensor& b, const at::Tensor& s
 
   CHECK_TENSOR_AND_CONTIGUOUS(d, dim_abd);
 
-  c10::musa::OptionalMUSAGuard guard(a.device());
+  at::musa::OptionalMUSAGuard guard(a.device());
   BatchMatMulScaledParam param;
 
   param.major_a = TensorMajor::K;  // !trans_a

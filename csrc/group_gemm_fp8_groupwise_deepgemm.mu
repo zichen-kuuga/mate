@@ -205,7 +205,7 @@ at::Tensor mp31_fp8_gemm_nt_m_grouped_contiguous(
   // TODO: current impl requires m dim of each group align to tile_m
   //       and it's not possible check here without d2h op
 
-  c10::musa::OptionalMUSAGuard guard(a.device());
+  at::musa::OptionalMUSAGuard guard(a.device());
   GroupScalingGEMMParam param;
 
   param.type_a = tensor_to_data_type(a);
@@ -448,7 +448,7 @@ at::Tensor mp31_fp8_gemm_nt_m_grouped_masked(
   TORCH_CHECK(masked_m.scalar_type() == at::kInt,
               "mp31_fp8_gemm_nt_m_grouped_masked: masked_m must be int32 type");
 
-  c10::musa::OptionalMUSAGuard guard(a.device());
+  at::musa::OptionalMUSAGuard guard(a.device());
 
   int quant_tile = std::get<2>(scale_granularity_mnk);
   if (quant_tile != 1 && quant_tile != 128) {
