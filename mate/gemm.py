@@ -87,6 +87,7 @@ def group_deepgemm_fp8_nt_groupwise(
     scale_granularity_mnk: Optional[Tuple[int, int, int]] = None,
     out: Optional[torch.Tensor] = None,
     out_dtype: Optional[torch.dtype] = None,
+    select_tile_m: Optional[int] = None,
 ):
     """Perform grouped FP8 GEMM operation in DeepGEMM style.
 
@@ -117,8 +118,11 @@ def group_deepgemm_fp8_nt_groupwise(
     if scale_granularity_mnk is None:
         scale_granularity_mnk = (1, 128, 128)
 
+    if select_tile_m is None:
+        select_tile_m = 128
+
     return torch.ops.mate.mp31_fp8_gemm_nt_m_grouped_contiguous(
-        a, b, a_scale, b_scale, m_indices, scale_granularity_mnk, out
+        a, b, a_scale, b_scale, m_indices, scale_granularity_mnk, out, select_tile_m
     )
 
 
@@ -132,6 +136,7 @@ def batch_deepgemm_fp8_nt_groupwise(
     scale_granularity_mnk: Optional[Tuple[int, int, int]] = None,
     out: Optional[torch.Tensor] = None,
     out_dtype: Optional[torch.dtype] = None,
+    select_tile_m: Optional[int] = None,
 ):
     """Perform batched FP8 GEMM operation in DeepGEMM style.
 
@@ -165,6 +170,17 @@ def batch_deepgemm_fp8_nt_groupwise(
     if scale_granularity_mnk is None:
         scale_granularity_mnk = (1, 128, 128)
 
+    if select_tile_m is None:
+        select_tile_m = 0
+
     return torch.ops.mate.mp31_fp8_gemm_nt_m_grouped_masked(
-        a, b, a_scale, b_scale, masked_m, expected_m, scale_granularity_mnk, out
+        a,
+        b,
+        a_scale,
+        b_scale,
+        masked_m,
+        expected_m,
+        scale_granularity_mnk,
+        out,
+        select_tile_m,
     )

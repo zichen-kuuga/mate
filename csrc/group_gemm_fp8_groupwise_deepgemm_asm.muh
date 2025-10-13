@@ -143,88 +143,6 @@ inline void init_id_to_all_asm_pair() {
 
 }  // namespace
 
-struct KernelBlockParam {
-  int nr_thr{512};
-  int tile_m{256};
-  int tile_n{256};
-  int tile_k{128};
-
-  int tile_a_dim0{128};
-  int tile_a_dim1{128};
-  int tile_a_dim2{1};
-
-  int tile_b_dim0{128};
-  int tile_b_dim1{128};
-  int tile_b_dim2{1};
-
-  int tile_c_dim0{128};
-  int tile_c_dim1{4};
-  int tile_c_dim2{1};
-
-  int scale_a_mode{4};
-  int scale_b_mode{3};
-  int scale_d_mode{0};
-
-  int macro_tile_x = 4;
-  int switch_swizzle = 0;
-
-  MUfunction* asm_func;
-
-};  // struct KernelBlockParam
-
-struct GroupGEMMDeepGEMMASMDispatcher {
-  GroupGEMMDeepGEMMASMDispatcher() { init_id_to_all_asm_pair(); }
-
-  KernelBlockParam operator()(DataType a_type, DataType b_type, DataType d_type, int m, int n,
-                              int k, int group_mode, int quant_tile) {
-    KernelBlockParam param;
-    if (group_mode == 3) {
-      if (m % 256 == 0) {
-        param.tile_m = 256;
-        param.nr_thr = 512;
-      } else if (m % 128 == 0) {
-        param.tile_m = 128;
-        param.nr_thr = 256;
-      }
-    }
-
-    GroupGEMMDeepGEMMASMID id;
-    id.a_type = a_type == DataType::FP8_E4M3 ? 0 : 1;
-    id.b_type = b_type == DataType::FP8_E4M3 ? 0 : 1;
-    id.d_type = d_type == DataType::BF16 ? 0 : 1;
-    id.group_mode = group_mode == 3 ? 0 : 1;
-
-    id.tile_m = param.tile_m;
-    id.tile_n = param.tile_n;
-    id.tile_k_byte = param.tile_k;
-
-    id.quant_tile = quant_tile;
-
-    auto res = kernel_map.find(id);
-    if (res != kernel_map.end()) {
-      param.asm_func = &res->second.asm_func;
-
-      return param;
-
-    } else {
-      auto asm_meta = id_to_all_asm_pair.find(id);
-      if (asm_meta == id_to_all_asm_pair.end()) {
-        throw std::runtime_error("asm kernel not found!");
-      }
-
-      auto [curr_asm_meta, success] =
-          kernel_map.try_emplace(id, asm_meta->second.first, asm_meta->second.second);
-
-      param.asm_func = &curr_asm_meta->second.asm_func;
-
-      return param;
-    }
-  }
-
-  std::unordered_map<GroupGEMMDeepGEMMASMID, MateAsmKernel> kernel_map;
-
-};  // struct GroupGEMMDeepGEMMASMDispatcher
-
 struct GroupScalingGEMMParam {
   DataType type_a;
   DataType type_b;
@@ -238,6 +156,8 @@ struct GroupScalingGEMMParam {
   int nr_group;
 
   int quant_tile;
+  int select_tile_m;
+  int expected_m;  // only for masked
 
   size_t stride0_a;
   size_t stride1_a;
@@ -264,6 +184,109 @@ struct GroupScalingGEMMParam {
   void* p_m_indices;
 
 };  // struct GroupScalingGEMMParam
+
+struct KernelBlockParam {
+  int nr_thr{512};
+  int tile_m{256};
+  int tile_n{256};
+  int tile_k{128};
+
+  int tile_a_dim0{128};
+  int tile_a_dim1{128};
+  int tile_a_dim2{1};
+
+  int tile_b_dim0{128};
+  int tile_b_dim1{128};
+  int tile_b_dim2{1};
+
+  int tile_c_dim0{128};
+  int tile_c_dim1{4};
+  int tile_c_dim2{1};
+
+  int scale_a_mode{4};
+  int scale_b_mode{3};
+  int scale_d_mode{0};
+
+  int macro_tile_x{4};
+  int switch_swizzle{0};
+
+  MUfunction* asm_func;
+
+};  // struct KernelBlockParam
+
+struct GroupGEMMDeepGEMMASMDispatcher {
+  GroupGEMMDeepGEMMASMDispatcher() { init_id_to_all_asm_pair(); }
+
+  KernelBlockParam operator()(const GroupScalingGEMMParam& input_param, const int group_mode) {
+    KernelBlockParam param;
+
+    // group gemm contig dispatch
+    if (group_mode == 3) {
+      if (input_param.select_tile_m == 256) {
+        param.tile_m = 256;
+        param.nr_thr = 512;
+      } else if (input_param.select_tile_m == 128) {
+        param.tile_m = 128;
+        param.nr_thr = 256;
+      }
+    }
+
+    // group gemm mask dispatch
+    // select_tile_m == 0 means we select blk by expected_m
+    // otherwise                we select blk by select_tile_m (user input)
+    if (group_mode == 4) {
+      int select_m = -1;
+      if (input_param.select_tile_m == 0) {
+        select_m = input_param.expected_m <= 128 ? 128 : 256;
+      } else {
+        select_m = input_param.select_tile_m;
+      }
+
+      if (select_m == 256) {
+        param.tile_m = 256;
+        param.nr_thr = 512;
+      } else if (select_m == 128) {
+        param.tile_m = 128;
+        param.nr_thr = 256;
+      }
+    }
+
+    GroupGEMMDeepGEMMASMID id;
+    id.a_type = input_param.type_a == DataType::FP8_E4M3 ? 0 : 1;
+    id.b_type = input_param.type_b == DataType::FP8_E4M3 ? 0 : 1;
+    id.d_type = input_param.type_d == DataType::BF16 ? 0 : 1;
+    id.group_mode = group_mode == 3 ? 0 : 1;
+
+    id.tile_m = param.tile_m;
+    id.tile_n = param.tile_n;
+    id.tile_k_byte = param.tile_k;
+
+    id.quant_tile = input_param.quant_tile;
+
+    auto res = kernel_map.find(id);
+    if (res != kernel_map.end()) {
+      param.asm_func = &res->second.asm_func;
+
+      return param;
+
+    } else {
+      auto asm_meta = id_to_all_asm_pair.find(id);
+      if (asm_meta == id_to_all_asm_pair.end()) {
+        throw std::runtime_error("asm kernel not found!");
+      }
+
+      auto [curr_asm_meta, success] =
+          kernel_map.try_emplace(id, asm_meta->second.first, asm_meta->second.second);
+
+      param.asm_func = &curr_asm_meta->second.asm_func;
+
+      return param;
+    }
+  }
+
+  std::unordered_map<GroupGEMMDeepGEMMASMID, MateAsmKernel> kernel_map;
+
+};  // struct GroupGEMMDeepGEMMASMDispatcher
 
 struct ASMGroupGEMMArgs {
   void* output_ptr{};
@@ -304,7 +327,7 @@ struct ASMGroupGEMMArgs {
   int32_t batch_stride_scale_b{};
 
   // TODO: support 256
-  int32_t quant_tile{128};
+  int32_t quant_tile{};
   int32_t amax_mode{};
   int32_t act_mode{};
 

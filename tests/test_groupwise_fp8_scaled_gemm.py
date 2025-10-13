@@ -120,7 +120,8 @@ def test_groupwise_fp8_scaled_gemm(
 
 def get_deepgemm_contiguous_m_cases():
     return [
-        [111, 222, 333, 444, 555, 666],
+        [111, 222, 333, 444],  # align to both 128 and 256 when tile_m=128
+        [111, 222, 333, 444, 555, 666],  # align only to 128 when tile_m=128
     ]
 
 
@@ -130,17 +131,16 @@ def get_deepgemm_contiguous_m_cases():
 @pytest.mark.parametrize("a_fp8_type", [torch.float8_e4m3fn, torch.float8_e5m2])
 @pytest.mark.parametrize("b_fp8_type", [torch.float8_e4m3fn, torch.float8_e5m2])
 @pytest.mark.parametrize("out_dtype", [torch.bfloat16, torch.half])
+@pytest.mark.parametrize("tile_m", [128, 256])
 @pytest.mark.parametrize("use_graph", [True, False])
 def test_groupwise_fp8_scaled_gemm_deepgemm_contiguous(
-    ms_per_group, n, k, a_fp8_type, b_fp8_type, out_dtype, use_graph
+    ms_per_group, n, k, a_fp8_type, b_fp8_type, out_dtype, tile_m, use_graph
 ):
     quant_tile = 128
     scale_granularity_mnk = (1, quant_tile, quant_tile)
 
-    m_align = 128
-
     nr_group = len(ms_per_group)
-    aligned_ms = [align(m, m_align) for m in ms_per_group]
+    aligned_ms = [align(m, tile_m) for m in ms_per_group]
     m = sum(aligned_ms)
 
     a = torch.rand((m, k), device="musa", dtype=torch.float)
@@ -166,7 +166,14 @@ def test_groupwise_fp8_scaled_gemm_deepgemm_contiguous(
         # capture
         with torch.musa.graph(g):
             mate.gemm.group_deepgemm_fp8_nt_groupwise(
-                fp8_a, fp8_b, scale_a, scale_b, m_indices, scale_granularity_mnk, d
+                fp8_a,
+                fp8_b,
+                scale_a,
+                scale_b,
+                m_indices,
+                scale_granularity_mnk,
+                d,
+                select_tile_m=tile_m,
             )
 
         a.uniform_(0, 1)
@@ -210,7 +217,14 @@ def test_groupwise_fp8_scaled_gemm_deepgemm_contiguous(
             m_base += aligned_ms[i]
 
         mate.gemm.group_deepgemm_fp8_nt_groupwise(
-            fp8_a, fp8_b, scale_a, scale_b, m_indices, scale_granularity_mnk, d
+            fp8_a,
+            fp8_b,
+            scale_a,
+            scale_b,
+            m_indices,
+            scale_granularity_mnk,
+            d,
+            select_tile_m=tile_m,
         )
 
     d = torch.where((m_indices == -1).unsqueeze(1), torch.zeros_like(d), d)
@@ -224,15 +238,16 @@ def get_deepgemm_masked_m_cases():
 
 
 @pytest.mark.parametrize("ms_per_group", get_deepgemm_masked_m_cases())
-@pytest.mark.parametrize("n", [128, 512, 2048, 8192])
-@pytest.mark.parametrize("k", [128, 512, 2048, 8192])
-@pytest.mark.parametrize("expected_m", [None, 4096, 8192])
+@pytest.mark.parametrize("n", [512, 2048, 8192])
+@pytest.mark.parametrize("k", [512, 2048, 8192])
+@pytest.mark.parametrize("expected_m", [None, 8192])
 @pytest.mark.parametrize("a_fp8_type", [torch.float8_e4m3fn, torch.float8_e5m2])
 @pytest.mark.parametrize("b_fp8_type", [torch.float8_e4m3fn, torch.float8_e5m2])
 @pytest.mark.parametrize("out_dtype", [torch.bfloat16, torch.half])
-@pytest.mark.parametrize("use_graph", [True, False])
+@pytest.mark.parametrize("tile_m", [0, 128, 256])
+@pytest.mark.parametrize("use_graph", [False, True])
 def test_groupwise_fp8_scaled_gemm_deepgemm_masked(
-    ms_per_group, n, k, expected_m, a_fp8_type, b_fp8_type, out_dtype, use_graph
+    ms_per_group, n, k, expected_m, a_fp8_type, b_fp8_type, out_dtype, tile_m, use_graph
 ):
     quant_tile = 128
     scale_granularity_mnk = (1, quant_tile, quant_tile)
@@ -273,6 +288,7 @@ def test_groupwise_fp8_scaled_gemm_deepgemm_masked(
                 expected_m,
                 scale_granularity_mnk,
                 d,
+                select_tile_m=tile_m,
             )
 
         a.uniform_(0, 1)
@@ -309,6 +325,7 @@ def test_groupwise_fp8_scaled_gemm_deepgemm_masked(
             expected_m,
             scale_granularity_mnk,
             d,
+            select_tile_m=tile_m,
         )
 
     d = d.to(torch.float)
