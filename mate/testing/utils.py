@@ -1,3 +1,7 @@
+import time
+import math
+import random
+import numpy as np
 import torch
 import einops
 
@@ -63,6 +67,10 @@ def tensor_quantize_fp8(x: torch.Tensor, scale_type=None):
 
 
 def group_quantize_fp8(x, scale_shape, tile_shape, out_dtype=None, scale_major=None):
+    """
+    Import from FlashInfer
+    """
+
     if out_dtype is None:
         out_dtype = torch.float8_e4m3fn
 
@@ -166,6 +174,9 @@ def group_dequantize_fp8(
     x_scale: torch.Tensor,
     scale_major: Optional[Literal["MN", "K"]] = None,
 ):
+    """
+    Import from FlashInfer
+    """
     if scale_major is None:
         scale_major = "K"
 
@@ -216,6 +227,231 @@ def group_dequantize_fp8(
         )
 
     return out
+
+
+def make_deepgemm_contig_m_indices(
+    nr_group, expect_m_per_group, mode="random", alignment=1, device="musa"
+):
+    """
+    Create group assignment indices for DeepGEMM Group GEMM Contiguous.
+    """
+
+    if mode == "random":
+        group_ms = [
+            int(expect_m_per_group * random.uniform(0.7, 1.3)) for _ in range(nr_group)
+        ]
+        m = sum([ceil_div(x, alignment) * alignment for x in group_ms])
+        m_indices = torch.empty((m,), dtype=torch.int32, device=device)
+
+        start = 0
+        for i, group_m in enumerate(group_ms):
+            actual_end = start + group_m
+            aligned_end = start + ceil_div(group_m, alignment) * alignment
+            m_indices[start:actual_end] = i
+            m_indices[actual_end:aligned_end] = -1
+            start = aligned_end
+
+    elif mode == "fixed":
+        m = nr_group * expect_m_per_group
+        m_indices = torch.arange(
+            nr_group, device=device, dtype=torch.int32
+        ).repeat_interleave(expect_m_per_group)
+    else:
+        raise ValueError(
+            "make_deepgemm_m_indices get invalid mode! Only 'random' and 'fixed' are supported."
+        )
+
+    return m, m_indices
+
+
+def make_deepgemm_masked_m(
+    nr_group, expect_m_per_group, max_m, mode="random", device="musa"
+):
+    if mode == "random":
+        m_lst = [
+            min(max_m, int(expect_m_per_group * random.uniform(0.7, 1.3)))
+            for _ in range(nr_group)
+        ]
+        valid_m = sum(m_lst)
+        mask_m = torch.tensor(m_lst, device=device, dtype=torch.int32)
+
+    elif mode == "fixed":
+        assert expect_m_per_group <= max_m
+
+        mask_m = torch.tensor(
+            [expect_m_per_group for _ in range(nr_group)],
+            device=device,
+            dtype=torch.int32,
+        )
+        valid_m = nr_group * expect_m_per_group
+
+    return valid_m, mask_m
+
+
+def sleep_after_kernel_run(execution_time):
+    """
+    Sleep after kernel run. Dynamically adjust sleep time up to 1 sec based on execution time.
+
+    Args:
+        execution_time (float): Kernel execution time in milliseconds.
+
+    Returns:
+        None
+    """
+
+    """
+    Import from FlashInfer
+    """
+
+    if not math.isinf(execution_time):
+        sleep_time = np.min([execution_time / 200, 1.0])
+    else:
+        sleep_time = 0.01
+    time.sleep(sleep_time)
+    return
+
+
+def bench_gpu_time_with_musa_event(
+    fn,
+    dry_run_iters: Optional[int] = None,
+    repeat_iters: Optional[int] = None,
+    dry_run_time_ms: int = 25,
+    repeat_time_ms: int = 100,
+    l2_flush: bool = True,
+    l2_flush_size_mb: int = 512,
+    l2_flush_device: str = "musa",
+    sleep_after_run: bool = False,
+):
+    """
+    Benchmark kernel execution time using MUSA events (no MUSA graphs).
+    Measures kernel launch latency + actual kernel execution time for fn().
+    Can flush L2 cache and sleep after the run.
+
+    Number of dry run and actual run iterations can be set by iteration count or time:
+    - If dry_run_iters and repeat_iters are provided, provided iteration count will be used.
+    - If dry_run_iters and repeat_iters are not provided, dry_run_time_ms and repeat_time_ms will be used.
+
+    Returns an array of measured times so that the caller can compute statistics.
+
+    Args:
+        fn: Function to benchmark.
+        dry_run_iters: Number of dry runs during which times does not count. If not provided, dry_run_time_ms will be used.
+        repeat_iters: Number of iterations. If not provided, repeat_time_ms will be used.
+        dry_run_time_ms: Time to run the dry run in milliseconds.
+        repeat_time_ms: Time to run the repeat in milliseconds.
+        l2_flush: Whether to flush cache.
+        l2_flush_size_mb: Size of the cache to flush.
+        l2_flush_device: Device that needs to flush cache.
+        sleep_after_run: Whether to sleep after the run. Sleep time is dynamically set.
+
+    Returns:
+        measured_times: List of measured times.
+    """
+
+    """
+    Import from FlashInfer
+    """
+
+    start_event = torch.musa.Event(enable_timing=True)
+    end_event = torch.musa.Event(enable_timing=True)
+    if l2_flush:
+        l2_flush_size = int(l2_flush_size_mb) * 1024 * 1024
+        buffer = torch.zeros(l2_flush_size, device=l2_flush_device, dtype=torch.int8)
+        buffer += 1
+
+    ## Estimate kernel execution time by running the kernel 5 times
+    measurement_iters = 5
+    torch.musa.synchronize()
+    fn()  # Call once to exclude initial overhead
+    torch.musa.synchronize()
+    start_event.record()
+    for _ in range(measurement_iters):
+        if l2_flush:
+            buffer += 1
+        fn()
+    end_event.record()
+    torch.musa.synchronize()
+    estimated_kernel_execution_time = (
+        start_event.elapsed_time(end_event) / measurement_iters
+    )
+
+    ## Set dry run and repeat iterations
+    if dry_run_iters is None:
+        dry_run_iters = max(1, int(dry_run_time_ms / estimated_kernel_execution_time))
+    if repeat_iters is None:
+        repeat_iters = max(1, int(repeat_time_ms / estimated_kernel_execution_time))
+
+    # Dry runs
+    if l2_flush:
+        buffer.zero_()
+    torch.musa.synchronize()
+    for _ in range(dry_run_iters):
+        if l2_flush:
+            buffer += 1
+        fn()
+    torch.musa.synchronize()
+
+    # Actual run
+    if l2_flush:
+        buffer.zero_()
+    start_events = [torch.musa.Event(enable_timing=True) for _ in range(repeat_iters)]
+    end_events = [torch.musa.Event(enable_timing=True) for _ in range(repeat_iters)]
+    torch.musa.synchronize()
+    for iter_idx in range(repeat_iters):
+        if l2_flush:
+            buffer += 1
+        start_events[iter_idx].record()
+        fn()
+        end_events[iter_idx].record()
+
+        if sleep_after_run:
+            sleep_after_kernel_run(estimated_kernel_execution_time)
+
+    # Synchronize once outside of the loop to avoid synchronization overhead
+    torch.musa.synchronize()
+    measured_times = []
+    for iter_idx in range(repeat_iters):
+        measured_times.append(start_events[iter_idx].elapsed_time(end_events[iter_idx]))
+    return measured_times
+
+
+def bench_gpu_time(
+    fn,
+    dry_run_iters: Optional[int] = None,
+    repeat_iters: Optional[int] = None,
+    dry_run_time_ms: int = 25,
+    repeat_time_ms: int = 100,
+    l2_flush: bool = True,
+    l2_flush_size_mb: int = 512,
+    l2_flush_device: str = "musa",
+    sleep_after_run: bool = False,
+    enable_mupti: bool = False,
+    use_musa_graph: bool = False,
+    num_iters_within_graph: int = 10,
+):
+    """
+    Benchmark wrapper that chooses among MUPTI, MUSA events, or MUSA Graphs.
+
+    By default, uses MUSA events (enable_mupti=False, use_musa_graph=False).
+
+    Args mirror the underlying implementations; extra control flags:
+    - enable_mupti: If True, use MUPTI to measure GPU kernel time.
+      - If use_musa_graph is True, will capture and replay a MUSA graph during measurement.
+    - use_musa_graph: If True (and enable_mupti is False), use MUSA graph timing.
+    - num_iters_within_graph: Iterations to run within the MUSA graph when used (non-MUPTI path only).
+    """
+
+    return bench_gpu_time_with_musa_event(
+        fn,
+        dry_run_iters,
+        repeat_iters,
+        dry_run_time_ms,
+        repeat_time_ms,
+        l2_flush,
+        l2_flush_size_mb,
+        l2_flush_device,
+        sleep_after_run,
+    )
 
 
 def _test():

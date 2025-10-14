@@ -122,12 +122,14 @@ def get_deepgemm_contiguous_m_cases():
     return [
         [111, 222, 333, 444],  # align to both 128 and 256 when tile_m=128
         [111, 222, 333, 444, 555, 666],  # align only to 128 when tile_m=128
+        [4096 for _ in range(8)],
+        [8192 for _ in range(4)],
     ]
 
 
 @pytest.mark.parametrize("ms_per_group", get_deepgemm_contiguous_m_cases())
-@pytest.mark.parametrize("n", [128, 512, 2048, 8192])
-@pytest.mark.parametrize("k", [128, 512, 2048, 8192])
+@pytest.mark.parametrize("n", [128, 4096, 7168])
+@pytest.mark.parametrize("k", [128, 2048, 7168])
 @pytest.mark.parametrize("a_fp8_type", [torch.float8_e4m3fn, torch.float8_e5m2])
 @pytest.mark.parametrize("b_fp8_type", [torch.float8_e4m3fn, torch.float8_e5m2])
 @pytest.mark.parametrize("out_dtype", [torch.bfloat16, torch.half])
@@ -233,13 +235,16 @@ def test_groupwise_fp8_scaled_gemm_deepgemm_contiguous(
 
 def get_deepgemm_masked_m_cases():
     return [
+        [1024],
+        [512, 512],
+        [256, 256, 256, 256],
         [333, 444, 555, 666],
     ]
 
 
 @pytest.mark.parametrize("ms_per_group", get_deepgemm_masked_m_cases())
-@pytest.mark.parametrize("n", [512, 2048, 8192])
-@pytest.mark.parametrize("k", [512, 2048, 8192])
+@pytest.mark.parametrize("n", [128, 4096, 7168])
+@pytest.mark.parametrize("k", [512, 4096, 7168])
 @pytest.mark.parametrize("expected_m", [None, 8192])
 @pytest.mark.parametrize("a_fp8_type", [torch.float8_e4m3fn, torch.float8_e5m2])
 @pytest.mark.parametrize("b_fp8_type", [torch.float8_e4m3fn, torch.float8_e5m2])
