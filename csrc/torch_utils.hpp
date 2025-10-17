@@ -15,9 +15,9 @@
   TORCH_CHECK(x.strides()[x.strides().size() - 1] == 1, "Tensor " #x                  \
                                                         "must be contiguous at last " \
                                                         "dimension!")
-#define CHECK_DIM(x, d)                                                                   \
-  TORCH_CHECK(x.dim() == (d), "Tensor " #x " must be a ", (d), "D tensor! Got ", x.dim(), \
-              "D tensor instead.");
+#define CHECK_DIM(x, d)                                                                    \
+  TORCH_CHECK(x.dim() == (d), "Tensor " #x " must be a ", (d), "-D tensor! Got ", x.dim(), \
+              "-D tensor instead.");
 
 #define CHECK_SHAPE(x, ...)                                   \
   TORCH_CHECK(x.sizes() == torch::IntArrayRef({__VA_ARGS__}), \

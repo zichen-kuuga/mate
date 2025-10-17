@@ -11,9 +11,13 @@ def bmm_fp8(
     out_dtype: torch.dtype,
     out: Optional[torch.Tensor] = None,
     backend: Literal["mudnn", "auto"] = "auto",
+    scale_granularity_mnk: Optional[Tuple[int, int, int]] = None,
 ):
     if backend not in ["mudnn", "auto"]:
         raise ValueError("backend must be one of ['mudnn', 'auto']")
+
+    if scale_granularity_mnk is None:
+        scale_granularity_mnk = (-1, -1, -1)
 
     if out is None:
         batch = a.size(0)
@@ -25,7 +29,9 @@ def bmm_fp8(
 
         out = torch.empty((batch, m, n), dtype=out_dtype, device=a.device)
 
-    return torch.ops.mate.bmm_fp8(a, b, a_scale, b_scale, out, backend)
+    return torch.ops.mate.bmm_fp8(
+        a, b, a_scale, b_scale, out, scale_granularity_mnk, backend
+    )
 
 
 def gemm_fp8_nt_groupwise(

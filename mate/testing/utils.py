@@ -177,6 +177,10 @@ def group_dequantize_fp8(
     """
     Import from FlashInfer
     """
+
+    if x_scale.dim() == 0:
+        return x.float() * x_scale
+
     if scale_major is None:
         scale_major = "K"
 

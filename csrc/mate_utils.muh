@@ -178,6 +178,19 @@ struct Arch {
   bool is_mp31() const { return major == 3 && minor == 1; }
 };
 
+enum class MatMulScalingMode {
+
+  // Mat A + Mat B
+  // for example
+  // GROUP_BLOCK means Mat A is per group scaling and Mat B is per block scaling
+
+  TENSOR_TENSOR,
+  CHANNEL_TENSOR,
+  CHANNEL_CHANNEL,
+  GROUP_BLOCK,
+
+};  // struct MatMulScalingMode
+
 template <class T>
 auto get_fast_div_mod(T val) {
   if (val != static_cast<T>(0)) {

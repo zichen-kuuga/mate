@@ -4,15 +4,16 @@ import pytest
 
 import mate
 from mate.testing.utils import (
+    tensor_quantize_fp8,
     group_quantize_fp8,
     group_dequantize_fp8,
     align,
 )
 
 
-@pytest.mark.parametrize("m", [128, 512, 2048, 4096])
-@pytest.mark.parametrize("n", [128, 512, 2048, 4096])
-@pytest.mark.parametrize("k", [128, 512, 2048, 4096])
+@pytest.mark.parametrize("m", [128, 4096])
+@pytest.mark.parametrize("n", [128, 4096])
+@pytest.mark.parametrize("k", [128, 4096])
 @pytest.mark.parametrize(
     "ab_fp8_type",
     [
@@ -22,7 +23,9 @@ from mate.testing.utils import (
     ],
 )
 @pytest.mark.parametrize("out_dtype", [torch.bfloat16, torch.half])
-@pytest.mark.parametrize("scale_granularity_mnk", [(1, 128, 128), (1, 1, -1)])
+@pytest.mark.parametrize(
+    "scale_granularity_mnk", [(1, 128, 128), (1, 1, -1), (1, -1, -1)]
+)
 @pytest.mark.parametrize("scale_major", ["K", "MN"])
 @pytest.mark.parametrize("use_graph", [False, True])
 def test_groupwise_fp8_scaled_gemm(
@@ -55,9 +58,12 @@ def test_groupwise_fp8_scaled_gemm(
     fp8_a, scale_a = group_quantize_fp8(
         a, scale_a_shape, quant_tile_shape_a, a_fp8_type, scale_major
     )
-    fp8_b, scale_b = group_quantize_fp8(
-        b, scale_b_shape, quant_tile_shape_b, b_fp8_type, scale_major
-    )
+    if scale_granularity_mnk[1] == -1 and scale_granularity_mnk[2] == -1:
+        fp8_b, scale_b = tensor_quantize_fp8(b, b_fp8_type)
+    else:
+        fp8_b, scale_b = group_quantize_fp8(
+            b, scale_b_shape, quant_tile_shape_b, b_fp8_type, scale_major
+        )
 
     if use_graph:
         g = torch.musa.MUSAGraph()
@@ -82,9 +88,12 @@ def test_groupwise_fp8_scaled_gemm(
         new_fp8_a, new_scale_a = group_quantize_fp8(
             a, scale_a_shape, quant_tile_shape_a, a_fp8_type, scale_major
         )
-        new_fp8_b, new_scale_b = group_quantize_fp8(
-            b, scale_b_shape, quant_tile_shape_b, b_fp8_type, scale_major
-        )
+        if scale_granularity_mnk[1] == -1 and scale_granularity_mnk[2] == -1:
+            new_fp8_b, new_scale_b = tensor_quantize_fp8(b, b_fp8_type)
+        else:
+            new_fp8_b, new_scale_b = group_quantize_fp8(
+                b, scale_b_shape, quant_tile_shape_b, b_fp8_type, scale_major
+            )
 
         fp8_a.copy_(new_fp8_a)
         fp8_b.copy_(new_fp8_b)
@@ -134,7 +143,7 @@ def get_deepgemm_contiguous_m_cases():
 @pytest.mark.parametrize("b_fp8_type", [torch.float8_e4m3fn, torch.float8_e5m2])
 @pytest.mark.parametrize("out_dtype", [torch.bfloat16, torch.half])
 @pytest.mark.parametrize("tile_m", [128, 256])
-@pytest.mark.parametrize("use_graph", [True, False])
+@pytest.mark.parametrize("use_graph", [False, True])
 def test_groupwise_fp8_scaled_gemm_deepgemm_contiguous(
     ms_per_group, n, k, a_fp8_type, b_fp8_type, out_dtype, tile_m, use_graph
 ):

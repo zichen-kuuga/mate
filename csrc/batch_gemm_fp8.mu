@@ -17,6 +17,8 @@ struct BatchMatMulScaledParam {
   TensorMajor major_a;
   TensorMajor major_b;
 
+  MatMulScalingMode scale_mode;
+
   DataType type_a;
   DataType type_b;
   DataType type_d;
@@ -30,6 +32,9 @@ struct BatchMatMulScaledParam {
   int64_t stride_b[DIM_ABD];
   int64_t stride_d[DIM_ABD];
 
+  int64_t stride_scale_a[DIM_ABD];
+  int64_t stride_scale_b[DIM_ABD];
+
   void* p_a;
   void* p_b;
   void* p_scale_a;
@@ -40,14 +45,22 @@ struct BatchMatMulScaledParam {
 
 namespace {
 
-auto make_mudnn_bmm_tensor_scale(void* ptr) {
-  musa::dnn::Tensor tensor;
+MatMulScalingMode get_scaling_mode_bmm_fp8(
+    const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk) {
+  int scale_granularity_m = std::get<0>(scale_granularity_mnk);
+  int scale_granularity_n = std::get<1>(scale_granularity_mnk);
+  int scale_granularity_k = std::get<2>(scale_granularity_mnk);
 
-  tensor.SetType(musa::dnn::Tensor::Type::FLOAT);
-  tensor.SetAddr(ptr);
-  tensor.SetNdInfo({1}, {1});
+  if (scale_granularity_k == -1) {
+    if (scale_granularity_m == -1 && scale_granularity_n == -1) {
+      return MatMulScalingMode::TENSOR_TENSOR;
 
-  return tensor;
+    } else if (scale_granularity_m == 1 && scale_granularity_n == -1) {
+      return MatMulScalingMode::CHANNEL_TENSOR;
+    }
+  }
+
+  TORCH_CHECK(false, "bmm_fp8 get unsupported scale_granularity_mnk!");
 }
 
 void bmm_fp8_run(const BatchMatMulScaledParam& param, musa::dnn::Handle& handle) {
@@ -72,8 +85,17 @@ void bmm_fp8_run(const BatchMatMulScaledParam& param, musa::dnn::Handle& handle)
   musa::dnn::Tensor d =
       make_mudnn_tensor(param.p_d, param.type_d, {param.nr_batch, param.m, param.n},
                         {param.stride_d[0], param.stride_d[1], param.stride_d[2]});
-  musa::dnn::Tensor scale_a = make_mudnn_bmm_tensor_scale(param.p_scale_a);
-  musa::dnn::Tensor scale_b = make_mudnn_bmm_tensor_scale(param.p_scale_b);
+
+  musa::dnn::Tensor scale_a;
+  if (param.scale_mode == MatMulScalingMode::CHANNEL_TENSOR) {
+    scale_a = make_mudnn_tensor(
+        param.p_scale_a, DataType::FP32, {param.nr_batch, param.m, 1},
+        {param.stride_scale_a[0], param.stride_scale_a[1], param.stride_scale_a[2]});
+  } else {
+    // TENSOR_TENSOR
+    scale_a = make_mudnn_scalar_tensor(param.p_scale_a, DataType::FP32);
+  }
+  musa::dnn::Tensor scale_b = make_mudnn_scalar_tensor(param.p_scale_b, DataType::FP32);
 
   musa::dnn::MatMulLtParam lt_param;
   MATE_MUDNN_STATUS_CHECK(
@@ -90,7 +112,9 @@ void bmm_fp8_run(const BatchMatMulScaledParam& param, musa::dnn::Handle& handle)
 }  // namespace
 
 at::Tensor bmm_fp8(const at::Tensor& a, const at::Tensor& b, const at::Tensor& scale_a,
-                   const at::Tensor& scale_b, at::Tensor& d, const std::string& backend) {
+                   const at::Tensor& scale_b, at::Tensor& d,
+                   const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk,
+                   const std::string& backend) {
   // a shape: (nr_batch, m, k), k major
   // b shape: (nr_batch, k, n), k major
   // d shape: (nr_batch, m, n), n major
@@ -100,12 +124,13 @@ at::Tensor bmm_fp8(const at::Tensor& a, const at::Tensor& b, const at::Tensor& s
       {a, "a", 0}, {b, "b", 1}, {scale_a, "scale_a", 2}, {scale_b, "scale_b", 3}, {d, "d", 4}};
   at::checkAllSameGPU(__func__, targs);
 
+  auto scale_mode = get_scaling_mode_bmm_fp8(scale_granularity_mnk);
+
   constexpr int dim_abd = BatchMatMulScaledParam::DIM_ABD;
   CHECK_TENSOR_AND_CONTIGUOUS(a, dim_abd);
   CHECK_TENSOR(b, dim_abd);
   TORCH_CHECK(b.strides()[1] == 1, "Tensor b must be contiguous at k dimension!");
-  CHECK_SCALAR_TENSOR(scale_a);
-  CHECK_SCALAR_TENSOR(scale_b);
+
   TORCH_CHECK(scale_a.scalar_type() == at::kFloat, "bmm_fp8: scale_a must be float type");
   TORCH_CHECK(scale_a.scalar_type() == at::kFloat, "bmm_fp8: scale_b must be float type");
 
@@ -116,6 +141,8 @@ at::Tensor bmm_fp8(const at::Tensor& a, const at::Tensor& b, const at::Tensor& s
 
   param.major_a = TensorMajor::K;  // !trans_a
   param.major_b = TensorMajor::K;  // trans_b
+
+  param.scale_mode = scale_mode;
 
   param.type_a = tensor_to_data_type(a);
   param.type_b = tensor_to_data_type(b);
@@ -132,12 +159,25 @@ at::Tensor bmm_fp8(const at::Tensor& a, const at::Tensor& b, const at::Tensor& s
 
   CHECK_SHAPE(b, param.nr_batch, param.k, param.n);
   CHECK_SHAPE(d, param.nr_batch, param.m, param.n);
+  if (scale_mode == MatMulScalingMode::CHANNEL_TENSOR) {
+    CHECK_TENSOR_AND_CONTIGUOUS(scale_a, dim_abd);
+    CHECK_SHAPE(scale_a, param.nr_batch, param.m, 1);
+  } else {
+    CHECK_SCALAR_TENSOR(scale_a);
+  }
+  CHECK_SCALAR_TENSOR(scale_b);
 
   at::Tensor trans_b = b.transpose(-2, -1);
   for (int i = 0; i < dim_abd; ++i) {
     param.stride_a[i] = a.strides()[i];
     param.stride_b[i] = trans_b.strides()[i];
     param.stride_d[i] = d.strides()[i];
+  }
+
+  if (param.scale_mode == MatMulScalingMode::CHANNEL_TENSOR) {
+    for (int i = 0; i < dim_abd; ++i) {
+      param.stride_scale_a[i] = scale_a.strides()[i];
+    }
   }
 
   param.p_a = a.data_ptr();

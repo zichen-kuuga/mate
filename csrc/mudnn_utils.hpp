@@ -49,3 +49,13 @@ inline auto make_mudnn_tensor(void* ptr, DataType datatype, std::initializer_lis
 
   return tensor;
 }
+
+inline auto make_mudnn_scalar_tensor(void* ptr, DataType datatype) {
+  musa::dnn::Tensor tensor;
+
+  tensor.SetType(to_mudnn_tensor_type(datatype));
+  tensor.SetAddr(ptr);
+  tensor.SetNdInfo({1}, {1});
+
+  return tensor;
+}

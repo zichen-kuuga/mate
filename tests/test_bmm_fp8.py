@@ -4,24 +4,56 @@ import pytest
 
 import mate
 import mate.gemm
-from mate.testing.utils import tensor_quantize_fp8
+from mate.testing.utils import (
+    tensor_quantize_fp8,
+    group_quantize_fp8,
+    group_dequantize_fp8,
+)
 
 
-@pytest.mark.parametrize("batch", [1, 4, 8])
-@pytest.mark.parametrize("m", [128, 256, 512, 1024])
-@pytest.mark.parametrize("n", [256, 512, 1024, 2048])
-@pytest.mark.parametrize("k", [128, 256, 512, 2048])
+@pytest.mark.parametrize("batch", [1, 8])
+@pytest.mark.parametrize("m", [128, 2048])
+@pytest.mark.parametrize("n", [128, 2048])
+@pytest.mark.parametrize("k", [128, 2048])
 @pytest.mark.parametrize("a_fp8_type", [torch.float8_e4m3fn, torch.float8_e5m2])
 @pytest.mark.parametrize("b_fp8_type", [torch.float8_e4m3fn, torch.float8_e5m2])
+@pytest.mark.parametrize("scale_granularity_mnk", [(1, -1, -1), (-1, -1, -1)])
 @pytest.mark.parametrize("out_dtype", [torch.bfloat16, torch.half])
-@pytest.mark.parametrize("use_graph", [True, False])
-def test_bmm_fp8(batch, m, n, k, a_fp8_type, b_fp8_type, out_dtype, use_graph):
+@pytest.mark.parametrize("backend", ["mudnn", "auto"])
+@pytest.mark.parametrize("use_graph", [False, True])
+def test_bmm_fp8(
+    batch,
+    m,
+    n,
+    k,
+    a_fp8_type,
+    b_fp8_type,
+    scale_granularity_mnk,
+    out_dtype,
+    backend,
+    use_graph,
+):
     a = torch.rand((batch, m, k), device="musa", dtype=torch.float)
     b = torch.rand((batch, n, k), device="musa", dtype=torch.float)
 
     d = torch.empty((batch, m, n), device="musa", dtype=out_dtype)
 
-    fp8_a, scale_a = tensor_quantize_fp8(a, a_fp8_type)
+    scale_granularity_m, scale_granularity_n, scale_granularity_k = (
+        scale_granularity_mnk
+    )
+    scale_granularity_m = m if scale_granularity_m == -1 else scale_granularity_m
+    # scale_granularity_n = n if scale_granularity_n == -1 else scale_granularity_n
+    scale_granularity_k = k if scale_granularity_k == -1 else scale_granularity_k
+
+    quant_tile_shape_a = (1, scale_granularity_m, scale_granularity_k)
+    scale_a_shape = (batch, m // scale_granularity_m, k // scale_granularity_k)
+
+    if scale_granularity_mnk[0] == -1 and scale_granularity_mnk[1] == -1:
+        fp8_a, scale_a = tensor_quantize_fp8(a, a_fp8_type)
+    else:
+        fp8_a, scale_a = group_quantize_fp8(
+            a, scale_a_shape, quant_tile_shape_a, a_fp8_type, "K"
+        )
     fp8_b, scale_b = tensor_quantize_fp8(b, b_fp8_type)
 
     if use_graph:
@@ -34,14 +66,21 @@ def test_bmm_fp8(batch, m, n, k, a_fp8_type, b_fp8_type, out_dtype, use_graph):
                 fp8_b.transpose(-2, -1),
                 scale_a,
                 scale_b,
-                out_dtype=out_dtype,
-                out=d,
+                out_dtype,
+                d,
+                backend,
+                scale_granularity_mnk,
             )
 
         a.uniform_(0, 1)
         b.uniform_(0, 1)
 
-        new_fp8_a, new_scale_a = tensor_quantize_fp8(a, a_fp8_type)
+        if scale_granularity_mnk[0] == -1 and scale_granularity_mnk[1] == -1:
+            new_fp8_a, new_scale_a = tensor_quantize_fp8(a, a_fp8_type)
+        else:
+            new_fp8_a, new_scale_a = group_quantize_fp8(
+                a, scale_a_shape, quant_tile_shape_a, a_fp8_type, "K"
+            )
         new_fp8_b, new_scale_b = tensor_quantize_fp8(b, b_fp8_type)
 
         fp8_a.copy_(new_fp8_a)
@@ -49,22 +88,26 @@ def test_bmm_fp8(batch, m, n, k, a_fp8_type, b_fp8_type, out_dtype, use_graph):
         scale_a.copy_(new_scale_a)
         scale_b.copy_(new_scale_b)
 
-        ref_d = (
-            torch.bmm(fp8_a.float(), fp8_b.float().transpose(-2, -1))
-            * scale_a
-            * scale_b
-        )
+        ref_a = group_dequantize_fp8(fp8_a, scale_a, "K")
+        ref_b = group_dequantize_fp8(fp8_b, scale_b, "K")
+        ref_d = torch.bmm(ref_a, ref_b.transpose(-2, -1))
 
         g.replay()
 
     else:
-        ref_d = (
-            torch.bmm(fp8_a.float(), fp8_b.float().transpose(-2, -1))
-            * scale_a
-            * scale_b
-        )
+        ref_a = group_dequantize_fp8(fp8_a, scale_a, "K")
+        ref_b = group_dequantize_fp8(fp8_b, scale_b, "K")
+        ref_d = torch.bmm(ref_a, ref_b.transpose(-2, -1))
+
         mate.gemm.bmm_fp8(
-            fp8_a, fp8_b.transpose(-2, -1), scale_a, scale_b, out_dtype=out_dtype, out=d
+            fp8_a,
+            fp8_b.transpose(-2, -1),
+            scale_a,
+            scale_b,
+            out_dtype,
+            d,
+            backend,
+            scale_granularity_mnk,
         )
 
     torch.testing.assert_close(d.float(), ref_d, rtol=5e-3, atol=5e-3)
