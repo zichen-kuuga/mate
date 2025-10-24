@@ -106,7 +106,8 @@ void bmm_fp8_run(const BatchMatMulScaledParam& param, musa::dnn::Handle& handle)
   MATE_MUDNN_STATUS_CHECK(bmm.SetTranspose(param.major_a == TensorMajor::K ? false : true,
                                            param.major_b == TensorMajor::K ? true : false));
 
-  MATE_MUDNN_STATUS_CHECK(bmm.RunLt(handle, d, a, b, d, musa::dnn::Tensor{}, lt_param, nullptr));
+  MATE_MUDNN_STATUS_CHECK(
+      bmm.RunLt(handle, d, a, b, musa::dnn::Tensor{}, musa::dnn::Tensor{}, lt_param, nullptr));
 }
 
 }  // namespace
@@ -134,7 +135,7 @@ at::Tensor bmm_fp8(const at::Tensor& a, const at::Tensor& b, const at::Tensor& s
   TORCH_CHECK(scale_a.scalar_type() == at::kFloat, "bmm_fp8: scale_a must be float type");
   TORCH_CHECK(scale_a.scalar_type() == at::kFloat, "bmm_fp8: scale_b must be float type");
 
-  CHECK_TENSOR_AND_CONTIGUOUS(d, dim_abd);
+  CHECK_TENSOR_AND_LAST_DIM_CONTIGUOUS(d, dim_abd);
 
   at::musa::OptionalMUSAGuard guard(a.device());
   BatchMatMulScaledParam param;

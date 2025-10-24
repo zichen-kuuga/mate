@@ -137,7 +137,8 @@ void gemm_fp8_mudnn_run(const MatMulFP8ScaledParam& param, musa::dnn::Handle& ha
   MATE_MUDNN_STATUS_CHECK(bmm.SetTranspose(param.major_a == TensorMajor::K ? false : true,
                                            param.major_b == TensorMajor::K ? true : false));
 
-  MATE_MUDNN_STATUS_CHECK(bmm.RunLt(handle, d, a, b, d, musa::dnn::Tensor{}, lt_param, nullptr));
+  MATE_MUDNN_STATUS_CHECK(
+      bmm.RunLt(handle, d, a, b, musa::dnn::Tensor{}, musa::dnn::Tensor{}, lt_param, nullptr));
 }
 
 }  // namespace
@@ -161,7 +162,7 @@ at::Tensor gemm_fp8_nt_groupwise(const at::Tensor& a, const at::Tensor& b,
   constexpr int dim_abd = MatMulFP8ScaledParam::DIM_ABD;
   CHECK_TENSOR_AND_CONTIGUOUS(a, dim_abd);
   CHECK_TENSOR_AND_CONTIGUOUS(b, dim_abd);
-  CHECK_TENSOR_AND_CONTIGUOUS(d, dim_abd);
+  CHECK_TENSOR_AND_LAST_DIM_CONTIGUOUS(d, dim_abd);
   TORCH_CHECK(scale_a.scalar_type() == at::kFloat,
               "gemm_fp8_nt_groupwise: scale_a must be float type");
   TORCH_CHECK(scale_a.scalar_type() == at::kFloat,
