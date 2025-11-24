@@ -24,5 +24,6 @@ build-backend = "setuptools.build_meta"
 version_scheme = "release-branch-semver"
 local_scheme = "node-and-date"
 
-[tool.setuptools]
-packages = ["mate", "mate.testing"]
+[tool.setuptools.packages.find]
+where=["."]
+include=["mate*"]

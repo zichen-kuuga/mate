@@ -35,17 +35,10 @@ mcc_flags = [
     "-std=c++17",
     "-fno-strict-aliasing",
     "-ffast-math",
-    "-fmusa-flush-denormals-to-zero",
     "-mllvm",
-    "-mtgpu-combine-instr-with-burst=0",
+    "-mtgpu-load-cluster-mutation=1",
     "-mllvm",
-    "-mtgpu-enchanced-minreg-schedule=1",
-    "-mllvm",
-    "-mtgpu-enable-preisel-sinking=0",
-    "-mllvm",
-    "-mtgpu-attr-alloc-first=1",
-    "-mllvm",
-    "-misched-recompute-slotindex",
+    "--num-dwords-of-load-in-mutation=64",
 ]
 
 cxx_flags = [
@@ -66,6 +59,7 @@ mate_sources.extend(
         "csrc/gemm_fp8_groupwise.mu",
         "csrc/group_gemm_fp8_groupwise_deepgemm_pybind.mu",
         "csrc/group_gemm_fp8_groupwise_deepgemm.mu",
+        "csrc/deepgemm_attention.mu",
     ]
 )
 
@@ -97,6 +91,7 @@ mate_sources.extend(
 include_path = [
     os.path.abspath("3rdparty/mutlass/include"),
     os.path.abspath("3rdparty/mutlass/experimental/fmha"),
+    os.path.abspath("include/"),
 ]
 
 # fmha
@@ -148,5 +143,5 @@ setup(
     name="mate",
     ext_modules=ext_modules,
     cmdclass=cmdclass,
-    packages=find_packages(include=["mate", "mate.*"]),
+    packages=find_packages(),
 )
