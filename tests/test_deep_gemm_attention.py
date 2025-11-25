@@ -2,6 +2,7 @@ import torch
 import mate
 import pytest
 import random
+from mate.testing.utils import bench_kineto
 
 
 def ceil_div(x: int, y: int) -> int:
@@ -13,6 +14,16 @@ def calc_diff(x: torch.Tensor, y: torch.Tensor):
     denominator = (x * x + y * y).sum()
     sim = 2 * (x * y).sum() / denominator
     return 1 - sim
+
+
+def count_bytes(*tensors):
+    total = 0
+    for t in tensors:
+        if isinstance(t, (tuple, list)):
+            total += count_bytes(*t)
+        elif t is not None:
+            total += t.numel() * t.element_size()
+    return total
 
 
 def kv_cache_cast_to_fp8(x: torch.Tensor) -> torch.Tensor:
@@ -82,7 +93,7 @@ def ref_fp8_paged_mqa_logits(
 
 
 @pytest.mark.parametrize("batch_size, next_n", [(64, 1), (64, 2), (128, 1)])
-@pytest.mark.parametrize("avg_kv", [1024, 8192])
+@pytest.mark.parametrize("avg_kv", [8192, 32768])
 def test_paged_mqa_logits(batch_size, next_n, avg_kv):
     torch.manual_seed(0)
     random.seed(0)
@@ -166,6 +177,38 @@ def test_paged_mqa_logits(batch_size, next_n, avg_kv):
         ref_logits = ref_logits.masked_fill(ref_neginf_mask, 0)
         diff = calc_diff(logits, ref_logits)
         assert diff < 1e-3, f"{diff=}"
+
+        sum_lens = sum(context_lens.to(torch.int64))
+        tflops = 2 * sum_lens * next_n * heads * index_dim / 1e12
+        input_bytes = (
+            count_bytes(q_fp8, weights, context_lens)
+            + sum_lens * (index_dim + 4)
+            + (sum_lens / blocksize) * 4
+        )
+        output_bytes = sum_lens * next_n * 4
+        t, clean_t = bench_kineto(
+            lambda: mate.deep_gemm.fp8_paged_mqa_logits(
+                q_fp8,
+                kv_cache_fp8,
+                weights,
+                context_lens,
+                block_tables,
+                schedule_metadata,
+                max_model_len,
+                True,
+            ),
+            ("PagedMqaLogits", "clean_logits"),
+        )
+        clean_bytes = (
+            batch_size * next_n * max_model_len - neginf_mask.sum().item()
+        ) * 4 + count_bytes(context_lens)
+
+        print(
+            f" > BSZ={batch_size:3}, NextN={next_n:1}, H={heads:2}, D={index_dim:2}, L={avg_kv:6}: "
+            f"{tflops / t:4.0f} TFLOPS, {t * 1e6:3.0f} us, "
+            f"{(input_bytes + output_bytes) / t / 1e9:4.0f} GB/s | "
+            f"clean: {clean_t * 1e6:3.0f} us, {clean_bytes / clean_t / 1e9:4.0f} GB/s"
+        )
 
 
 if __name__ == "__main__":
