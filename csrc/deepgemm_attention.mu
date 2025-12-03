@@ -3,8 +3,8 @@
 #include <torch_musa/csrc/aten/musa/MUSAContext.h>
 #include <torch_musa/csrc/core/MUSAGuard.h>
 
-#include "mate/deep_gemm/mp31_fp8_paged_mqa_logits.hpp"
-#include "mate/deep_gemm/mpxx_clean_logits.hpp"
+#include "mate/gemm/deep_gemm/mp31_fp8_paged_mqa_logits.hpp"
+#include "mate/gemm/deep_gemm/mpxx_clean_logits.hpp"
 #include "mate_utils.muh"
 #include "mutlass/device_kernel.h"
 

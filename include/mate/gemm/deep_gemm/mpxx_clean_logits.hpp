@@ -1,3 +1,4 @@
+// Adapted from https://github.com/deepseek-ai/DeepGEMM
 #pragma once
 
 #include <mutlass/mutlass.h>

@@ -1,3 +1,4 @@
+// Adapted from https://github.com/deepseek-ai/FlashMLA
 #pragma once
 
 #include <cstdint>
