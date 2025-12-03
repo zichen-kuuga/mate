@@ -8,72 +8,95 @@
 #include "collective/fmha_mla_collective_tme_warpspecialized.hpp"
 #include "kernel/mla_kernel_tme_warpspecialzed.hpp"
 #include "mate_utils.muh"
-#include "mla_utils.hpp"
 #include "torch_utils.hpp"
 
 using namespace mute;
 
 template <typename Element, typename ElementO, bool IsCausal>
-void dispatch_mla_kernel(
-    at::Tensor q_nope, at::Tensor q_pe, at::Tensor ckv, at::Tensor kpe, at::Tensor out,
-    at::Tensor softmax_lse, at::Tensor page_table, at::Tensor kv_len,
-
-    float sm_scale, int batch, int page_count, int page_size, int head_num_q, int head_dim_ckv,
-    int head_dim_kpe, int seqlen_q, int64_t q_nope_stride_batch, int64_t q_nope_stride_num_heads,
-    int64_t q_pe_stride_batch, int64_t q_pe_stride_num_heads, int64_t ckv_stride_page_num,
-    int64_t ckv_stride_num_heads, int64_t kpe_stride_page_num, int64_t kpe_stride_num_heads,
-    int32_t pt_stride_batch, int64_t o_stride_batch, int64_t o_stride_num_heads,
-    int32_t lse_stride_batch, int32_t lse_stride_num_heads) {
+void dispatch_mla_kernel(at::Tensor q_nope,
+                         at::Tensor q_pe,
+                         at::Tensor ckv,
+                         at::Tensor kpe,
+                         at::Tensor out,
+                         at::Tensor softmax_lse,
+                         at::Tensor page_table,
+                         at::Tensor kv_len,
+                         float   sm_scale,
+                         int     batch,
+                         int     page_count,
+                         int     page_size,
+                         int     head_num_q,
+                         int     head_dim_ckv,
+                         int     head_dim_kpe,
+                         int     seqlen_q,
+                         int64_t q_nope_stride_batch,
+                         int64_t q_nope_stride_num_heads,
+                         int64_t q_pe_stride_batch,
+                         int64_t q_pe_stride_num_heads,
+                         int64_t ckv_stride_page_num,
+                         int64_t ckv_stride_num_heads,
+                         int64_t kpe_stride_page_num,
+                         int64_t kpe_stride_num_heads,
+                         int32_t pt_stride_batch,
+                         int64_t o_stride_batch,
+                         int64_t o_stride_num_heads,
+                         int32_t lse_stride_batch,
+                         int32_t lse_stride_num_heads) {
   // unused q_stride_seqlen,
-  auto stride_q_nope =
-      make_stride(q_nope_stride_num_heads, _1{}, make_stride(_0{}, q_nope_stride_batch));
-  auto stride_q_pe = make_stride(q_pe_stride_num_heads, _1{}, make_stride(_0{}, q_pe_stride_batch));
-  auto stride_ckv = make_stride(ckv_stride_num_heads, _1{}, make_stride(_0{}, ckv_stride_page_num));
-  auto stride_kpe = make_stride(kpe_stride_num_heads, _1{}, make_stride(_0{}, kpe_stride_page_num));
-  auto stride_pt = make_stride(pt_stride_batch, _1{});
-  auto stride_o = make_stride(o_stride_num_heads, _1{}, make_stride(_0{}, o_stride_batch));
-  auto stride_lse = make_stride(_1{}, make_stride(lse_stride_num_heads, lse_stride_batch));
+  auto stride_q_nope = make_stride(q_nope_stride_num_heads, _1{}, make_stride(_0{}, q_nope_stride_batch));
+  auto stride_q_pe   = make_stride(q_pe_stride_num_heads, _1{}, make_stride(_0{}, q_pe_stride_batch));
+  auto stride_ckv    = make_stride(ckv_stride_num_heads, _1{}, make_stride(_0{}, ckv_stride_page_num));
+  auto stride_kpe    = make_stride(kpe_stride_num_heads, _1{}, make_stride(_0{}, kpe_stride_page_num));
+  auto stride_pt     = make_stride(pt_stride_batch, _1{});
+  auto stride_o      = make_stride(o_stride_num_heads, _1{}, make_stride(_0{}, o_stride_batch));
+  auto stride_lse    = make_stride(_1{}, make_stride(lse_stride_num_heads, lse_stride_batch));
 
   using StrideQ = decltype(stride_q_nope);
   // using StrideQPe = decltype(stride_q_pe);
   using StrideC = decltype(stride_ckv);
   // using StrideKPe = decltype(stride_kpe);
-  using StrideO = decltype(stride_o);
+  using StrideO   = decltype(stride_o);
   using StrideLse = decltype(stride_lse);
 
   // CTA_Q, CTA_KV, D_QK, D_VO
   // using TileShape = Shape<Int<CTA_Q>, Int<CTA_K>, Shape<Int<Latent>, Int<Rope>>>;
   using TileShape = Shape<_32, _64, Shape<_512, _64>>;
 
-  using Fusion = conditional_t<IsCausal, mutlass::fmha::collective::CausalFusion<false, true>,
+  using Fusion = conditional_t<IsCausal,
+                               mutlass::fmha::collective::CausalFusion<false, true>,
                                mutlass::fmha::collective::DefaultFusion<false>>;
 
-  using CollectiveMainloop =
-      mutlass::fmha::collective::FmhaMlaMainloopTmeWarpSpecializedV2<Element, float, TileShape,
-                                                                     StrideQ, StrideC, Fusion>;
+  using CollectiveMainloop = mutlass::fmha::collective::
+      FmhaMlaMainloopTmeWarpSpecializedV2<Element, float, TileShape, StrideQ, StrideC, Fusion>;
 
   using CollectiveEpilogue =
-      mutlass::fmha::collective::FmhaFwdEpilogue<Element, float, Shape<_32, _512>, StrideO,
-                                                 StrideLse>;
+      mutlass::fmha::collective::FmhaFwdEpilogue<Element, float, Shape<_32, _512>, StrideO, StrideLse>;
 
-  using MlaKernel =
-      mutlass::fmha::kernel::MlaKernelTmeWarpSpecialized<CollectiveMainloop, CollectiveEpilogue>;
+  using MlaKernel = mutlass::fmha::kernel::MlaKernelTmeWarpSpecialized<CollectiveMainloop, CollectiveEpilogue>;
 
   using ProblemShapeType = typename MlaKernel::ProblemShape;
-  ProblemShapeType problem_shape = make_shape(
-      seqlen_q, page_size, make_shape(head_dim_ckv, head_dim_kpe), head_num_q, page_count, batch);
+  ProblemShapeType problem_shape =
+      make_shape(seqlen_q, page_size, make_shape(head_dim_ckv, head_dim_kpe), head_num_q, page_count, batch);
   typename MlaKernel::CollectiveMainloop::Fusion::Arguments fusion;
-  int head_num_kv = 1;
-  mutlass::FastDivmod divmod_hr(head_num_q / head_num_kv);
+  int                                                       head_num_kv = 1;
+  mutlass::FastDivmod                                       divmod_hr(head_num_q / head_num_kv);
   fusion.fast_divmod_hr = divmod_hr;
 
   typename MlaKernel::Arguments arguments{
       problem_shape,
-      {static_cast<Element*>(q_nope.data_ptr()), stride_q_nope,
-       static_cast<Element*>(q_pe.data_ptr()), stride_q_pe, static_cast<Element*>(ckv.data_ptr()),
-       stride_ckv, static_cast<Element*>(kpe.data_ptr()), stride_kpe,
-       static_cast<int*>(page_table.data_ptr()), stride_pt, static_cast<int*>(kv_len.data_ptr()),
-       sm_scale, fusion},
+      {static_cast<Element*>(q_nope.data_ptr()),
+       stride_q_nope,
+       static_cast<Element*>(q_pe.data_ptr()),
+       stride_q_pe,
+       static_cast<Element*>(ckv.data_ptr()),
+       stride_ckv,
+       static_cast<Element*>(kpe.data_ptr()),
+       stride_kpe,
+       static_cast<int*>(page_table.data_ptr()),
+       stride_pt,
+       static_cast<int*>(kv_len.data_ptr()),
+       sm_scale,
+       fusion},
       {
           static_cast<ElementO*>(out.data_ptr()),
           stride_o,
@@ -82,39 +105,44 @@ void dispatch_mla_kernel(
       },
   };
 
-  musaStream_t stream = at::musa::getCurrentMUSAStream();
-  typename MlaKernel::Params params = MlaKernel::to_underlying_arguments(arguments);
-  int num_splits = 1;
+  musaStream_t               stream     = at::musa::getCurrentMUSAStream();
+  typename MlaKernel::Params params     = MlaKernel::to_underlying_arguments(arguments);
+  int                        num_splits = 1;
 
   dim3 grid_dim{static_cast<uint32_t>(ceil_div(head_num_q * seqlen_q, get<0>(TileShape{}))),
-                static_cast<uint32_t>(num_splits), static_cast<uint32_t>(get<5>(problem_shape))};
+                static_cast<uint32_t>(num_splits),
+                static_cast<uint32_t>(get<5>(problem_shape))};
   mutlass::device_kernel<MlaKernel>
       <<<grid_dim, MlaKernel::MaxThreadsPerBlock, MlaKernel::SharedStorageSize, stream>>>(params);
   MATE_MUSA_RUNTIME_CHECK(musaGetLastError());
 }
 
-std::tuple<at::Tensor, at::Tensor> mla(at::Tensor q_nope, at::Tensor q_pe, at::Tensor ckv,
-                                       at::Tensor kpe,
-                                       at::Tensor page_table,  // (batch, max_num_pages) int32
-                                       at::Tensor kv_len,      // (batch) int32
-                                       double sm_scale, std::optional<at::Tensor> out_,
-                                       std::optional<at::Tensor> lse_, bool is_causal) {
+std::tuple<at::Tensor, at::Tensor> mla(at::Tensor                q_nope,
+                                       at::Tensor                q_pe,
+                                       at::Tensor                ckv,
+                                       at::Tensor                kpe,
+                                       at::Tensor                page_table,  // (batch, max_num_pages) int32
+                                       at::Tensor                kv_len,      // (batch) int32
+                                       double                    sm_scale,
+                                       std::optional<at::Tensor> out_,
+                                       std::optional<at::Tensor> lse_,
+                                       bool                      is_causal) {
   musaDeviceProp dprops;
   MATE_MUSA_RUNTIME_CHECK(musaGetDeviceProperties(&dprops, q_nope.device().index()));
   TORCH_CHECK(dprops.major >= 3, "mla only supports MP31 GPUs or newer.");
 
   auto q_type = q_nope.scalar_type();
 
-  const int batch = kv_len.size(0);
-  int seqlen_q = q_nope.size(1);
-  int head_num_q = q_nope.size(-2);
-  int head_dim_ckv = q_nope.size(-1);
-  int head_dim_kpe = q_pe.size(-1);
-  int page_size = ckv.size(1);
-  int page_count = ckv.size(0);
+  const int batch        = kv_len.size(0);
+  int       seqlen_q     = q_nope.size(1);
+  int       head_num_q   = q_nope.size(-2);
+  int       head_dim_ckv = q_nope.size(-1);
+  int       head_dim_kpe = q_pe.size(-1);
+  int       page_size    = ckv.size(1);
+  int       page_count   = ckv.size(0);
 
-  auto opts = q_nope.options();
-  auto out_type = q_type;
+  auto       opts     = q_nope.options();
+  auto       out_type = q_type;
   at::Tensor out;
   if (out_.has_value()) {
     out = out_.value();
@@ -122,7 +150,7 @@ std::tuple<at::Tensor, at::Tensor> mla(at::Tensor q_nope, at::Tensor q_pe, at::T
     out = torch::empty({batch, seqlen_q, head_num_q, head_dim_ckv}, opts.dtype(out_type));
   }
 
-  auto lse_type = at::ScalarType::Float;
+  auto       lse_type = at::ScalarType::Float;
   at::Tensor lse;
   if (lse_.has_value()) {
     lse = lse_.value();
@@ -136,14 +164,11 @@ std::tuple<at::Tensor, at::Tensor> mla(at::Tensor q_nope, at::Tensor q_pe, at::T
 
   TORCH_CHECK(q_type == at::ScalarType::Half || q_type == at::ScalarType::BFloat16,
               "mla only supports fp16 and bf16 data type");
-  TORCH_CHECK(
-      q_pe.scalar_type() == q_type && ckv.scalar_type() == q_type && kpe.scalar_type() == q_type,
-      "input tensor must have the same dtype");
-  TORCH_CHECK(out.scalar_type() == out_type,
-              "For FP16/BF16 input, output must have the same dtype as inputs");
+  TORCH_CHECK(q_pe.scalar_type() == q_type && ckv.scalar_type() == q_type && kpe.scalar_type() == q_type,
+              "input tensor must have the same dtype");
+  TORCH_CHECK(out.scalar_type() == out_type, "For FP16/BF16 input, output must have the same dtype as inputs");
   TORCH_CHECK(lse.scalar_type() == lse_type, "lse must have dtype float");
-  TORCH_CHECK(page_table.scalar_type() == at::ScalarType::Int &&
-                  kv_len.scalar_type() == at::ScalarType::Int,
+  TORCH_CHECK(page_table.scalar_type() == at::ScalarType::Int && kv_len.scalar_type() == at::ScalarType::Int,
               "page_table and kv_len must have dtype int32");
 
   CHECK_SHAPE(q_nope, batch, seqlen_q, head_num_q, head_dim_ckv);
@@ -173,14 +198,37 @@ std::tuple<at::Tensor, at::Tensor> mla(at::Tensor q_nope, at::Tensor q_pe, at::T
 
   const at::musa::OptionalMUSAGuard device_guard(device_of(q_nope));
 
-#define LAUNCH_KERNEL(QKV_TYPE, OUT_TYPE, IS_CAUSAL)                                       \
-  [&] {                                                                                    \
-    dispatch_mla_kernel<QKV_TYPE, OUT_TYPE, IS_CAUSAL>(                                    \
-        q_nope, q_pe, ckv, kpe, out, lse, page_table, kv_len, sm_scale, batch, page_count, \
-        page_size, head_num_q, head_dim_ckv, head_dim_kpe, seqlen_q, q_nope.stride(0),     \
-        q_nope.stride(2), q_pe.stride(0), q_pe.stride(2), ckv.stride(0), ckv.stride(1),    \
-        kpe.stride(0), kpe.stride(1), page_table.stride(0), out.stride(0), out.stride(2),  \
-        lse.stride(0), lse.stride(2));                                                     \
+#define LAUNCH_KERNEL(QKV_TYPE, OUT_TYPE, IS_CAUSAL)                         \
+  [&] {                                                                      \
+    dispatch_mla_kernel<QKV_TYPE, OUT_TYPE, IS_CAUSAL>(q_nope,               \
+                                                       q_pe,                 \
+                                                       ckv,                  \
+                                                       kpe,                  \
+                                                       out,                  \
+                                                       lse,                  \
+                                                       page_table,           \
+                                                       kv_len,               \
+                                                       sm_scale,             \
+                                                       batch,                \
+                                                       page_count,           \
+                                                       page_size,            \
+                                                       head_num_q,           \
+                                                       head_dim_ckv,         \
+                                                       head_dim_kpe,         \
+                                                       seqlen_q,             \
+                                                       q_nope.stride(0),     \
+                                                       q_nope.stride(2),     \
+                                                       q_pe.stride(0),       \
+                                                       q_pe.stride(2),       \
+                                                       ckv.stride(0),        \
+                                                       ckv.stride(1),        \
+                                                       kpe.stride(0),        \
+                                                       kpe.stride(1),        \
+                                                       page_table.stride(0), \
+                                                       out.stride(0),        \
+                                                       out.stride(2),        \
+                                                       lse.stride(0),        \
+                                                       lse.stride(2));       \
   }()
 
   if (q_type == at::ScalarType::Half) {
@@ -200,81 +248,6 @@ std::tuple<at::Tensor, at::Tensor> mla(at::Tensor q_nope, at::Tensor q_pe, at::T
   return {out, lse};
 }
 
-template <int TILE_M = 128>
-DecodingAttnImplMeta get_attn_impl_meta(Arch arch, int mp_count, int num_q_tokens_per_head_k,
-                                        int h_k, std::optional<int> h_q_, bool is_fp8_kvcache,
-                                        bool is_sparse_attn) {
-  if (arch.is_mp31()) {
-    if (is_sparse_attn) {
-      if (is_fp8_kvcache) {
-        // FP8 + Sparse MLA
-        TORCH_CHECK(false, "Sparse FP8 MLA is not supported on MP31");
-      } else {
-        // Sparse BF16 MLA
-        TORCH_CHECK(false, "Sparse BF16 MLA is not supported on MP31");
-      }
-    } else {
-      if (is_fp8_kvcache) {
-        // Dense FP8 MLA
-        TORCH_CHECK(false, "Dense FP8 MLA is not supported on MP31");
-      } else {
-        // Dense BF16 MLA
-        return {std::max(mp_count / h_k / mutlass::ceil_div(num_q_tokens_per_head_k, TILE_M), 1), 5,
-                64};
-      }
-    }
-  } else {
-    TORCH_CHECK(false, "Unsupported GPU architecture");
-  }
-}
-
-std::vector<at::Tensor> get_mla_decoding_metadata(at::Tensor& seqlens_k,
-                                                  const int64_t num_q_tokens_per_head_k,
-                                                  const int64_t h_k,
-                                                  const std::optional<int64_t> h_q,
-                                                  const bool is_fp8_kvcache,
-                                                  const std::optional<int64_t> topk) {
-  bool is_sparse_attn = topk.has_value();
-  CHECK_MUSA(seqlens_k);
-  TORCH_CHECK(seqlens_k.is_contiguous());
-  TORCH_CHECK(seqlens_k.dtype() == torch::kInt32);
-  if (is_sparse_attn) {
-    TORCH_CHECK(h_q.has_value(), "num_heads_q must be provided when topk is provided");
-  }
-
-  int batch_size = seqlens_k.size(0);
-  int* seqlens_k_ptr = seqlens_k.data_ptr<int>();
-  auto options = seqlens_k.options();
-
-  auto dprops = at::musa::getCurrentDeviceProperties();
-  int mp_count = dprops->multiProcessorCount;
-  Arch arch = {dprops->major, dprops->minor};
-  TORCH_CHECK(arch.is_mp31(), "Only MP31 is supported");
-  DecodingAttnImplMeta attn_impl_meta = get_attn_impl_meta(
-      arch, mp_count, num_q_tokens_per_head_k, h_k, h_q, is_fp8_kvcache, is_sparse_attn);
-
-  auto tile_scheduler_metadata =
-      torch::empty({attn_impl_meta.num_mp_parts, TileSchedulerMetaDataSize}, options);
-  auto num_splits = torch::empty({batch_size + 1}, options);
-  int* tile_scheduler_metadata_ptr = tile_scheduler_metadata.data_ptr<int>();
-  int* num_splits_ptr = num_splits.data_ptr<int>();
-
-  at::musa::OptionalMUSAGuard device_guard(seqlens_k.device());
-  auto stream = at::musa::getCurrentMUSAStream().stream();
-  GetDecodingMetadataParams params = {};
-  params.seqlens_k_ptr = seqlens_k_ptr;
-  params.tile_scheduler_metadata_ptr = tile_scheduler_metadata_ptr;
-  params.num_splits_ptr = num_splits_ptr;
-  params.batch_size = batch_size;
-  params.block_size_n = attn_impl_meta.k_block_size;
-  params.fixed_overhead_num_blocks = attn_impl_meta.fixed_overhead_num_blocks;
-  params.num_mp_parts = attn_impl_meta.num_mp_parts;
-  params.topk = is_sparse_attn ? topk.value() : -1;
-  run_get_mla_metadata_kernel(params, stream);
-
-  return {tile_scheduler_metadata, num_splits};
-}
-
 TORCH_LIBRARY_FRAGMENT(mate, m) {
   m.def(
       "mla("
@@ -288,19 +261,8 @@ TORCH_LIBRARY_FRAGMENT(mate, m) {
       "Tensor? out_ = None,"
       "Tensor? lse_ = None,"
       "bool is_causal = False) -> (Tensor, Tensor)");
-
-  m.def(
-      "get_mla_decoding_metadata("
-      "Tensor seqlens_k,"
-      "int num_q_tokens_per_head_k,"
-      "int h_k,"
-      "int? h_q = None,"
-      "bool is_fp8_kvcache = False,"
-      "int? topk = None"
-      ") -> Tensor[]");
 }
 
 TORCH_LIBRARY_IMPL(mate, PrivateUse1, m) {
   m.impl("mla", &mla);
-  m.impl("get_mla_decoding_metadata", &get_mla_decoding_metadata);
 }

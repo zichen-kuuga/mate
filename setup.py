@@ -82,7 +82,9 @@ mate_sources.extend(mp31_gemm_mubin)
 # mla
 mate_sources.extend(
     [
-        "csrc/mla_utils.mu",
+        "csrc/attention_scheduler.mu",
+        "csrc/attention_combine.mu",
+        "csrc/mla.mu",
         "csrc/mla_pybind.mu",
         "csrc/fmha_pybind.mu",
     ]
