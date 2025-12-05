@@ -3,11 +3,15 @@
 
 #include "pytorch_extention_utils.hpp"
 
-at::Tensor gemm_fp8_nt_groupwise(const at::Tensor& a, const at::Tensor& b,
-                                 const at::Tensor& scale_a, const at::Tensor& scale_b,
-                                 const std::string& scale_major_mode, const int64_t mma_sm,
+at::Tensor gemm_fp8_nt_groupwise(const at::Tensor&                            a,
+                                 const at::Tensor&                            b,
+                                 const at::Tensor&                            scale_a,
+                                 const at::Tensor&                            scale_b,
+                                 const std::string&                           scale_major_mode,
+                                 const int64_t                                mma_sm,
                                  const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk,
-                                 at::Tensor& d, const std::string& backend);
+                                 at::Tensor&                                  d,
+                                 const std::string&                           backend);
 
 TORCH_LIBRARY_FRAGMENT(mate, m) {
   m.def(

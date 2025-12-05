@@ -1,12 +1,10 @@
+#include <mutlass/fast_math.h>
 #include <torch/all.h>
 #include <torch/torch.h>
 #include <torch_musa/csrc/core/MUSAGuard.h>
 
-#include <mutlass/fast_math.h>
-
 #include "attention_scheduler.hpp"
 #include "mate/attention/flash_mla/mpxx_params.hpp"
-
 #include "mate_utils.muh"
 #include "torch_utils.hpp"
 

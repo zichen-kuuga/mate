@@ -11,17 +11,16 @@
 #define CHECK_MUSA(x) TORCH_CHECK(at::musa::is_musa(x), "Tensor " #x " must be on MUSA!");
 #define CHECK_TYPE(x, t) TORCH_CHECK(x.scalar_type() == t, "Tensor " #x " must has type: " #t);
 #define CHECK_CONTIGUOUS(x) TORCH_CHECK(x.is_contiguous(), "Tensor " #x " must be contiguous!");
-#define CHECK_LAST_DIM_CONTIGUOUS(x)                                                  \
-  TORCH_CHECK(x.strides()[x.strides().size() - 1] == 1, "Tensor " #x                  \
-                                                        "must be contiguous at last " \
-                                                        "dimension!")
-#define CHECK_DIM(x, d)                                                                    \
-  TORCH_CHECK(x.dim() == (d), "Tensor " #x " must be a ", (d), "-D tensor! Got ", x.dim(), \
-              "-D tensor instead.");
+#define CHECK_LAST_DIM_CONTIGUOUS(x)                    \
+  TORCH_CHECK(x.strides()[x.strides().size() - 1] == 1, \
+              "Tensor " #x                              \
+              "must be contiguous at last "             \
+              "dimension!")
+#define CHECK_DIM(x, d) \
+  TORCH_CHECK(x.dim() == (d), "Tensor " #x " must be a ", (d), "-D tensor! Got ", x.dim(), "-D tensor instead.");
 
-#define CHECK_SHAPE(x, ...)                                   \
-  TORCH_CHECK(x.sizes() == torch::IntArrayRef({__VA_ARGS__}), \
-              "Tensor " #x " must have shape (" #__VA_ARGS__ ")")
+#define CHECK_SHAPE(x, ...) \
+  TORCH_CHECK(x.sizes() == torch::IntArrayRef({__VA_ARGS__}), "Tensor " #x " must have shape (" #__VA_ARGS__ ")")
 
 #define CHECK_TENSOR(x, d) \
   CHECK_DEFINED(x);        \

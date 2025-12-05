@@ -55,8 +55,7 @@ struct MatMulFP8ScaledParam {
 
 namespace {
 
-MatMulScalingMode get_scaling_mode_gemm_fp8(
-    const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk) {
+MatMulScalingMode get_scaling_mode_gemm_fp8(const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk) {
   int scale_granularity_m = std::get<0>(scale_granularity_mnk);
   int scale_granularity_n = std::get<1>(scale_granularity_mnk);
   int scale_granularity_k = std::get<2>(scale_granularity_mnk);
@@ -80,31 +79,31 @@ MatMulScalingMode get_scaling_mode_gemm_fp8(
 void gemm_fp8_mudnn_run(const MatMulFP8ScaledParam& param, musa::dnn::Handle& handle) {
   musa::dnn::Tensor a;
   if (param.major_a == TensorMajor::K) {
-    a = make_mudnn_tensor(param.p_a, param.type_a, {param.m, param.k},
-                          {param.stride_a[0], param.stride_a[1]});
+    a = make_mudnn_tensor(param.p_a, param.type_a, {param.m, param.k}, {param.stride_a[0], param.stride_a[1]});
   } else {
-    a = make_mudnn_tensor(param.p_a, param.type_a, {param.k, param.m},
-                          {param.stride_a[0], param.stride_a[1]});
+    a = make_mudnn_tensor(param.p_a, param.type_a, {param.k, param.m}, {param.stride_a[0], param.stride_a[1]});
   }
 
   musa::dnn::Tensor b;
   if (param.major_b == TensorMajor::K) {
-    b = make_mudnn_tensor(param.p_b, param.type_b, {param.n, param.k},
-                          {param.stride_b[0], param.stride_b[1]});
+    b = make_mudnn_tensor(param.p_b, param.type_b, {param.n, param.k}, {param.stride_b[0], param.stride_b[1]});
   } else {
-    b = make_mudnn_tensor(param.p_b, param.type_b, {param.k, param.n},
-                          {param.stride_b[0], param.stride_b[1]});
+    b = make_mudnn_tensor(param.p_b, param.type_b, {param.k, param.n}, {param.stride_b[0], param.stride_b[1]});
   }
 
-  musa::dnn::Tensor d = make_mudnn_tensor(param.p_d, param.type_d, {param.m, param.n},
-                                          {param.stride_d[0], param.stride_d[1]});
+  musa::dnn::Tensor d =
+      make_mudnn_tensor(param.p_d, param.type_d, {param.m, param.n}, {param.stride_d[0], param.stride_d[1]});
 
   musa::dnn::Tensor scale_a;
   if (param.major_scale_a == TensorMajor::K) {
-    scale_a = make_mudnn_tensor(param.p_scale_a, DataType::FP32, {param.scale_a_m, param.scale_a_k},
+    scale_a = make_mudnn_tensor(param.p_scale_a,
+                                DataType::FP32,
+                                {param.scale_a_m, param.scale_a_k},
                                 {param.stride_scale_a[0], param.stride_scale_a[1]});
   } else {
-    scale_a = make_mudnn_tensor(param.p_scale_a, DataType::FP32, {param.scale_a_k, param.scale_a_m},
+    scale_a = make_mudnn_tensor(param.p_scale_a,
+                                DataType::FP32,
+                                {param.scale_a_k, param.scale_a_m},
                                 {param.stride_scale_a[0], param.stride_scale_a[1]});
   }
 
@@ -115,39 +114,43 @@ void gemm_fp8_mudnn_run(const MatMulFP8ScaledParam& param, musa::dnn::Handle& ha
     scale_b = make_mudnn_scalar_tensor(param.p_scale_b, DataType::FP32);
   } else {
     if (param.major_scale_b == TensorMajor::K) {
-      scale_b =
-          make_mudnn_tensor(param.p_scale_b, DataType::FP32, {param.scale_b_n, param.scale_b_k},
-                            {param.stride_scale_b[0], param.stride_scale_b[1]});
+      scale_b = make_mudnn_tensor(param.p_scale_b,
+                                  DataType::FP32,
+                                  {param.scale_b_n, param.scale_b_k},
+                                  {param.stride_scale_b[0], param.stride_scale_b[1]});
     } else {
-      scale_b =
-          make_mudnn_tensor(param.p_scale_b, DataType::FP32, {param.scale_b_k, param.scale_b_n},
-                            {param.stride_scale_b[0], param.stride_scale_b[1]});
+      scale_b = make_mudnn_tensor(param.p_scale_b,
+                                  DataType::FP32,
+                                  {param.scale_b_k, param.scale_b_n},
+                                  {param.stride_scale_b[0], param.stride_scale_b[1]});
     }
   }
 
   musa::dnn::MatMulLtParam lt_param;
 
   const bool is_scale_mn_major = param.major_scale_a == TensorMajor::MN;
-  MATE_MUDNN_STATUS_CHECK(lt_param.SetScale(scale_a, scale_b, musa::dnn::Tensor{},
-                                            musa::dnn::Tensor{}, param.quant_tile,
-                                            is_scale_mn_major));
+  MATE_MUDNN_STATUS_CHECK(lt_param.SetScale(
+      scale_a, scale_b, musa::dnn::Tensor{}, musa::dnn::Tensor{}, param.quant_tile, is_scale_mn_major));
 
   musa::dnn::BatchMatMul bmm;
   MATE_MUDNN_STATUS_CHECK(bmm.SetComputeMode(musa::dnn::BatchMatMul::ComputeMode::TENSOR));
-  MATE_MUDNN_STATUS_CHECK(bmm.SetTranspose(param.major_a == TensorMajor::K ? false : true,
-                                           param.major_b == TensorMajor::K ? true : false));
-
   MATE_MUDNN_STATUS_CHECK(
-      bmm.RunLt(handle, d, a, b, musa::dnn::Tensor{}, musa::dnn::Tensor{}, lt_param, nullptr));
+      bmm.SetTranspose(param.major_a == TensorMajor::K ? false : true, param.major_b == TensorMajor::K ? true : false));
+
+  MATE_MUDNN_STATUS_CHECK(bmm.RunLt(handle, d, a, b, musa::dnn::Tensor{}, musa::dnn::Tensor{}, lt_param, nullptr));
 }
 
 }  // namespace
 
-at::Tensor gemm_fp8_nt_groupwise(const at::Tensor& a, const at::Tensor& b,
-                                 const at::Tensor& scale_a, const at::Tensor& scale_b,
-                                 const std::string& scale_major_mode, const int64_t mma_sm,
+at::Tensor gemm_fp8_nt_groupwise(const at::Tensor&                            a,
+                                 const at::Tensor&                            b,
+                                 const at::Tensor&                            scale_a,
+                                 const at::Tensor&                            scale_b,
+                                 const std::string&                           scale_major_mode,
+                                 const int64_t                                mma_sm,
                                  const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk,
-                                 at::Tensor& d, const std::string& backend) {
+                                 at::Tensor&                                  d,
+                                 const std::string&                           backend) {
   // a shape: (m, k), k major
   // b shape: (n, k), k major
   // scale_a shape: (scale_a_m, scale_a_k), scale_a_k major
@@ -155,21 +158,18 @@ at::Tensor gemm_fp8_nt_groupwise(const at::Tensor& a, const at::Tensor& b,
   // d shape: (m, n), n major
 
   CHECK_MP31("gemm_fp8_nt_groupwise");
-  at::TensorArg targs[]{
-      {a, "a", 0}, {b, "b", 1}, {scale_a, "scale_a", 2}, {scale_b, "scale_b", 3}, {d, "d", 4}};
+  at::TensorArg targs[]{{a, "a", 0}, {b, "b", 1}, {scale_a, "scale_a", 2}, {scale_b, "scale_b", 3}, {d, "d", 4}};
   at::checkAllSameGPU(__func__, targs);
 
   constexpr int dim_abd = MatMulFP8ScaledParam::DIM_ABD;
   CHECK_TENSOR_AND_CONTIGUOUS(a, dim_abd);
   CHECK_TENSOR_AND_CONTIGUOUS(b, dim_abd);
   CHECK_TENSOR_AND_LAST_DIM_CONTIGUOUS(d, dim_abd);
-  TORCH_CHECK(scale_a.scalar_type() == at::kFloat,
-              "gemm_fp8_nt_groupwise: scale_a must be float type");
-  TORCH_CHECK(scale_a.scalar_type() == at::kFloat,
-              "gemm_fp8_nt_groupwise: scale_b must be float type");
+  TORCH_CHECK(scale_a.scalar_type() == at::kFloat, "gemm_fp8_nt_groupwise: scale_a must be float type");
+  TORCH_CHECK(scale_a.scalar_type() == at::kFloat, "gemm_fp8_nt_groupwise: scale_b must be float type");
 
   at::musa::OptionalMUSAGuard guard(a.device());
-  MatMulFP8ScaledParam param;
+  MatMulFP8ScaledParam        param;
 
   param.major_a = TensorMajor::K;  // !trans_a
   param.major_b = TensorMajor::K;  // trans_b
@@ -191,8 +191,7 @@ at::Tensor gemm_fp8_nt_groupwise(const at::Tensor& a, const at::Tensor& b,
   param.scale_granularity_k = std::get<2>(scale_granularity_mnk);
 
   param.scale_mode = get_scaling_mode_gemm_fp8(scale_granularity_mnk);
-  if (param.scale_mode == MatMulScalingMode::CHANNEL_CHANNEL ||
-      param.scale_mode == MatMulScalingMode::CHANNEL_TENSOR) {
+  if (param.scale_mode == MatMulScalingMode::CHANNEL_CHANNEL || param.scale_mode == MatMulScalingMode::CHANNEL_TENSOR) {
     param.quant_tile = 0;
   } else {
     //  group_block
@@ -209,9 +208,9 @@ at::Tensor gemm_fp8_nt_groupwise(const at::Tensor& a, const at::Tensor& b,
   CHECK_SHAPE(b, param.n, param.k);
   CHECK_SHAPE(d, param.m, param.n);
   for (int i = 0; i < dim_abd; ++i) {
-    param.stride_a[i] = a.strides()[i];
-    param.stride_b[i] = b.strides()[i];
-    param.stride_d[i] = d.strides()[i];
+    param.stride_a[i]       = a.strides()[i];
+    param.stride_b[i]       = b.strides()[i];
+    param.stride_d[i]       = d.strides()[i];
     param.stride_scale_a[i] = scale_a.strides()[i];
   }
 
@@ -234,7 +233,8 @@ at::Tensor gemm_fp8_nt_groupwise(const at::Tensor& a, const at::Tensor& b,
     } else {
       // Group_Block
       CHECK_SHAPE(scale_a, param.m, mutlass::ceil_div(param.k, param.scale_granularity_k));
-      CHECK_SHAPE(scale_b, mutlass::ceil_div(param.n, param.scale_granularity_n),
+      CHECK_SHAPE(scale_b,
+                  mutlass::ceil_div(param.n, param.scale_granularity_n),
                   mutlass::ceil_div(param.k, param.scale_granularity_k));
     }
 
@@ -259,7 +259,8 @@ at::Tensor gemm_fp8_nt_groupwise(const at::Tensor& a, const at::Tensor& b,
     } else {
       // Group_Block
       CHECK_SHAPE(scale_a, mutlass::ceil_div(param.k, param.scale_granularity_k), param.m);
-      CHECK_SHAPE(scale_b, mutlass::ceil_div(param.k, param.scale_granularity_k),
+      CHECK_SHAPE(scale_b,
+                  mutlass::ceil_div(param.k, param.scale_granularity_k),
                   mutlass::ceil_div(param.n, param.scale_granularity_n));
     }
 
@@ -277,11 +278,11 @@ at::Tensor gemm_fp8_nt_groupwise(const at::Tensor& a, const at::Tensor& b,
     throw std::runtime_error("gemm_fp8_nt_groupwise get unsupported scale_major_mode!");
   }
 
-  param.p_a = a.data_ptr();
-  param.p_b = b.data_ptr();
+  param.p_a       = a.data_ptr();
+  param.p_b       = b.data_ptr();
   param.p_scale_a = scale_a.data_ptr();
   param.p_scale_b = scale_b.data_ptr();
-  param.p_d = d.data_ptr();
+  param.p_d       = d.data_ptr();
 
   if (backend == "mudnn") {
     musa::dnn::Handle& h = at::GetMudnnHandle();

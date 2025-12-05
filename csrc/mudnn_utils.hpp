@@ -39,7 +39,9 @@ inline musa::dnn::Tensor::Type to_mudnn_tensor_type(DataType type) {
   }
 }
 
-inline auto make_mudnn_tensor(void* ptr, DataType datatype, std::initializer_list<int64_t> shape,
+inline auto make_mudnn_tensor(void*                          ptr,
+                              DataType                       datatype,
+                              std::initializer_list<int64_t> shape,
                               std::initializer_list<int64_t> stride) {
   musa::dnn::Tensor tensor;
 

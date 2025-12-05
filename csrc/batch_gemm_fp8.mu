@@ -45,8 +45,7 @@ struct BatchMatMulScaledParam {
 
 namespace {
 
-MatMulScalingMode get_scaling_mode_bmm_fp8(
-    const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk) {
+MatMulScalingMode get_scaling_mode_bmm_fp8(const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk) {
   int scale_granularity_m = std::get<0>(scale_granularity_mnk);
   int scale_granularity_n = std::get<1>(scale_granularity_mnk);
   int scale_granularity_k = std::get<2>(scale_granularity_mnk);
@@ -66,31 +65,41 @@ MatMulScalingMode get_scaling_mode_bmm_fp8(
 void bmm_fp8_run(const BatchMatMulScaledParam& param, musa::dnn::Handle& handle) {
   musa::dnn::Tensor a;
   if (param.major_a == TensorMajor::K) {
-    a = make_mudnn_tensor(param.p_a, param.type_a, {param.nr_batch, param.m, param.k},
+    a = make_mudnn_tensor(param.p_a,
+                          param.type_a,
+                          {param.nr_batch, param.m, param.k},
                           {param.stride_a[0], param.stride_a[1], param.stride_a[2]});
   } else {
-    a = make_mudnn_tensor(param.p_a, param.type_a, {param.nr_batch, param.k, param.m},
+    a = make_mudnn_tensor(param.p_a,
+                          param.type_a,
+                          {param.nr_batch, param.k, param.m},
                           {param.stride_a[0], param.stride_a[1], param.stride_a[2]});
   }
 
   musa::dnn::Tensor b;
   if (param.major_b == TensorMajor::K) {
-    b = make_mudnn_tensor(param.p_b, param.type_b, {param.nr_batch, param.n, param.k},
+    b = make_mudnn_tensor(param.p_b,
+                          param.type_b,
+                          {param.nr_batch, param.n, param.k},
                           {param.stride_b[0], param.stride_b[1], param.stride_b[2]});
   } else {
-    b = make_mudnn_tensor(param.p_b, param.type_b, {param.nr_batch, param.k, param.n},
+    b = make_mudnn_tensor(param.p_b,
+                          param.type_b,
+                          {param.nr_batch, param.k, param.n},
                           {param.stride_b[0], param.stride_b[1], param.stride_b[2]});
   }
 
-  musa::dnn::Tensor d =
-      make_mudnn_tensor(param.p_d, param.type_d, {param.nr_batch, param.m, param.n},
-                        {param.stride_d[0], param.stride_d[1], param.stride_d[2]});
+  musa::dnn::Tensor d = make_mudnn_tensor(param.p_d,
+                                          param.type_d,
+                                          {param.nr_batch, param.m, param.n},
+                                          {param.stride_d[0], param.stride_d[1], param.stride_d[2]});
 
   musa::dnn::Tensor scale_a;
   if (param.scale_mode == MatMulScalingMode::CHANNEL_TENSOR) {
-    scale_a = make_mudnn_tensor(
-        param.p_scale_a, DataType::FP32, {param.nr_batch, param.m, 1},
-        {param.stride_scale_a[0], param.stride_scale_a[1], param.stride_scale_a[2]});
+    scale_a = make_mudnn_tensor(param.p_scale_a,
+                                DataType::FP32,
+                                {param.nr_batch, param.m, 1},
+                                {param.stride_scale_a[0], param.stride_scale_a[1], param.stride_scale_a[2]});
   } else {
     // TENSOR_TENSOR
     scale_a = make_mudnn_scalar_tensor(param.p_scale_a, DataType::FP32);
@@ -98,31 +107,31 @@ void bmm_fp8_run(const BatchMatMulScaledParam& param, musa::dnn::Handle& handle)
   musa::dnn::Tensor scale_b = make_mudnn_scalar_tensor(param.p_scale_b, DataType::FP32);
 
   musa::dnn::MatMulLtParam lt_param;
-  MATE_MUDNN_STATUS_CHECK(
-      lt_param.SetScale(scale_a, scale_b, musa::dnn::Tensor{}, musa::dnn::Tensor{}));
+  MATE_MUDNN_STATUS_CHECK(lt_param.SetScale(scale_a, scale_b, musa::dnn::Tensor{}, musa::dnn::Tensor{}));
 
   musa::dnn::BatchMatMul bmm;
   MATE_MUDNN_STATUS_CHECK(bmm.SetComputeMode(musa::dnn::BatchMatMul::ComputeMode::TENSOR));
-  MATE_MUDNN_STATUS_CHECK(bmm.SetTranspose(param.major_a == TensorMajor::K ? false : true,
-                                           param.major_b == TensorMajor::K ? true : false));
-
   MATE_MUDNN_STATUS_CHECK(
-      bmm.RunLt(handle, d, a, b, musa::dnn::Tensor{}, musa::dnn::Tensor{}, lt_param, nullptr));
+      bmm.SetTranspose(param.major_a == TensorMajor::K ? false : true, param.major_b == TensorMajor::K ? true : false));
+
+  MATE_MUDNN_STATUS_CHECK(bmm.RunLt(handle, d, a, b, musa::dnn::Tensor{}, musa::dnn::Tensor{}, lt_param, nullptr));
 }
 
 }  // namespace
 
-at::Tensor bmm_fp8(const at::Tensor& a, const at::Tensor& b, const at::Tensor& scale_a,
-                   const at::Tensor& scale_b, at::Tensor& d,
+at::Tensor bmm_fp8(const at::Tensor&                            a,
+                   const at::Tensor&                            b,
+                   const at::Tensor&                            scale_a,
+                   const at::Tensor&                            scale_b,
+                   at::Tensor&                                  d,
                    const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk,
-                   const std::string& backend) {
+                   const std::string&                           backend) {
   // a shape: (nr_batch, m, k), k major
   // b shape: (nr_batch, k, n), k major
   // d shape: (nr_batch, m, n), n major
 
   CHECK_MP31("bmm_fp8");
-  at::TensorArg targs[]{
-      {a, "a", 0}, {b, "b", 1}, {scale_a, "scale_a", 2}, {scale_b, "scale_b", 3}, {d, "d", 4}};
+  at::TensorArg targs[]{{a, "a", 0}, {b, "b", 1}, {scale_a, "scale_a", 2}, {scale_b, "scale_b", 3}, {d, "d", 4}};
   at::checkAllSameGPU(__func__, targs);
 
   auto scale_mode = get_scaling_mode_bmm_fp8(scale_granularity_mnk);
@@ -138,7 +147,7 @@ at::Tensor bmm_fp8(const at::Tensor& a, const at::Tensor& b, const at::Tensor& s
   CHECK_TENSOR_AND_LAST_DIM_CONTIGUOUS(d, dim_abd);
 
   at::musa::OptionalMUSAGuard guard(a.device());
-  BatchMatMulScaledParam param;
+  BatchMatMulScaledParam      param;
 
   param.major_a = TensorMajor::K;  // !trans_a
   param.major_b = TensorMajor::K;  // trans_b
@@ -150,13 +159,12 @@ at::Tensor bmm_fp8(const at::Tensor& a, const at::Tensor& b, const at::Tensor& s
   param.type_d = tensor_to_data_type(d);
   TORCH_CHECK(is_fp8_type(param.type_a), "bmm_fp8: a must be fp8 type");
   TORCH_CHECK(is_fp8_type(param.type_b), "bmm_fp8: b must be fp8 type");
-  TORCH_CHECK(param.type_d == DataType::BF16 || param.type_d == DataType::FP16,
-              "bmm_fp8: d must be bf16 or fp16 type");
+  TORCH_CHECK(param.type_d == DataType::BF16 || param.type_d == DataType::FP16, "bmm_fp8: d must be bf16 or fp16 type");
 
   param.nr_batch = a.size(0);
-  param.m = a.size(1);
-  param.n = b.size(2);
-  param.k = a.size(2);
+  param.m        = a.size(1);
+  param.n        = b.size(2);
+  param.k        = a.size(2);
 
   CHECK_SHAPE(b, param.nr_batch, param.k, param.n);
   CHECK_SHAPE(d, param.nr_batch, param.m, param.n);
@@ -181,11 +189,11 @@ at::Tensor bmm_fp8(const at::Tensor& a, const at::Tensor& b, const at::Tensor& s
     }
   }
 
-  param.p_a = a.data_ptr();
-  param.p_b = trans_b.data_ptr();
+  param.p_a       = a.data_ptr();
+  param.p_b       = trans_b.data_ptr();
   param.p_scale_a = scale_a.data_ptr();
   param.p_scale_b = scale_b.data_ptr();
-  param.p_d = d.data_ptr();
+  param.p_d       = d.data_ptr();
 
   if (backend == "auto" || backend == "mudnn") {
     musa::dnn::Handle& h = at::GetMudnnHandle();

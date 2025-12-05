@@ -1,16 +1,24 @@
 
 #include "pytorch_extention_utils.hpp"
 
-at::Tensor mp31_fp8_gemm_nt_m_grouped_contiguous(
-    const at::Tensor& a, const at::Tensor& b, const at::Tensor& scale_a, const at::Tensor& scale_b,
-    const at::Tensor& m_indices, const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk,
-    at::Tensor& d, const int64_t select_tile_m);
+at::Tensor mp31_fp8_gemm_nt_m_grouped_contiguous(const at::Tensor&                            a,
+                                                 const at::Tensor&                            b,
+                                                 const at::Tensor&                            scale_a,
+                                                 const at::Tensor&                            scale_b,
+                                                 const at::Tensor&                            m_indices,
+                                                 const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk,
+                                                 at::Tensor&                                  d,
+                                                 const int64_t                                select_tile_m);
 
-at::Tensor mp31_fp8_gemm_nt_m_grouped_masked(
-    const at::Tensor& a, const at::Tensor& b, const at::Tensor& scale_a, const at::Tensor& scale_b,
-    const at::Tensor& masked_m, int64_t expected_m,
-    const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk, at::Tensor& d,
-    const int64_t select_tile_m);
+at::Tensor mp31_fp8_gemm_nt_m_grouped_masked(const at::Tensor&                            a,
+                                             const at::Tensor&                            b,
+                                             const at::Tensor&                            scale_a,
+                                             const at::Tensor&                            scale_b,
+                                             const at::Tensor&                            masked_m,
+                                             int64_t                                      expected_m,
+                                             const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk,
+                                             at::Tensor&                                  d,
+                                             const int64_t                                select_tile_m);
 
 TORCH_LIBRARY_FRAGMENT(mate, m) {
   m.def(

@@ -9,18 +9,18 @@
 
 #define FA_ASM_KERNEL_VARLEN_VARIABLE_NAME(DTYPE, SHAPE) varlen_##DTYPE##_##SHAPE
 
-#define FA_ASM_KERNEL_PERSISTENCE_MATE_ASM(DTYPE, SHAPE)                                          \
-  do {                                                                                            \
-    static auto FA_ASM_KERNEL_PERSISTENCE_VARIABLE_NAME(DTYPE, SHAPE) = MateAsmKernel(            \
-        FA_ASM_KERNEL_PERSISTENCE(DTYPE, SHAPE), FA_ASM_KERNEL_PERSISTENCE_STRING(DTYPE, SHAPE)); \
-    blk_param.asm_func = &(FA_ASM_KERNEL_PERSISTENCE_VARIABLE_NAME(DTYPE, SHAPE).asm_func);       \
+#define FA_ASM_KERNEL_PERSISTENCE_MATE_ASM(DTYPE, SHAPE)                                                        \
+  do {                                                                                                          \
+    static auto FA_ASM_KERNEL_PERSISTENCE_VARIABLE_NAME(DTYPE, SHAPE) =                                         \
+        MateAsmKernel(FA_ASM_KERNEL_PERSISTENCE(DTYPE, SHAPE), FA_ASM_KERNEL_PERSISTENCE_STRING(DTYPE, SHAPE)); \
+    blk_param.asm_func = &(FA_ASM_KERNEL_PERSISTENCE_VARIABLE_NAME(DTYPE, SHAPE).asm_func);                     \
   } while (0)
 
-#define FA_ASM_KERNEL_VARLEN_MATE_ASM(DTYPE, SHAPE)                                     \
-  do {                                                                                  \
-    static auto FA_ASM_KERNEL_VARLEN_VARIABLE_NAME(DTYPE, SHAPE) = MateAsmKernel(       \
-        FA_ASM_KERNEL_VARLEN(DTYPE, SHAPE), FA_ASM_KERNEL_VARLEN_STRING(DTYPE, SHAPE)); \
-    blk_param.asm_func = &(FA_ASM_KERNEL_VARLEN_VARIABLE_NAME(DTYPE, SHAPE).asm_func);  \
+#define FA_ASM_KERNEL_VARLEN_MATE_ASM(DTYPE, SHAPE)                                                   \
+  do {                                                                                                \
+    static auto FA_ASM_KERNEL_VARLEN_VARIABLE_NAME(DTYPE, SHAPE) =                                    \
+        MateAsmKernel(FA_ASM_KERNEL_VARLEN(DTYPE, SHAPE), FA_ASM_KERNEL_VARLEN_STRING(DTYPE, SHAPE)); \
+    blk_param.asm_func = &(FA_ASM_KERNEL_VARLEN_VARIABLE_NAME(DTYPE, SHAPE).asm_func);                \
   } while (0)
 
 struct FlashAttenASMBlockThreadParam {
@@ -98,8 +98,8 @@ struct FlashAttenASMArgs {
   MUtensorDescriptor k_desc_1;
   MUtensorDescriptor v_desc;
   MUtensorDescriptor out_desc;
-  mute::RobustReg robust_mask;
-  mute::RobustReg robust_key;
+  mute::RobustReg    robust_mask;
+  mute::RobustReg    robust_key;
 
   float scale;
   float rln2_scale;
@@ -112,7 +112,7 @@ struct FlashAttenASMArgs {
   int32_t seqlen_kv;
   int32_t headdim_v;
 
-  int32_t head_group_ori;
+  int32_t  head_group_ori;
   uint32_t head_group_mul;
   uint32_t head_group_sft;
 
@@ -138,11 +138,11 @@ struct FlashAttenASMArgs {
   int32_t double_block_num_sub1;
   int32_t double_block_num;
 
-  int32_t seqq_mul_heads_div;
+  int32_t  seqq_mul_heads_div;
   uint32_t seqq_mul_heads_mul;
   uint32_t seqq_mul_heads_sft;
 
-  int32_t seqq_div;
+  int32_t  seqq_div;
   uint32_t seqq_mul;
   uint32_t seqq_sft;
 
@@ -221,7 +221,7 @@ struct FlashAttenVarlenASMArgs {
   MUtensorDescriptor q_desc{};
   MUtensorDescriptor k_desc{};
   MUtensorDescriptor v_desc{};
-  mute::RobustReg robust_key{};
+  mute::RobustReg    robust_key{};
 
   int32_t* input_cu_seqlen_q_ptr{};
   int32_t* input_cu_seqlen_k_ptr{};
@@ -237,7 +237,7 @@ struct FlashAttenVarlenASMArgs {
   int32_t max_seqlen_kv{};
   int32_t headdim_v{};
 
-  int32_t head_group_ori{};
+  int32_t  head_group_ori{};
   uint32_t head_group_mul{};
   uint32_t head_group_sft{};
 
@@ -279,17 +279,17 @@ struct FlashAttenASMDispatcher {
     const int headdim_qk = param.headdim_qk;
 
     if (headdim_qk == 128) {
-      blk_param.nr_thr = 512;
-      blk_param.tile_m = 256;
-      blk_param.tile_n = 128;
-      blk_param.tile_k = 64;
+      blk_param.nr_thr    = 512;
+      blk_param.tile_m    = 256;
+      blk_param.tile_n    = 128;
+      blk_param.tile_k    = 64;
       blk_param.tile_hdim = 128;
     } else {
       // headdim_qk == 192
-      blk_param.nr_thr = 512;
-      blk_param.tile_m = 256;
-      blk_param.tile_n = 64;
-      blk_param.tile_k = 64;
+      blk_param.nr_thr    = 512;
+      blk_param.tile_m    = 256;
+      blk_param.tile_n    = 64;
+      blk_param.tile_k    = 64;
       blk_param.tile_hdim = 128;
     }
 

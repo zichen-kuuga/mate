@@ -1,6 +1,6 @@
 import torch
 import mate._C  # noqa: F401
-from typing import Optional, Union
+from typing import Optional, Union, Tuple
 
 
 def _check_valid_asm_input(
@@ -177,31 +177,90 @@ def _flash_attn_forward(
 
 
 def flash_attn_varlen_func(
-    q,
-    k,
-    v,
-    cu_seqlens_q,
-    cu_seqlens_k,
-    max_seqlen_q,
-    max_seqlen_k,
-    seqused_q=None,
-    seqused_k=None,
-    softmax_scale=None,
-    causal=False,
-    qv=None,
-    q_descale=None,
-    k_descale=None,
-    v_descale=None,
-    window_size=(-1, -1),
-    attention_chunk=0,
-    softcap=0.0,
-    num_splits=1,
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    cu_seqlens_q: Optional[torch.Tensor] = None,
+    cu_seqlens_k: Optional[torch.Tensor] = None,
+    max_seqlen_q: Optional[int] = None,
+    max_seqlen_k: Optional[int] = None,
+    seqused_q: Optional[torch.Tensor] = None,
+    seqused_k: Optional[torch.Tensor] = None,
+    softmax_scale: Optional[float] = None,
+    causal: bool = False,
+    qv: Optional[torch.Tensor] = None,
+    q_descale: Optional[torch.Tensor] = None,
+    k_descale: Optional[torch.Tensor] = None,
+    v_descale: Optional[torch.Tensor] = None,
+    window_size: Tuple = (-1, -1),
+    attention_chunk: int = 0,
+    softcap: float = 0.0,
+    num_splits: int = 1,
     pack_gqa=None,
-    deterministic=False,
+    deterministic: bool = False,
     sm_margin=0,
-    return_attn_probs=False,
-    backend="auto",  # "auto", "mutlass", "mubin"
+    return_attn_probs: bool = False,
+    backend: str = "auto",  # "auto", "mutlass", "mubin"
 ):
+    r"""
+    FlashAttention3 compaitible API: forward with varlen or non-varlen inputs
+
+    Parameters
+    ----------
+    q : Tensor
+        The query tensor with shape ``[batch_size, seqlen, nheads, headdim]`` if cu_seqlen_q is None,
+        or ``[total_q, nheads, headdim]`` if cu_seqlen_q is not None.
+    k : Tensor
+        The key tensor with shape ``[batch_size, seqlen_k, nheads_k, headdim]`` if cu_seqlen_k is None,
+        or ``[total_k, nheads_k, headdim]`` if cu_seqlen_k is not None.
+    v : Tensor
+        The value tensor with shape ``[batch_size, seqlen_k, nheads_k, headdim]`` if cu_seqlen_k is None,
+        or ``[total_k, nhead_k, headdim_v]`` if cu_seqlen_k is not None.
+    cu_seqlens_q : Optional[Tensor]
+        The cumulative sequence length tensor for query, shape ``[batch_size + 1]``
+    cu_seqlens_k : Optional[Tensor]
+        The cumulative sequence length tensor for key/value, shape ``[batch_size + 1]``
+    max_seqlen_q : Optional[int]
+        The maximum sequence length for query, must provided if varlen forward
+    max_seqlen_k : Optional[int]
+        The maximum sequence length for key/value
+    seqused_q: Optional[Tensor]
+        Tensor with shape ``[batch_size]``
+        If given, only this many element of each batch element's queries and outputs are used.
+
+        *Not supported now.*
+    seqused_k: Optional[Tensor]
+        Tensor with shape ``[batch_size]``
+        If given, only this many element of each batch element's keys and values are used.
+
+        *Not supported now.*
+    softmax_scale: Optional[float]
+        The scaling of QK^T before applying softmax. Default to 1 / sqrt(headdim).
+    causal: bool
+        Whether to apply causal attention mask (e.g., for auto-regressive modeling).
+    window_size: Tuple[int, int]
+        The size of the sliding window. If not (-1, -1), implements sliding window local attention.
+
+        *Only (-1, -1) is supported now.*
+    softcap: float
+        Anything > 0 activates softcapping attent
+
+        *Only 0.0 is supported now.*
+    return_attn_probs: bool
+        Whether to return the logsumexp of the attention scores.
+    backend: str
+        The backend to use. It's recommend to use the default ``auto``.
+
+    Returns
+    -------
+    Union[Tensor, Tuple[Tensor, Tensor]]
+        If :attr:`return_attn_probs` is ``False``, the attention output, shape ``[total_q, nheads, headdim_v]``
+
+        If :attr:`return_attn_probs` is ``True``, a tuple of two tensors:
+
+        * The attention output, shape ``[total_q, nheads, headdim_v]``
+        * The log sum exp value, shape ``[nheads, total_q]``
+    """
     if backend == "auto":
         enable_mubin = _check_valid_asm_input(
             q, k, v, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k
@@ -319,14 +378,14 @@ def flash_attn_varlen_func(
 
 
 def flash_attn_with_kvcache(
-    q,
-    k_cache,
-    v_cache,
-    k=None,
-    v=None,
-    qv=None,
-    rotary_cos=None,
-    rotary_sin=None,
+    q: torch.Tensor,
+    k_cache: torch.Tensor,
+    v_cache: torch.Tensor,
+    k: Optional[torch.Tensor] = None,
+    v: Optional[torch.Tensor] = None,
+    qv: Optional[torch.Tensor] = None,
+    rotary_cos: Optional[torch.Tensor] = None,
+    rotary_sin: Optional[torch.Tensor] = None,
     cache_seqlens: Optional[Union[(int, torch.Tensor)]] = None,
     cache_batch_idx: Optional[torch.Tensor] = None,
     cache_leftpad: Optional[torch.Tensor] = None,
@@ -338,102 +397,113 @@ def flash_attn_with_kvcache(
     q_descale: Optional[torch.Tensor] = None,
     k_descale: Optional[torch.Tensor] = None,
     v_descale: Optional[torch.Tensor] = None,
-    softmax_scale=None,
-    causal=False,
-    window_size=(-1, -1),  # -1 means infinite context window
-    attention_chunk=0,
-    softcap=0.0,  # 0.0 means deactivated
-    rotary_interleaved=True,
-    scheduler_metadata=None,
-    num_splits=0,  # Can be tuned for speed
+    softmax_scale: Optional[float] = None,
+    causal: bool = False,
+    window_size: Tuple = (-1, -1),  # -1 means infinite context window
+    attention_chunk: int = 0,
+    softcap: float = 0.0,  # 0.0 means deactivated
+    rotary_interleaved: bool = True,
+    scheduler_metadata: Optional[torch.Tensor] = None,
+    num_splits: int = 0,  # Can be tuned for speed
     pack_gqa=None,  # Can be tuned for speed
     sm_margin=0,  # Can be tuned if some SMs are used for communication
-    return_softmax_lse=False,
+    return_softmax_lse: bool = False,
 ):
-    """
-    If k and v are not None, k_cache and v_cache will be updated *inplace* with the new values from
-    k and v. This is useful for incremental decoding: you can pass in the cached keys/values from
-    the previous step, and update them with the new keys/values from the current step, and do
-    attention with the updated cache, all in 1 kernel.
+    r"""FlashAttention3 compatible API: forward with kv cache
 
-    If you pass in k / v, you must make sure that the cache is large enough to hold the new values.
-    For example, the KV cache could be pre-allocated with the max sequence length, and you can use
-    cache_seqlens to keep track of the current sequence lengths of each sequence in the batch.
+    Parameters
+    ----------
+    q : Tensor
+        The query tensor with shape ``[batch_size, seqlen, nheads, headdim]`` if cu_seqlens_q is None,
+        or ``[total_q, nheads, headdim]`` if cu_seqlens_q is not None
+    k_cache : Tensor
+        The key cache tensor with shape ``[batch_size_cache, seqlen_cache, nheads_k, headdim]`` if there's no page_table,
+        or ``[num_blocks, page_block_size, nheads_k, headdim]`` if there's a page_table (i.e. paged KV cache)]
 
-    Also apply rotary embedding if rotary_cos and rotary_sin are passed in. The key @k will be
-    rotated by rotary_cos and rotary_sin at indices cache_seqlens, cache_seqlens + 1, etc.
-    If causal or local (i.e., window_size != (-1, -1)), the query @q will be rotated by rotary_cos
-    and rotary_sin at indices cache_seqlens, cache_seqlens + 1, etc.
-    If not causal and not local, the query @q will be rotated by rotary_cos and rotary_sin at
-    indices cache_seqlens only (i.e. we consider all tokens in @q to be at position cache_seqlens).
+        *page_block_size must be 64 and only paged KV Cache mode is supported now.*
+    v_cache : Tensor
+        The value cache tensor with shape ``[batch_size_cache, seqlen_cache, nheads_k, headdim_v]`` if there's no page_table,
+        or ``[num_blocks, page_block_size, nheads_k, headdim_v]`` if there's a page_table (i.e. paged KV cache)
 
-    See tests/test_flash_attn.py::test_flash_attn_kvcache for examples of how to use this function.
+        *page_block_size must be 64 and only paged KV Cache mode is supported now.*
+    k : Optional[Tensor]
+        The key tensor with shape ``[batch_size, seqlen_new, nheads_k, headdim]``. If not None, we concatenate
+        k with k_cache, starting at the indices specified by cache_seqlens.
 
-    Supports multi-query and grouped-query attention (MQA/GQA) by passing in KV with fewer heads
-    than Q. Note that the number of heads in Q must be divisible by the number of heads in KV.
-    For example, if Q has 6 heads and K, V have 2 heads, head 0, 1, 2 of Q will attention to head
-    0 of K, V, and head 3, 4, 5 of Q will attention to head 1 of K, V.
+        *Not supported now.*
+    v : Optional[Tensor]
+        The value tensor with shape ``[batch_size, seqlen_new, nheads_k, headdim_v]``. Similar to k.
 
-    If causal=True, the causal mask is aligned to the bottom right corner of the attention matrix.
-    For example, if seqlen_q = 2 and seqlen_k = 5, the causal mask (1 = keep, 0 = masked out) is:
-        1 1 1 1 0
-        1 1 1 1 1
-    If seqlen_q = 5 and seqlen_k = 2, the causal mask is:
-        0 0
-        0 0
-        0 0
-        1 0
-        1 1
-    If the row of the mask is all zero, the output will be zero.
+        *Not supported now.*
+    rotary_cos: Optional[Tensor]
+        Tensor with shape ``[seqlen_ro, rotary_dim / 2]``. If not None, we apply rotary embedding to k and q.
+        Only applicable if k and v are passed in. rotary_dim must be divisible by 16.
 
-    If window_size != (-1, -1), implements sliding window local attention. Query at position i
-    will only attend to keys between
-    [i + seqlen_k - seqlen_q - window_size[0], i + seqlen_k - seqlen_q + window_size[1]] inclusive.
+        *Not supported now.*
+    rotary_sin: Optional[Tensor]
+        Tensor with shape ``[seqlen_ro, rotary_dim / 2]``. Similar to rotary_cos.
 
-    Note: Does not support backward pass.
+        *Not supported now.*
+    cache_seqlens: Union[int, Tensor]
+        The sequence lengths of the KV cache, shape ``[batch_size]`` if it is tensor.
+    cache_batch_idx: Optional[Tensor]
+        The indices used to index into the KV cache, shape ``[batch_size]``.
+        If the indices are not distinct, and k and v are provided, the values updated in the cache might come from any of the duplicate indices.
 
-    Arguments:
-        q: (batch_size, seqlen, nheads, headdim)
-        k_cache: (batch_size_cache, seqlen_cache, nheads_k, headdim) if there's no page_table,
-            or (num_blocks, page_block_size, nheads_k, headdim) if there's a page_table (i.e. paged KV cache)
-            page_block_size can be arbitrary (e.g, 1, 2, 3, 64, etc.).
-        v_cache: (batch_size_cache, seqlen_cache, nheads_k, headdim_v) if there's no page_table,
-            or (num_blocks, page_block_size, nheads_k, headdim_v) if there's a page_table (i.e. paged KV cache)
-        k [optional]: (batch_size, seqlen_new, nheads_k, headdim). If not None, we concatenate
-            k with k_cache, starting at the indices specified by cache_seqlens.
-        v [optional]: (batch_size, seqlen_new, nheads_k, headdim_v). Similar to k.
-        qv [optional]: (batch_size, seqlen, nheads, headdim_v)
-        rotary_cos [optional]: (seqlen_ro, rotary_dim / 2). If not None, we apply rotary embedding
-            to k and q. Only applicable if k and v are passed in. rotary_dim must be divisible by 16.
-        rotary_sin [optional]: (seqlen_ro, rotary_dim / 2). Similar to rotary_cos.
-        cache_seqlens: int, or (batch_size,), dtype torch.int32. The sequence lengths of the
-            KV cache.
-        cache_batch_idx: (batch_size,), dtype torch.int32. The indices used to index into the KV cache.
-            If None, we assume that the batch indices are [0, 1, 2, ..., batch_size - 1].
-            If the indices are not distinct, and k and v are provided, the values updated in the cache
-                 might come from any of the duplicate indices.
-        cache_leftpad: (batch_size,), dtype torch.int32. The index that the KV cache starts. If None, assume 0.
-        page_table [optional]: (batch_size, max_num_blocks_per_seq), dtype torch.int32.
-        softmax_scale: float. The scaling of QK^T before applying softmax.
-            Default to 1 / sqrt(headdim).
-        causal: bool. Whether to apply causal attention mask (e.g., for auto-regressive modeling).
-        window_size: (left, right). If not (-1, -1), implements sliding window local attention.
-        softcap: float. Anything > 0 activates softcapping attention.
-        rotary_interleaved: bool. Only applicable if rotary_cos and rotary_sin are passed in.
-            If True, rotary embedding will combine dimensions 0 & 1, 2 & 3, etc. If False,
-            rotary embedding will combine dimensions 0 & rotary_dim / 2, 1 & rotary_dim / 2 + 1
-            (i.e. GPT-NeoX style).
-        num_splits: int. If > 1, split the key/value into this many chunks along the sequence.
-           If num_splits == 1, we don't split the key/value. If num_splits == 0, we use a heuristic
-           to automatically determine the number of splits.
-           Don't change this unless you know what you are doing.
-        return_softmax_lse: bool. Whether to return the logsumexp of the attention scores.
+        *Not supported now.*
+    cache_leftpad: Optional[Tensor]
+        The index that the KV cache starts. If None, assume 0.
 
-    Return:
-        out: (batch_size, seqlen, nheads, headdim).
-        softmax_lse [optional, if return_softmax_lse=True]: (batch_size, nheads, seqlen). The
-            logsumexp of each row of the matrix QK^T * scaling (e.g., log of the softmax
-            normalization factor).
+        *Not supported now.*
+    page_table: Optional[Tensor]
+        The page table tensor with shape ``[batch_size, max_num_blocks_per_seq]``
+
+        *Must provide now.*
+    cu_seqlens_q: Optional[Tensor]
+        The cumulative sequence lengths of the query, shape ``[batch_size + 1]``.
+
+        *Not supported now.*
+    cu_seqlens_k_new: Optional[Tensor]
+        The cumulative sequence lengths of the new KV, shape ``[batch_size + 1]``.
+
+        *Not supported now.*
+    softmax_scale: Optional[float]
+        The scaling of QK^T before applying softmax. Default to 1 / sqrt(headdim).
+    causal: bool
+        Whether to apply causal attention mask (e.g., for auto-regressive modeling).
+    window_size: Tuple[int, int]
+        The size of the sliding window. If not (-1, -1), implements sliding window local attention.
+
+        *Only (-1, -1) is supported now.*
+    softcap: float
+        Anything > 0 activates softcapping attent
+
+        *Only 0.0 is supported now.*
+    rotary_interleaved: bool
+        If True, rotary embedding will combine dimensions 0 & 1, 2 & 3, etc. If False,
+        rotary embedding will combine dimensions 0 & rotary_dim / 2, 1 & rotary_dim / 2 + 1
+        (i.e. GPT-NeoX style).
+    num_splits: int
+        If > 1, split the key/value into this many chunks along the sequence.
+        If num_splits == 1, we don't split the key/value. If num_splits == 0, we use a heuristic
+        to automatically determine the number of splits.
+        Don't change this unless you know what you are doing.
+    return_softmax_lse: bool
+        Whether to return the logsumexp of the attention scores.
+
+    Returns
+    -------
+    Union[Tensor, Tuple[Tensor, Tensor]]
+        If :attr:`return_softmax_lse` is ``False``, the attention output, shape ``[batch_size, seqlen, nheads, headdim_v]`` if cu_seqlens_q is None,
+        or ``[batch_size, seqlen, nheads, headdim_v]`` if cu_seqlens_q is not None
+
+        If :attr:`return_softmax_lse` is ``True``, a tuple of two tensors:
+
+        * The attention output, shape ``[batch_size, seqlen, nheads, headdim_v]`` if cu_seqlens_q is None,
+          or ``[batch_size, seqlen, nheads, headdim_v]`` if cu_seqlens_q is not None
+        * The log sum exp value, shape ``[batch_size, nheads, seqlen]`` if cu_seqlens_q is None,
+          or ``[nheads, total_q]`` if cu_seqlens_q is not None
+
     """
     assert k_cache.stride(-1) == 1, "k_cache must have contiguous last dimension"
     assert v_cache.stride(-1) == 1, "v_cache must have contiguous last dimension"
@@ -484,4 +554,4 @@ def flash_attn_with_kvcache(
     )
 
     # return (out, softmax_lse) if return_softmax_lse else out
-    return (out, softmax_lse, *rest) if return_softmax_lse else out
+    return (out, softmax_lse) if return_softmax_lse else out

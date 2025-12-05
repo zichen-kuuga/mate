@@ -41,11 +41,11 @@ constexpr TileConfig get_tile_config() {
   [&] {                                                 \
     if (HEADDIM_QK == 128 && HEADDIM_V == 128) {        \
       constexpr static int kHeadSizeQK = 128;           \
-      constexpr static int kHeadSizeV = 128;            \
+      constexpr static int kHeadSizeV  = 128;           \
       return __VA_ARGS__();                             \
     } else if (HEADDIM_QK == 192 && HEADDIM_V == 128) { \
       constexpr static int kHeadSizeQK = 192;           \
-      constexpr static int kHeadSizeV = 128;            \
+      constexpr static int kHeadSizeV  = 128;           \
       return __VA_ARGS__();                             \
     }                                                   \
   }()

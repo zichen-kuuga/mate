@@ -559,7 +559,7 @@ def bench_gpu_time(
 
     Args mirror the underlying implementations; extra control flags:
     - enable_mupti: If True, use MUPTI to measure GPU kernel time.
-      - If use_musa_graph is True, will capture and replay a MUSA graph during measurement.
+    - If use_musa_graph is True, will capture and replay a MUSA graph during measurement.
     - use_musa_graph: If True (and enable_mupti is False), use MUSA graph timing.
     - num_iters_within_graph: Iterations to run within the MUSA graph when used (non-MUPTI path only).
     """

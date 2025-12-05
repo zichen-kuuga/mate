@@ -19,7 +19,8 @@
 #include "torch_utils.hpp"
 
 void mp31_fp8_gemm_nt_m_grouped_contiguous_asm_launch(const GroupScalingGEMMParam& param,
-                                                      musaStream_t stream, int device_id) {
+                                                      musaStream_t                 stream,
+                                                      int                          device_id) {
   static GroupGEMMDeepGEMMASMDispatcher dispatcher;
 
   auto blk_param = dispatcher(param, 3);
@@ -31,15 +32,17 @@ void mp31_fp8_gemm_nt_m_grouped_contiguous_asm_launch(const GroupScalingGEMMPara
   constexpr int batch = 1;
 
   TmeDesc tensor_desc_a(mute::make_tuple(param.k, param.m, batch),
-                        mute::make_tuple(param.stride0_a, param.stride1_a), param.p_a,
+                        mute::make_tuple(param.stride0_a, param.stride1_a),
+                        param.p_a,
                         MU_TENSOR_DESCRIPTOR_DATA_TYPE_INT8);
   TmeDesc tensor_desc_b_0(mute::make_tuple(param.k, param.n, param.nr_group),
-                          mute::make_tuple(param.stride0_b, param.stride1_b), param.p_b,
+                          mute::make_tuple(param.stride0_b, param.stride1_b),
+                          param.p_b,
                           MU_TENSOR_DESCRIPTOR_DATA_TYPE_INT8);
 
-  int grid_y = mutlass::ceil_div(param.m, blk_param.tile_m);
-  int grid_x = mutlass::ceil_div(param.n, blk_param.tile_n);
-  int grid_z = 1;
+  int grid_y         = mutlass::ceil_div(param.m, blk_param.tile_m);
+  int grid_x         = mutlass::ceil_div(param.n, blk_param.tile_n);
+  int grid_z         = 1;
   int gridy_in_group = grid_y;
 
   int swizzle_dim0 = 0;
@@ -52,15 +55,15 @@ void mp31_fp8_gemm_nt_m_grouped_contiguous_asm_launch(const GroupScalingGEMMPara
     swizzle_dim1 = grid_x;
   }
   int macro_tile_size = blk_param.macro_tile_x * swizzle_dim1;
-  int res_tile_x = swizzle_dim0 % blk_param.macro_tile_x;
+  int res_tile_x      = swizzle_dim0 % blk_param.macro_tile_x;
 
-  auto fast_macro_tile_x = mutlass::FastDivmod(blk_param.macro_tile_x);
-  auto fast_res_tile_x = get_fast_div_mod(res_tile_x);
+  auto fast_macro_tile_x    = mutlass::FastDivmod(blk_param.macro_tile_x);
+  auto fast_res_tile_x      = get_fast_div_mod(res_tile_x);
   auto fast_macro_tile_size = mutlass::FastDivmod(macro_tile_size);
-  auto fast_batch = mutlass::FastDivmod(batch);
-  auto fast_xytile = mutlass::FastDivmod(grid_y * grid_x);
-  auto fast_gridx = mutlass::FastDivmod(grid_x);
-  auto fast_nr_block_group = mutlass::FastDivmod(gridy_in_group * grid_x);
+  auto fast_batch           = mutlass::FastDivmod(batch);
+  auto fast_xytile          = mutlass::FastDivmod(grid_y * grid_x);
+  auto fast_gridx           = mutlass::FastDivmod(grid_x);
+  auto fast_nr_block_group  = mutlass::FastDivmod(gridy_in_group * grid_x);
 
   ASMGroupGEMMArgs args;
   args.output_ptr = param.p_d;
@@ -68,10 +71,8 @@ void mp31_fp8_gemm_nt_m_grouped_contiguous_asm_launch(const GroupScalingGEMMPara
   args.a_desc = tensor_desc_a.desc;
   args.b_desc = tensor_desc_b_0.desc;
 
-  args.robust_input_a_scale =
-      mute::make_robust_desc(static_cast<float*>(param.p_scale_a), param.scale_a_nr_elem).reg;
-  args.robust_input_b_scale =
-      mute::make_robust_desc(static_cast<float*>(param.p_scale_b), param.scale_b_nr_elem).reg;
+  args.robust_input_a_scale = mute::make_robust_desc(static_cast<float*>(param.p_scale_a), param.scale_a_nr_elem).reg;
+  args.robust_input_b_scale = mute::make_robust_desc(static_cast<float*>(param.p_scale_b), param.scale_b_nr_elem).reg;
 
   args.group_idx_ptr = static_cast<int*>(param.p_m_indices);
 
@@ -79,35 +80,34 @@ void mp31_fp8_gemm_nt_m_grouped_contiguous_asm_launch(const GroupScalingGEMMPara
   args.scale_b_mode = blk_param.scale_b_mode;
   args.scale_d_mode = blk_param.scale_d_mode;
 
-  args.scale_a_m = param.scale_a_m;
-  args.scale_a_k = param.scale_a_k;
-  args.scale_b_k = param.scale_b_k;
-  args.scale_b_n = param.scale_b_n;
+  args.scale_a_m            = param.scale_a_m;
+  args.scale_a_k            = param.scale_a_k;
+  args.scale_b_k            = param.scale_b_k;
+  args.scale_b_n            = param.scale_b_n;
   args.batch_stride_scale_a = args.scale_a_m * args.scale_a_k;
   args.batch_stride_scale_b = args.scale_b_k * args.scale_b_n;
 
-  args.m = param.m;
-  args.n = param.n;
-  args.k = param.k;
+  args.m        = param.m;
+  args.n        = param.n;
+  args.k        = param.k;
   args.nr_group = param.nr_group;
 
   args.ldd = param.n;
   args.ldc = param.n;
 
-  args.total_tile = grid_x * grid_y * grid_z;
-  args.mask_m_max = param.m / param.nr_group;
+  args.total_tile     = grid_x * grid_y * grid_z;
+  args.mask_m_max     = param.m / param.nr_group;
   args.macro_bidx_max = swizzle_dim0 / blk_param.macro_tile_x * blk_param.macro_tile_x;
-  args.macro_bid_max =
-      swizzle_dim0 / blk_param.macro_tile_x * blk_param.macro_tile_x * swizzle_dim1;
+  args.macro_bid_max  = swizzle_dim0 / blk_param.macro_tile_x * blk_param.macro_tile_x * swizzle_dim1;
 
   args.batch_stride_d = param.stride1_d;
   args.batch_stride_c = args.batch_stride_d;
 
-  args.k_part = 0;
+  args.k_part       = 0;
   args.k_part_block = param.k;
-  args.ldkpart = mutlass::ceil_div(param.n, blk_param.tile_n) * blk_param.tile_n;
-  args.kpart_batch_stride_c = static_cast<size_t>(mutlass::ceil_div(param.m, blk_param.tile_m)) *
-                              blk_param.tile_m * args.ldkpart;
+  args.ldkpart      = mutlass::ceil_div(param.n, blk_param.tile_n) * blk_param.tile_n;
+  args.kpart_batch_stride_c =
+      static_cast<size_t>(mutlass::ceil_div(param.m, blk_param.tile_m)) * blk_param.tile_m * args.ldkpart;
 
   args.fast_xytile_ori = fast_xytile.divisor;
   args.fast_xytile_mul = fast_xytile.multiplier;
@@ -151,24 +151,28 @@ void mp31_fp8_gemm_nt_m_grouped_contiguous_asm_launch(const GroupScalingGEMMPara
   args.tile_c_dim2 = blk_param.tile_c_dim2;
 
   MUlaunchConfig config;
-  config.blockDimX = blk_param.nr_thr;
-  config.blockDimY = 1;
-  config.blockDimZ = 1;
-  config.gridDimX = std::min(nr_mp, args.total_tile);
-  config.gridDimY = 1;
-  config.gridDimZ = 1;
-  config.hStream = reinterpret_cast<MUstream>(stream);
+  config.blockDimX      = blk_param.nr_thr;
+  config.blockDimY      = 1;
+  config.blockDimZ      = 1;
+  config.gridDimX       = std::min(nr_mp, args.total_tile);
+  config.gridDimY       = 1;
+  config.gridDimZ       = 1;
+  config.hStream        = reinterpret_cast<MUstream>(stream);
   config.sharedMemBytes = 0;
-  config.attrs = NULL;
-  config.numAttrs = 0;
+  config.attrs          = NULL;
+  config.numAttrs       = 0;
 
   launch_asm(*blk_param.asm_func, config, args);
 }
 
-at::Tensor mp31_fp8_gemm_nt_m_grouped_contiguous(
-    const at::Tensor& a, const at::Tensor& b, const at::Tensor& scale_a, const at::Tensor& scale_b,
-    const at::Tensor& m_indices, const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk,
-    at::Tensor& d, const int64_t select_tile_m) {
+at::Tensor mp31_fp8_gemm_nt_m_grouped_contiguous(const at::Tensor&                            a,
+                                                 const at::Tensor&                            b,
+                                                 const at::Tensor&                            scale_a,
+                                                 const at::Tensor&                            scale_b,
+                                                 const at::Tensor&                            m_indices,
+                                                 const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk,
+                                                 at::Tensor&                                  d,
+                                                 const int64_t                                select_tile_m) {
   // Input Shape
   // shape a: (m, k)
   // shape b: (nr_group, n, k)
@@ -192,45 +196,39 @@ at::Tensor mp31_fp8_gemm_nt_m_grouped_contiguous(
   CHECK_TENSOR_AND_CONTIGUOUS(scale_a, 2);
   CHECK_TENSOR_AND_CONTIGUOUS(scale_b, 3);
   CHECK_TENSOR_AND_CONTIGUOUS(m_indices, 1);
-  TORCH_CHECK(scale_a.scalar_type() == at::kFloat,
-              "mp31_fp8_gemm_nt_m_grouped_contiguous: scale_a must be float type");
-  TORCH_CHECK(scale_a.scalar_type() == at::kFloat,
-              "mp31_fp8_gemm_nt_m_grouped_contiguous: scale_b must be float type");
+  TORCH_CHECK(scale_a.scalar_type() == at::kFloat, "mp31_fp8_gemm_nt_m_grouped_contiguous: scale_a must be float type");
+  TORCH_CHECK(scale_a.scalar_type() == at::kFloat, "mp31_fp8_gemm_nt_m_grouped_contiguous: scale_b must be float type");
   TORCH_CHECK(m_indices.scalar_type() == at::kInt,
               "mp31_fp8_gemm_nt_m_grouped_contiguous: m_indices must be int32 type");
 
   at::musa::OptionalMUSAGuard guard(a.device());
-  GroupScalingGEMMParam param;
+  GroupScalingGEMMParam       param;
 
   param.type_a = tensor_to_data_type(a);
   param.type_b = tensor_to_data_type(b);
   param.type_d = tensor_to_data_type(d);
 
-  TORCH_CHECK(is_fp8_type(param.type_a),
-              "mp31_fp8_gemm_nt_m_grouped_contiguous: a must be fp8 type");
-  TORCH_CHECK(is_fp8_type(param.type_b),
-              "mp31_fp8_gemm_nt_m_grouped_contiguous: b must be fp8 type");
+  TORCH_CHECK(is_fp8_type(param.type_a), "mp31_fp8_gemm_nt_m_grouped_contiguous: a must be fp8 type");
+  TORCH_CHECK(is_fp8_type(param.type_b), "mp31_fp8_gemm_nt_m_grouped_contiguous: b must be fp8 type");
   TORCH_CHECK(param.type_d == DataType::BF16 || param.type_d == DataType::FP16,
               "mp31_fp8_gemm_nt_m_grouped_contiguous: d must be bf16 or fp16 type");
 
-  param.m = a.size(0);
-  param.n = b.size(1);
-  param.k = a.size(1);
+  param.m        = a.size(0);
+  param.n        = b.size(1);
+  param.k        = a.size(1);
   param.nr_group = b.size(0);
 
   param.quant_tile = std::get<2>(scale_granularity_mnk);
   if (param.quant_tile != 128) {
-    throw std::runtime_error(
-        "mp31_fp8_gemm_nt_m_grouped_contiguous: quant_tile (scale_granularity_k) must be 128!");
+    throw std::runtime_error("mp31_fp8_gemm_nt_m_grouped_contiguous: quant_tile (scale_granularity_k) must be 128!");
   }
   param.select_tile_m = select_tile_m;
   if (param.select_tile_m != 128 && param.select_tile_m != 256) {
-    throw std::runtime_error(
-        "mp31_fp8_gemm_nt_m_grouped_contiguous: select_tile_m must be 128 or 256!");
+    throw std::runtime_error("mp31_fp8_gemm_nt_m_grouped_contiguous: select_tile_m must be 128 or 256!");
   }
 
-  auto batch_a = a.unsqueeze(0);
-  auto batch_d = b.unsqueeze(0);
+  auto batch_a    = a.unsqueeze(0);
+  auto batch_d    = b.unsqueeze(0);
   param.stride0_a = batch_a.stride(1);
   param.stride1_a = batch_a.stride(0);
   param.stride0_b = b.stride(1);
@@ -239,27 +237,29 @@ at::Tensor mp31_fp8_gemm_nt_m_grouped_contiguous(
   param.stride1_d = batch_d.stride(0);
 
   CHECK_SHAPE(scale_a, param.m, mutlass::ceil_div(param.k, param.quant_tile));
-  CHECK_SHAPE(scale_b, param.nr_group, mutlass::ceil_div(param.n, param.quant_tile),
+  CHECK_SHAPE(scale_b,
+              param.nr_group,
+              mutlass::ceil_div(param.n, param.quant_tile),
               mutlass::ceil_div(param.k, param.quant_tile));
   CHECK_SHAPE(d, param.m, param.n);
   CHECK_SHAPE(m_indices, param.m);
 
-  param.scale_a_m = scale_a.size(0);
-  param.scale_a_k = scale_a.size(1);
+  param.scale_a_m       = scale_a.size(0);
+  param.scale_a_k       = scale_a.size(1);
   param.scale_a_nr_elem = scale_a.numel();
-  param.scale_b_n = scale_b.size(1);
-  param.scale_b_k = scale_b.size(2);
+  param.scale_b_n       = scale_b.size(1);
+  param.scale_b_k       = scale_b.size(2);
   param.scale_b_nr_elem = scale_b.numel();
 
-  param.p_a = a.data_ptr();
-  param.p_b = b.data_ptr();
-  param.p_d = d.data_ptr();
-  param.p_scale_a = scale_a.data_ptr();
-  param.p_scale_b = scale_b.data_ptr();
+  param.p_a         = a.data_ptr();
+  param.p_b         = b.data_ptr();
+  param.p_d         = d.data_ptr();
+  param.p_scale_a   = scale_a.data_ptr();
+  param.p_scale_b   = scale_b.data_ptr();
   param.p_m_indices = m_indices.data_ptr();
 
-  musaStream_t stream = at::musa::getCurrentMUSAStream().stream();
-  int current_device = at::musa::current_device();
+  musaStream_t stream         = at::musa::getCurrentMUSAStream().stream();
+  int          current_device = at::musa::current_device();
 
   mp31_fp8_gemm_nt_m_grouped_contiguous_asm_launch(param, stream, current_device);
 
@@ -267,9 +267,10 @@ at::Tensor mp31_fp8_gemm_nt_m_grouped_contiguous(
 }
 
 void mp31_fp8_gemm_nt_m_grouped_masked_asm_launch(const GroupScalingGEMMParam& param,
-                                                  musaStream_t stream, int device_id) {
+                                                  musaStream_t                 stream,
+                                                  int                          device_id) {
   static GroupGEMMDeepGEMMASMDispatcher dispatcher;
-  auto blk_param = dispatcher(param, 4);
+  auto                                  blk_param = dispatcher(param, 4);
 
   musaDeviceProp prop;
   MATE_MUSA_RUNTIME_CHECK(musaGetDeviceProperties(&prop, device_id));
@@ -280,16 +281,18 @@ void mp31_fp8_gemm_nt_m_grouped_masked_asm_launch(const GroupScalingGEMMParam& p
   int max_m = param.m / param.nr_group;
 
   TmeDesc tensor_desc_a(mute::make_tuple(param.k, param.m, batch),
-                        mute::make_tuple(param.stride0_a, param.stride1_a), param.p_a,
+                        mute::make_tuple(param.stride0_a, param.stride1_a),
+                        param.p_a,
                         MU_TENSOR_DESCRIPTOR_DATA_TYPE_INT8);
   TmeDesc tensor_desc_b_0(mute::make_tuple(param.k, param.n, param.nr_group),
-                          mute::make_tuple(param.stride0_b, param.stride1_b), param.p_b,
+                          mute::make_tuple(param.stride0_b, param.stride1_b),
+                          param.p_b,
                           MU_TENSOR_DESCRIPTOR_DATA_TYPE_INT8);
 
   int gridy_in_group = mutlass::ceil_div(max_m, blk_param.tile_m);
-  int grid_y = gridy_in_group * param.nr_group;
-  int grid_x = mutlass::ceil_div(param.n, blk_param.tile_n);
-  int grid_z = 1;
+  int grid_y         = gridy_in_group * param.nr_group;
+  int grid_x         = mutlass::ceil_div(param.n, blk_param.tile_n);
+  int grid_z         = 1;
 
   int swizzle_dim0 = 0;
   int swizzle_dim1 = 0;
@@ -301,15 +304,15 @@ void mp31_fp8_gemm_nt_m_grouped_masked_asm_launch(const GroupScalingGEMMParam& p
     swizzle_dim1 = grid_x;
   }
   int macro_tile_size = blk_param.macro_tile_x * swizzle_dim1;
-  int res_tile_x = swizzle_dim0 % blk_param.macro_tile_x;
+  int res_tile_x      = swizzle_dim0 % blk_param.macro_tile_x;
 
-  auto fast_macro_tile_x = mutlass::FastDivmod(blk_param.macro_tile_x);
-  auto fast_res_tile_x = get_fast_div_mod(res_tile_x);
+  auto fast_macro_tile_x    = mutlass::FastDivmod(blk_param.macro_tile_x);
+  auto fast_res_tile_x      = get_fast_div_mod(res_tile_x);
   auto fast_macro_tile_size = mutlass::FastDivmod(macro_tile_size);
-  auto fast_batch = mutlass::FastDivmod(batch);
-  auto fast_xytile = mutlass::FastDivmod(grid_y * grid_x);
-  auto fast_gridx = mutlass::FastDivmod(grid_x);
-  auto fast_nr_block_group = mutlass::FastDivmod(gridy_in_group * grid_x);
+  auto fast_batch           = mutlass::FastDivmod(batch);
+  auto fast_xytile          = mutlass::FastDivmod(grid_y * grid_x);
+  auto fast_gridx           = mutlass::FastDivmod(grid_x);
+  auto fast_nr_block_group  = mutlass::FastDivmod(gridy_in_group * grid_x);
 
   ASMGroupGEMMArgs args;
   args.output_ptr = param.p_d;
@@ -317,10 +320,8 @@ void mp31_fp8_gemm_nt_m_grouped_masked_asm_launch(const GroupScalingGEMMParam& p
   args.a_desc = tensor_desc_a.desc;
   args.b_desc = tensor_desc_b_0.desc;
 
-  args.robust_input_a_scale =
-      mute::make_robust_desc((float*)param.p_scale_a, param.scale_a_nr_elem).reg;
-  args.robust_input_b_scale =
-      mute::make_robust_desc((float*)param.p_scale_b, param.scale_b_nr_elem).reg;
+  args.robust_input_a_scale = mute::make_robust_desc((float*)param.p_scale_a, param.scale_a_nr_elem).reg;
+  args.robust_input_b_scale = mute::make_robust_desc((float*)param.p_scale_b, param.scale_b_nr_elem).reg;
 
   args.group_idx_ptr = static_cast<int*>(param.p_m_indices);
 
@@ -328,35 +329,34 @@ void mp31_fp8_gemm_nt_m_grouped_masked_asm_launch(const GroupScalingGEMMParam& p
   args.scale_b_mode = blk_param.scale_b_mode;
   args.scale_d_mode = blk_param.scale_d_mode;
 
-  args.scale_a_m = param.scale_a_m;
-  args.scale_a_k = param.scale_a_k;
-  args.scale_b_k = param.scale_b_k;
-  args.scale_b_n = param.scale_b_n;
+  args.scale_a_m            = param.scale_a_m;
+  args.scale_a_k            = param.scale_a_k;
+  args.scale_b_k            = param.scale_b_k;
+  args.scale_b_n            = param.scale_b_n;
   args.batch_stride_scale_a = args.scale_a_m * args.scale_a_k;
   args.batch_stride_scale_b = args.scale_b_k * args.scale_b_n;
 
-  args.m = param.m;
-  args.n = param.n;
-  args.k = param.k;
+  args.m        = param.m;
+  args.n        = param.n;
+  args.k        = param.k;
   args.nr_group = param.nr_group;
 
   args.ldd = param.n;
   args.ldc = param.n;
 
-  args.total_tile = grid_x * grid_y * grid_z;
-  args.mask_m_max = param.m / param.nr_group;
+  args.total_tile     = grid_x * grid_y * grid_z;
+  args.mask_m_max     = param.m / param.nr_group;
   args.macro_bidx_max = swizzle_dim0 / blk_param.macro_tile_x * blk_param.macro_tile_x;
-  args.macro_bid_max =
-      swizzle_dim0 / blk_param.macro_tile_x * blk_param.macro_tile_x * swizzle_dim1;
+  args.macro_bid_max  = swizzle_dim0 / blk_param.macro_tile_x * blk_param.macro_tile_x * swizzle_dim1;
 
   args.batch_stride_d = param.stride1_d;
   args.batch_stride_c = args.batch_stride_d;
 
-  args.k_part = 0;
+  args.k_part       = 0;
   args.k_part_block = param.k;
-  args.ldkpart = mutlass::ceil_div(param.n, blk_param.tile_n) * blk_param.tile_n;
-  args.kpart_batch_stride_c = static_cast<size_t>(mutlass::ceil_div(param.m, blk_param.tile_m)) *
-                              blk_param.tile_m * args.ldkpart;
+  args.ldkpart      = mutlass::ceil_div(param.n, blk_param.tile_n) * blk_param.tile_n;
+  args.kpart_batch_stride_c =
+      static_cast<size_t>(mutlass::ceil_div(param.m, blk_param.tile_m)) * blk_param.tile_m * args.ldkpart;
 
   args.fast_xytile_ori = fast_xytile.divisor;
   args.fast_xytile_mul = fast_xytile.multiplier;
@@ -400,25 +400,29 @@ void mp31_fp8_gemm_nt_m_grouped_masked_asm_launch(const GroupScalingGEMMParam& p
   args.tile_c_dim2 = blk_param.tile_c_dim2;
 
   MUlaunchConfig config;
-  config.blockDimX = blk_param.nr_thr;
-  config.blockDimY = 1;
-  config.blockDimZ = 1;
-  config.gridDimX = std::min(nr_mp, args.total_tile);
-  config.gridDimY = 1;
-  config.gridDimZ = 1;
-  config.hStream = reinterpret_cast<MUstream>(stream);
+  config.blockDimX      = blk_param.nr_thr;
+  config.blockDimY      = 1;
+  config.blockDimZ      = 1;
+  config.gridDimX       = std::min(nr_mp, args.total_tile);
+  config.gridDimY       = 1;
+  config.gridDimZ       = 1;
+  config.hStream        = reinterpret_cast<MUstream>(stream);
   config.sharedMemBytes = 0;
-  config.attrs = NULL;
-  config.numAttrs = 0;
+  config.attrs          = NULL;
+  config.numAttrs       = 0;
 
   launch_asm(*blk_param.asm_func, config, args);
 }
 
-at::Tensor mp31_fp8_gemm_nt_m_grouped_masked(
-    const at::Tensor& a, const at::Tensor& b, const at::Tensor& scale_a, const at::Tensor& scale_b,
-    const at::Tensor& masked_m, int64_t expected_m,
-    const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk, at::Tensor& d,
-    const int64_t select_tile_m) {
+at::Tensor mp31_fp8_gemm_nt_m_grouped_masked(const at::Tensor&                            a,
+                                             const at::Tensor&                            b,
+                                             const at::Tensor&                            scale_a,
+                                             const at::Tensor&                            scale_b,
+                                             const at::Tensor&                            masked_m,
+                                             int64_t                                      expected_m,
+                                             const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk,
+                                             at::Tensor&                                  d,
+                                             const int64_t                                select_tile_m) {
   // Input Shape
   // shape a: (nr_group, max_m, k)
   // shape b: (nr_group, n, k)
@@ -443,12 +447,9 @@ at::Tensor mp31_fp8_gemm_nt_m_grouped_masked(
   CHECK_TENSOR_AND_CONTIGUOUS(scale_a, 3);
   CHECK_TENSOR_AND_CONTIGUOUS(scale_b, 3);
   CHECK_TENSOR_AND_CONTIGUOUS(masked_m, 1);
-  TORCH_CHECK(scale_a.scalar_type() == at::kFloat,
-              "mp31_fp8_gemm_nt_m_grouped_masked: scale_a must be float type");
-  TORCH_CHECK(scale_b.scalar_type() == at::kFloat,
-              "mp31_fp8_gemm_nt_m_grouped_masked: scale_b must be float type");
-  TORCH_CHECK(masked_m.scalar_type() == at::kInt,
-              "mp31_fp8_gemm_nt_m_grouped_masked: masked_m must be int32 type");
+  TORCH_CHECK(scale_a.scalar_type() == at::kFloat, "mp31_fp8_gemm_nt_m_grouped_masked: scale_a must be float type");
+  TORCH_CHECK(scale_b.scalar_type() == at::kFloat, "mp31_fp8_gemm_nt_m_grouped_masked: scale_b must be float type");
+  TORCH_CHECK(masked_m.scalar_type() == at::kInt, "mp31_fp8_gemm_nt_m_grouped_masked: masked_m must be int32 type");
 
   at::musa::OptionalMUSAGuard guard(a.device());
 
@@ -462,16 +463,15 @@ at::Tensor mp31_fp8_gemm_nt_m_grouped_masked(
   TORCH_CHECK(param.type_d == DataType::BF16 || param.type_d == DataType::FP16,
               "mp31_fp8_gemm_nt_m_grouped_masked: d must be bf16 or fp16 type");
 
-  int max_m = a.size(1);
+  int max_m      = a.size(1);
   param.nr_group = a.size(0);
-  param.m = max_m * param.nr_group;
-  param.n = b.size(1);
-  param.k = b.size(2);
+  param.m        = max_m * param.nr_group;
+  param.n        = b.size(1);
+  param.k        = b.size(2);
 
   param.quant_tile = std::get<2>(scale_granularity_mnk);
   if (param.quant_tile != 128) {
-    throw std::runtime_error(
-        "mp31_fp8_gemm_nt_m_grouped_masked quant_tile (scale_granularity_k) must 128!");
+    throw std::runtime_error("mp31_fp8_gemm_nt_m_grouped_masked quant_tile (scale_granularity_k) must 128!");
   }
   param.select_tile_m = select_tile_m;
   if (param.select_tile_m != 0 && param.select_tile_m != 128 && param.select_tile_m != 256) {
@@ -479,8 +479,8 @@ at::Tensor mp31_fp8_gemm_nt_m_grouped_masked(
   }
   param.expected_m = expected_m;
 
-  auto batch_a = a.unsqueeze(0);
-  auto batch_d = b.unsqueeze(0);
+  auto batch_a    = a.unsqueeze(0);
+  auto batch_d    = b.unsqueeze(0);
   param.stride0_a = batch_a.stride(2);
   param.stride1_a = batch_a.stride(0);
   param.stride0_b = b.stride(1);
@@ -489,27 +489,29 @@ at::Tensor mp31_fp8_gemm_nt_m_grouped_masked(
   param.stride1_d = batch_d.stride(0);
 
   CHECK_SHAPE(scale_a, param.nr_group, max_m, mutlass::ceil_div(param.k, param.quant_tile));
-  CHECK_SHAPE(scale_b, param.nr_group, mutlass::ceil_div(param.n, param.quant_tile),
+  CHECK_SHAPE(scale_b,
+              param.nr_group,
+              mutlass::ceil_div(param.n, param.quant_tile),
               mutlass::ceil_div(param.k, param.quant_tile));
   CHECK_SHAPE(d, param.nr_group, max_m, param.n);
   CHECK_SHAPE(masked_m, param.nr_group);
 
-  param.scale_a_m = scale_a.size(0) * scale_a.size(1);
-  param.scale_a_k = scale_a.size(2);
+  param.scale_a_m       = scale_a.size(0) * scale_a.size(1);
+  param.scale_a_k       = scale_a.size(2);
   param.scale_a_nr_elem = scale_a.numel();
-  param.scale_b_n = scale_b.size(1);
-  param.scale_b_k = scale_b.size(2);
+  param.scale_b_n       = scale_b.size(1);
+  param.scale_b_k       = scale_b.size(2);
   param.scale_b_nr_elem = scale_b.numel();
 
-  param.p_a = a.data_ptr();
-  param.p_b = b.data_ptr();
-  param.p_d = d.data_ptr();
-  param.p_scale_a = scale_a.data_ptr();
-  param.p_scale_b = scale_b.data_ptr();
+  param.p_a         = a.data_ptr();
+  param.p_b         = b.data_ptr();
+  param.p_d         = d.data_ptr();
+  param.p_scale_a   = scale_a.data_ptr();
+  param.p_scale_b   = scale_b.data_ptr();
   param.p_m_indices = masked_m.data_ptr();
 
-  musaStream_t stream = at::musa::getCurrentMUSAStream().stream();
-  int current_device = at::musa::current_device();
+  musaStream_t stream         = at::musa::getCurrentMUSAStream().stream();
+  int          current_device = at::musa::current_device();
 
   mp31_fp8_gemm_nt_m_grouped_masked_asm_launch(param, stream, current_device);
 

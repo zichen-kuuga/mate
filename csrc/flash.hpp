@@ -63,11 +63,10 @@ struct Flash_fwd_params : public Qkv_params {
   index_t v_descale_head_stride;
 
   // The dimensions.
-  int b, seqlen_q, seqlen_k, seqlen_knew, d, seqlen_q_rounded, seqlen_k_rounded, d_rounded,
-      rotary_dim;
+  int b, seqlen_q, seqlen_k, seqlen_knew, d, seqlen_q_rounded, seqlen_k_rounded, d_rounded, rotary_dim;
   int total_q, total_k, total_knew;
-  int b_k;  // When having KV cache and with cache_batch_idx, K & V might have larger batch size
-            // than Q
+  int b_k;             // When having KV cache and with cache_batch_idx, K & V might have larger batch size
+                       // than Q
   int dv, dv_rounded;  // For the case where V headdim is different from Q/K headdim
 
   // The scaling factors for the kernel.
@@ -126,9 +125,9 @@ struct Flash_fwd_params : public Qkv_params {
   // Paged KV cache
   int* __restrict__ page_table;
   index_t page_table_batch_stride;
-  int page_size;
-  int num_pages;
-  bool pagedkv_tma;
+  int     page_size;
+  int     num_pages;
+  bool    pagedkv_tma;
 
   // The dropout probability (probability of keeping an activation).
   float p_dropout;
@@ -154,7 +153,7 @@ struct Flash_fwd_params : public Qkv_params {
 
   bool is_rotary_interleaved;
 
-  int num_splits;  // For split-KV version
+  int  num_splits;  // For split-KV version
   bool pack_gqa;
 
   int* __restrict__ tile_count_semaphore;
@@ -165,16 +164,25 @@ struct Flash_fwd_params : public Qkv_params {
   int* __restrict__ num_nheads_in_l2_ptr;
   bool skip_scheduler_metadata_computation;
   bool varlen_sort_batches;
-  int tile_count_semaphore_offset;
+  int  tile_count_semaphore_offset;
   bool head_swizzle;
   bool prepare_varlen_pdl;
 
-  int arch;
-  int num_sm;
+  int  arch;
+  int  num_sm;
   bool is_varlen_q;
   bool is_varlen_k;
 };
 
-template <int Arch, typename Element, typename ElementO, bool Causal, bool Varlen, int CTA_Q,
-          int CTA_KV, int HEADDIM_QK, int HEADDIM_V, bool Split, bool PackGQA>
+template <int Arch,
+          typename Element,
+          typename ElementO,
+          bool Causal,
+          bool Varlen,
+          int  CTA_Q,
+          int  CTA_KV,
+          int  HEADDIM_QK,
+          int  HEADDIM_V,
+          bool Split,
+          bool PackGQA>
 void dispatch_fmha_kernel(Flash_fwd_params params);
