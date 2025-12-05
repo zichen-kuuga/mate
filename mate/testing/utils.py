@@ -577,25 +577,21 @@ def bench_gpu_time(
     )
 
 
-def _test():
-    quant_tile = 128
-    dim0 = 2048
-    dim1 = 1024
-    # dim2 = 512
+def check_gemm_sbo_signal(
+    num_local_expert, max_m, block_m, threshold, signal, masked_m
+):
+    expert_len = ceil_div(max_m, block_m)
 
-    x = torch.rand((dim0, dim1))
-    x_fp8, x_scale = group_quantize_fp8(x, (quant_tile, quant_tile))
+    for expert in range(num_local_expert):
+        start = expert * expert_len
+        end = expert * expert_len + expert_len
 
-    assert x_fp8.ndim == 2
-    assert x_fp8.shape[0] == dim0
-    assert x_fp8.shape[1] == dim1
-
-    assert x_scale.ndim == 2
-    assert x_scale.shape[0] == torch.ceil(torch.tensor(dim0 / quant_tile))
-    assert x_scale.shape[1] == torch.ceil(torch.tensor(dim1 / quant_tile))
-
-    print("group_quantize_fp8 2D example done!")
-
-
-if __name__ == "__main__":
-    _test()
+        mask = masked_m[expert]
+        valid_len = ceil_div(mask, block_m)
+        for i in range(start, end):
+            if i < start + valid_len:
+                assert signal[i] == threshold, (
+                    f"check sbo signal failed! {i=}, {signal[i]=}, {threshold=}"
+                )
+            else:
+                assert signal[i] == 0, f"check sbo signal failed! {i=}, {signal[i]=}"

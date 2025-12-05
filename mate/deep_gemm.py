@@ -1,5 +1,51 @@
 import torch
 import mate._C  # noqa: F401
+from mate.gemm import ragged_moe_gemm_8bit, masked_moe_gemm_8bit
+from typing import Tuple, Optional
+
+
+def m_grouped_fp8_gemm_nt_contiguous(
+    a: Tuple[torch.Tensor, torch.Tensor],
+    b: Tuple[torch.Tensor, torch.Tensor],
+    d: torch.Tensor,
+    m_indices: torch.Tensor,
+    recipe: Optional[Tuple[int, int, int]] = None,
+    compiled_dims: str = "nk",
+    disable_ue8m0_cast: bool = True,
+):
+    if not disable_ue8m0_cast:
+        raise Exception("m_grouped_fp8_gemm_nt_contiguous UE8M0 cast is not supported!")
+
+    ragged_moe_gemm_8bit(a, b, m_indices, d, recipe, alignment_m=128)
+
+
+def m_grouped_fp8_gemm_nt_masked(
+    a: Tuple[torch.Tensor, torch.Tensor],
+    b: Tuple[torch.Tensor, torch.Tensor],
+    d: torch.Tensor,
+    masked_m: torch.Tensor,
+    expected_m: int,
+    recipe: Optional[Tuple[int, int, int]] = None,
+    compiled_dims: str = "nk",
+    disable_ue8m0_cast: bool = True,
+    enable_overlap: bool = False,
+    signal: torch.Tensor = None,
+):
+    if not disable_ue8m0_cast:
+        raise Exception("m_grouped_fp8_gemm_nt_masked UE8M0 cast is not supported!")
+
+    res = masked_moe_gemm_8bit(
+        a,
+        b,
+        masked_m,
+        d,
+        recipe,
+        expected_m,
+        enable_overlap=enable_overlap,
+        signal=signal,
+    )
+
+    return res[2:] if enable_overlap else None
 
 
 def get_paged_mqa_logits_metadata(

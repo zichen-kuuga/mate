@@ -56,27 +56,25 @@ mate_sources.extend(
         "csrc/batch_gemm_fp8.mu",
         "csrc/gemm_fp8_groupwise_pybind.mu",
         "csrc/gemm_fp8_groupwise.mu",
-        "csrc/group_gemm_fp8_groupwise_deepgemm_pybind.mu",
-        "csrc/group_gemm_fp8_groupwise_deepgemm.mu",
+        "csrc/moe_gemm_8bit.mu",
         "csrc/deepgemm_attention.mu",
-    ]
-)
-
-# gemm mubin source
-mate_sources.extend(
-    [
-        "csrc/flash_atten_asm_pybind.mu",
-        "csrc/flash_atten_asm.mu",
     ]
 )
 mp31_gemm_mubin_src_dir = os.path.join("csrc", "mubin", "mp31", "gemm")
 mp31_gemm_mubin = glob.glob(os.path.join(mp31_gemm_mubin_src_dir, "*.cpp"))
 mate_sources.extend(mp31_gemm_mubin)
 
+# FA mubin source
+mate_sources.extend(
+    [
+        "csrc/flash_atten_asm_pybind.mu",
+        "csrc/flash_atten_asm.mu",
+    ]
+)
 # flash atten mubin source
-mp31_gemm_mubin_src_dir = os.path.join("csrc", "mubin", "mp31", "flash_atten")
-mp31_gemm_mubin = glob.glob(os.path.join(mp31_gemm_mubin_src_dir, "*.cpp"))
-mate_sources.extend(mp31_gemm_mubin)
+mp31_fa_mubin_src_dir = os.path.join("csrc", "mubin", "mp31", "flash_atten")
+mp31_fa_mubin = glob.glob(os.path.join(mp31_fa_mubin_src_dir, "*.cpp"))
+mate_sources.extend(mp31_fa_mubin)
 
 # mla
 mate_sources.extend(

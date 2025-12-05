@@ -7,10 +7,7 @@ from mate.testing.utils import (
     make_deepgemm_contig_m_indices,
     make_deepgemm_masked_m,
 )
-from mate.gemm import (
-    batch_deepgemm_fp8_nt_groupwise,
-    group_deepgemm_fp8_nt_groupwise,
-)
+from mate.gemm import ragged_moe_gemm_8bit, masked_moe_gemm_8bit
 
 
 def bench_group_deepgemm_fp8_nt_groupwise(
@@ -40,16 +37,13 @@ def bench_group_deepgemm_fp8_nt_groupwise(
     )
 
     measurements = bench_gpu_time(
-        lambda: group_deepgemm_fp8_nt_groupwise(
-            fp8_a,
-            fp8_b,
-            scale_a,
-            scale_b,
+        lambda: ragged_moe_gemm_8bit(
+            (fp8_a, scale_a),
+            (fp8_b, scale_b),
             m_indices,
+            d,
             scale_granularity_mnk,
-            out=d,
-            out_dtype=out_dtype,
-            select_tile_m=select_tile_m,
+            alignment_m=select_tile_m,
         ),
         dry_run_time_ms=100,
         repeat_time_ms=1000,
@@ -114,17 +108,13 @@ def bench_batch_deepgemm_fp8_nt_groupwise(
     )
 
     measurements = bench_gpu_time(
-        lambda: batch_deepgemm_fp8_nt_groupwise(
-            fp8_a,
-            fp8_b,
-            scale_a,
-            scale_b,
+        lambda: masked_moe_gemm_8bit(
+            (fp8_a, scale_a),
+            (fp8_b, scale_b),
             masked_m,
-            expected_m_per_group,
+            d,
             scale_granularity_mnk,
-            out=d,
-            out_dtype=out_dtype,
-            select_tile_m=select_tile_m,
+            expected_m_per_group,
         ),
         dry_run_time_ms=100,
         repeat_time_ms=1000,

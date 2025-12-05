@@ -118,3 +118,11 @@ inline DataType tensor_to_data_type(const at::Tensor& tensor) {
     }
   }
 }
+
+inline bool is_bf16_or_fp16_tensor(const at::Tensor& tensor) {
+  return tensor.scalar_type() == at::kBFloat16 || tensor.scalar_type() == at::kHalf;
+}
+
+inline bool is_fp8_tensor(const at::Tensor& tensor) {
+  return tensor.scalar_type() == at::kFloat8_e4m3fn || tensor.scalar_type() == at::kFloat8_e5m2;
+}
