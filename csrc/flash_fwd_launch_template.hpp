@@ -55,8 +55,8 @@ void fmha_kernel_launcher(Flash_fwd_params params) {
   static constexpr bool UpperLeft  = false;
 
   using Fusion = std::conditional_t<Causal,
-                                    mutlass::fmha::collective::CausalFusion<UpperLeft, false, UseFopMask>,
-                                    mutlass::fmha::collective::DefaultFusion<UseFopMask>>;
+                                    mutlass::fmha::collective::CausalFusion<UpperLeft, false>,
+                                    mutlass::fmha::collective::DefaultFusion>;
 
   using CollectiveMainloop = mutlass::fmha::collective::FmhaMainloopTmeWarpSpecialized<
       Element,
@@ -155,8 +155,8 @@ void fmha_paged_kernel_launcher(Flash_fwd_params params) {
   static constexpr bool PackGQA    = false;
 
   using Fusion = std::conditional_t<Causal,
-                                    mutlass::fmha::collective::CausalFusion<UpperLeft, PackGQA, UseFopMask>,
-                                    mutlass::fmha::collective::DefaultFusion<UseFopMask>>;
+                                    mutlass::fmha::collective::CausalFusion<UpperLeft, PackGQA>,
+                                    mutlass::fmha::collective::DefaultFusion>;
 
   using TileShape = Shape<Int<CTA_Q>, Int<CTA_KV>, Int<HEADDIM_QK>, Int<HEADDIM_V>>;
 

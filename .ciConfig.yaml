@@ -17,7 +17,7 @@ builds:
         containerImage: "sh-harbor.mthreads.com/qa/ubuntu-22-04-mudnn-test-image:v2"
         cluster: "shfarm"
         podNodeSelector: "In=mt=buildserver;In=mtswqa=computebuild"
-        podResources: "requests=cpu=24;limits=cpu=24;requests=memory=40Gi;limits=memory=40Gi;"
+        podResources: "requests=cpu=24;limits=cpu=24;requests=memory=80Gi;limits=memory=80Gi;"
 
 tests:
   - job: "test.mate_cts"
@@ -38,4 +38,4 @@ tests:
         containerImage: "sh-harbor.mthreads.com/qa/ubuntu-22-04-mudnn-test-image:v2"
         cluster: "cdfarm"
         podNodeSelector: "In=GPU_TYPE=S5000_4.3.0"
-        podResources: "requests=ephemeral-storage=50Gi;limits=ephemeral-storage=50Gi;requests=cpu=24;limits=cpu=24;requests=memory=40Gi;limits=memory=40Gi;requests=mthreads.com/gpu=1;limits=mthreads.com/gpu=1;"
+        podResources: "requests=ephemeral-storage=50Gi;limits=ephemeral-storage=50Gi;requests=cpu=24;limits=cpu=24;requests=memory=80Gi;limits=memory=80Gi;requests=mthreads.com/gpu=1;limits=mthreads.com/gpu=1;"

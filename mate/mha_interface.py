@@ -208,29 +208,29 @@ def flash_attn_varlen_func(
     Parameters
     ----------
     q : Tensor
-        The query tensor with shape ``[batch_size, seqlen, nheads, headdim]`` if cu_seqlen_q is None,
-        or ``[total_q, nheads, headdim]`` if cu_seqlen_q is not None.
+        The query tensor with shape ``(batch_size, seqlen, nheads, headdim)`` if cu_seqlen_q is None,
+        or ``(total_q, nheads, headdim)`` if cu_seqlen_q is not None.
     k : Tensor
-        The key tensor with shape ``[batch_size, seqlen_k, nheads_k, headdim]`` if cu_seqlen_k is None,
-        or ``[total_k, nheads_k, headdim]`` if cu_seqlen_k is not None.
+        The key tensor with shape ``(batch_size, seqlen_k, nheads_k, headdim)`` if cu_seqlen_k is None,
+        or ``(total_k, nheads_k, headdim)`` if cu_seqlen_k is not None.
     v : Tensor
-        The value tensor with shape ``[batch_size, seqlen_k, nheads_k, headdim]`` if cu_seqlen_k is None,
-        or ``[total_k, nhead_k, headdim_v]`` if cu_seqlen_k is not None.
+        The value tensor with shape ``(batch_size, seqlen_k, nheads_k, headdim)`` if cu_seqlen_k is None,
+        or ``(total_k, nhead_k, headdim_v)`` if cu_seqlen_k is not None.
     cu_seqlens_q : Optional[Tensor]
-        The cumulative sequence length tensor for query, shape ``[batch_size + 1]``
+        The cumulative sequence length tensor for query, shape ``(batch_size + 1)``
     cu_seqlens_k : Optional[Tensor]
-        The cumulative sequence length tensor for key/value, shape ``[batch_size + 1]``
+        The cumulative sequence length tensor for key/value, shape ``(batch_size + 1)``
     max_seqlen_q : Optional[int]
         The maximum sequence length for query, must provided if varlen forward
     max_seqlen_k : Optional[int]
         The maximum sequence length for key/value
     seqused_q: Optional[Tensor]
-        Tensor with shape ``[batch_size]``
+        Tensor with shape ``(batch_size)``
         If given, only this many element of each batch element's queries and outputs are used.
 
         *Not supported now.*
     seqused_k: Optional[Tensor]
-        Tensor with shape ``[batch_size]``
+        Tensor with shape ``(batch_size)``
         If given, only this many element of each batch element's keys and values are used.
 
         *Not supported now.*
@@ -254,12 +254,12 @@ def flash_attn_varlen_func(
     Returns
     -------
     Union[Tensor, Tuple[Tensor, Tensor]]
-        If :attr:`return_attn_probs` is ``False``, the attention output, shape ``[total_q, nheads, headdim_v]``
+        If :attr:`return_attn_probs` is ``False``, the attention output, shape ``(total_q, nheads, headdim_v)``
 
         If :attr:`return_attn_probs` is ``True``, a tuple of two tensors:
 
-        * The attention output, shape ``[total_q, nheads, headdim_v]``
-        * The log sum exp value, shape ``[nheads, total_q]``
+        * The attention output, shape ``(total_q, nheads, headdim_v)``
+        * The log sum exp value, shape ``(nheads, total_q)``
     """
     if backend == "auto":
         enable_mubin = _check_valid_asm_input(
@@ -414,40 +414,40 @@ def flash_attn_with_kvcache(
     Parameters
     ----------
     q : Tensor
-        The query tensor with shape ``[batch_size, seqlen, nheads, headdim]`` if cu_seqlens_q is None,
-        or ``[total_q, nheads, headdim]`` if cu_seqlens_q is not None
+        The query tensor with shape ``(batch_size, seqlen, nheads, headdim)`` if cu_seqlens_q is None,
+        or ``(total_q, nheads, headdim)`` if cu_seqlens_q is not None
     k_cache : Tensor
-        The key cache tensor with shape ``[batch_size_cache, seqlen_cache, nheads_k, headdim]`` if there's no page_table,
-        or ``[num_blocks, page_block_size, nheads_k, headdim]`` if there's a page_table (i.e. paged KV cache)]
+        The key cache tensor with shape ``(batch_size_cache, seqlen_cache, nheads_k, headdim)`` if there's no page_table,
+        or ``(num_blocks, page_block_size, nheads_k, headdim)`` if there's a page_table (i.e. paged KV cache)
 
         *page_block_size must be 64 and only paged KV Cache mode is supported now.*
     v_cache : Tensor
-        The value cache tensor with shape ``[batch_size_cache, seqlen_cache, nheads_k, headdim_v]`` if there's no page_table,
-        or ``[num_blocks, page_block_size, nheads_k, headdim_v]`` if there's a page_table (i.e. paged KV cache)
+        The value cache tensor with shape ``(batch_size_cache, seqlen_cache, nheads_k, headdim_v)`` if there's no page_table,
+        or ``(num_blocks, page_block_size, nheads_k, headdim_v)`` if there's a page_table (i.e. paged KV cache)
 
         *page_block_size must be 64 and only paged KV Cache mode is supported now.*
     k : Optional[Tensor]
-        The key tensor with shape ``[batch_size, seqlen_new, nheads_k, headdim]``. If not None, we concatenate
+        The key tensor with shape ``(batch_size, seqlen_new, nheads_k, headdim)``. If not None, we concatenate
         k with k_cache, starting at the indices specified by cache_seqlens.
 
         *Not supported now.*
     v : Optional[Tensor]
-        The value tensor with shape ``[batch_size, seqlen_new, nheads_k, headdim_v]``. Similar to k.
+        The value tensor with shape ``(batch_size, seqlen_new, nheads_k, headdim_v)``. Similar to k.
 
         *Not supported now.*
     rotary_cos: Optional[Tensor]
-        Tensor with shape ``[seqlen_ro, rotary_dim / 2]``. If not None, we apply rotary embedding to k and q.
+        Tensor with shape ``(seqlen_ro, rotary_dim / 2)``. If not None, we apply rotary embedding to k and q.
         Only applicable if k and v are passed in. rotary_dim must be divisible by 16.
 
         *Not supported now.*
     rotary_sin: Optional[Tensor]
-        Tensor with shape ``[seqlen_ro, rotary_dim / 2]``. Similar to rotary_cos.
+        Tensor with shape ``(seqlen_ro, rotary_dim / 2)``. Similar to rotary_cos.
 
         *Not supported now.*
     cache_seqlens: Union[int, Tensor]
-        The sequence lengths of the KV cache, shape ``[batch_size]`` if it is tensor.
+        The sequence lengths of the KV cache, shape ``(batch_size)`` if it is tensor.
     cache_batch_idx: Optional[Tensor]
-        The indices used to index into the KV cache, shape ``[batch_size]``.
+        The indices used to index into the KV cache, shape ``(batch_size)``.
         If the indices are not distinct, and k and v are provided, the values updated in the cache might come from any of the duplicate indices.
 
         *Not supported now.*
@@ -456,15 +456,15 @@ def flash_attn_with_kvcache(
 
         *Not supported now.*
     page_table: Optional[Tensor]
-        The page table tensor with shape ``[batch_size, max_num_blocks_per_seq]``
+        The page table tensor with shape ``(batch_size, max_num_blocks_per_seq)``
 
         *Must provide now.*
     cu_seqlens_q: Optional[Tensor]
-        The cumulative sequence lengths of the query, shape ``[batch_size + 1]``.
+        The cumulative sequence lengths of the query, shape ``(batch_size + 1)``.
 
         *Not supported now.*
     cu_seqlens_k_new: Optional[Tensor]
-        The cumulative sequence lengths of the new KV, shape ``[batch_size + 1]``.
+        The cumulative sequence lengths of the new KV, shape ``(batch_size + 1)``.
 
         *Not supported now.*
     softmax_scale: Optional[float]
@@ -494,15 +494,15 @@ def flash_attn_with_kvcache(
     Returns
     -------
     Union[Tensor, Tuple[Tensor, Tensor]]
-        If :attr:`return_softmax_lse` is ``False``, the attention output, shape ``[batch_size, seqlen, nheads, headdim_v]`` if cu_seqlens_q is None,
-        or ``[batch_size, seqlen, nheads, headdim_v]`` if cu_seqlens_q is not None
+        If :attr:`return_softmax_lse` is ``False``, the attention output, shape ``(batch_size, seqlen, nheads, headdim_v)`` if cu_seqlens_q is None,
+        or ``(batch_size, seqlen, nheads, headdim_v)`` if cu_seqlens_q is not None
 
         If :attr:`return_softmax_lse` is ``True``, a tuple of two tensors:
 
-        * The attention output, shape ``[batch_size, seqlen, nheads, headdim_v]`` if cu_seqlens_q is None,
-          or ``[batch_size, seqlen, nheads, headdim_v]`` if cu_seqlens_q is not None
-        * The log sum exp value, shape ``[batch_size, nheads, seqlen]`` if cu_seqlens_q is None,
-          or ``[nheads, total_q]`` if cu_seqlens_q is not None
+        * The attention output, shape ``(batch_size, seqlen, nheads, headdim_v)`` if cu_seqlens_q is None,
+          or ``(batch_size, seqlen, nheads, headdim_v)`` if cu_seqlens_q is not None
+        * The log sum exp value, shape ``(batch_size, nheads, seqlen)`` if cu_seqlens_q is None,
+          or ``(nheads, total_q)`` if cu_seqlens_q is not None
 
     """
     assert k_cache.stride(-1) == 1, "k_cache must have contiguous last dimension"
@@ -553,5 +553,4 @@ def flash_attn_with_kvcache(
         sm_margin=sm_margin,
     )
 
-    # return (out, softmax_lse) if return_softmax_lse else out
     return (out, softmax_lse) if return_softmax_lse else out

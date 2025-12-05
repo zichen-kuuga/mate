@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
+import math
+
 import pytest
 import torch
 import torch_musa  # noqa: F401
-import math
+
+import mate
 from mate import mla
 
 
@@ -137,6 +140,88 @@ def test_batch_mla_page_attention(
         lse=None,
         is_causal=causal,
     )
+    atol, rtol = 1.5e-2, 1e-2
+    torch.testing.assert_close(o, o_ref, atol=atol, rtol=rtol)
+    torch.testing.assert_close(lse, lse_ref, atol=atol, rtol=rtol)
+
+
+@pytest.mark.parametrize("batch_size", [33])
+@pytest.mark.parametrize("kv_len", [33, 77, 111])
+@pytest.mark.parametrize("qo_len", [1])
+@pytest.mark.parametrize("num_heads", [128])
+@pytest.mark.parametrize("causal", [False, True])
+@pytest.mark.parametrize("page_size", [64])
+@pytest.mark.parametrize("dtype", [torch.half])
+def test_flashmla_api(
+    batch_size,
+    kv_len,
+    qo_len,
+    num_heads,
+    causal,
+    page_size,
+    dtype,
+):
+    device = torch.device("musa")
+    torch.manual_seed(42)
+    head_dim_ckv = 512
+    head_dim_kpe = 64
+    q_nope = torch.randn(
+        qo_len, num_heads, batch_size, head_dim_ckv, dtype=dtype, device=device
+    ).permute(2, 0, 1, 3)
+    q_pe = torch.randn(
+        qo_len, num_heads, batch_size, head_dim_kpe, dtype=dtype, device=device
+    ).permute(2, 0, 1, 3)
+    pages_num = math.ceil(kv_len / page_size)
+    num_layers = 3
+    ckv = torch.randn(
+        batch_size * pages_num,
+        page_size,
+        num_layers,
+        head_dim_ckv,
+        dtype=dtype,
+        device=device,
+    )
+    kpe = torch.randn(
+        batch_size * pages_num,
+        page_size,
+        num_layers,
+        head_dim_kpe,
+        dtype=dtype,
+        device=device,
+    )
+    ckv = ckv[:, :, 1, :]
+    kpe = kpe[:, :, 1, :]
+
+    sm_scale = 1.0 / ((128 + 64) ** 0.5)  # use head dimension before matrix absorption
+    kv_lens = torch.full((batch_size,), kv_len, dtype=torch.int32, device=device)
+    page_table = torch.arange(
+        0, batch_size * pages_num, device=device, dtype=torch.int32
+    ).reshape(batch_size, pages_num)
+
+    k, v = generate_kv_from_cache(ckv, kpe, kv_len, batch_size, num_heads)
+    q = torch.cat([q_nope, q_pe], dim=-1)
+
+    o_ref, lse_ref = attention_ref(
+        batch_size, q.to("cpu"), k.to("cpu"), v.to("cpu"), causal, sm_scale
+    )
+    o_ref = o_ref.to(device)
+    lse_ref = lse_ref.to(device)
+
+    tile_scheduler_metadata, num_splits = mate.flashmla.get_mla_metadata(
+        kv_lens, qo_len * num_heads // 1, 1
+    )
+    o, lse = mate.flashmla.flash_mla_with_kvcache(
+        q,
+        torch.cat([ckv, kpe], dim=-1).unsqueeze(-2),
+        page_table,
+        kv_lens,
+        head_dim_ckv,
+        tile_scheduler_metadata,
+        num_splits,
+        sm_scale,
+        causal,
+    )
+
     atol, rtol = 1.5e-2, 1e-2
     torch.testing.assert_close(o, o_ref, atol=atol, rtol=rtol)
     torch.testing.assert_close(lse, lse_ref, atol=atol, rtol=rtol)

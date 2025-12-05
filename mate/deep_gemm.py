@@ -10,7 +10,7 @@ def get_paged_mqa_logits_metadata(
     Parameters
     ----------
     context_lens: Tensor
-        Context lengths of each query, shape ``[batch_size]``
+        Context lengths of each query, shape ``(batch_size)``
     block_kv: Tensor
         Block size of kv cache, **must be 64 now**.
     num_mps: int
@@ -19,7 +19,7 @@ def get_paged_mqa_logits_metadata(
     Returns
     -------
     Tensor
-        Schedule metadata, shape ``[num_mps + 1, 2]``
+        Schedule metadata, shape ``(num_mps + 1, 2)``
     """
     return torch.ops.mate.get_paged_mqa_logits_metadata(context_lens, block_kv, num_mps)
 
@@ -39,17 +39,17 @@ def fp8_paged_mqa_logits(
     Parameters
     ----------
     q: Tensor
-        The FP8 query tensor with shape ``[batch_size, next_n, heads, index_dim]``
+        The FP8 query tensor with shape ``(batch_size, next_n, heads, index_dim)``
     fused_kv_cache: Tensor
-        The FP8 kv cache with fp32 scale, shape ``[num_blocks, block_size, 1, index_dim + 4]``
+        The FP8 kv cache with fp32 scale, shape ``(num_blocks, block_size, 1, index_dim + 4)``
     weights: Tensor
-        The FP32 weight tensor for each query, shape ``[batch_size * next_n, heads]``
+        The FP32 weight tensor for each query, shape ``(batch_size * next_n, heads)``
     context_lens: Tensor
-        Context lengths tensor of each query, shape ``[batch_size]``
+        Context lengths tensor of each query, shape ``(batch_size)``
     block_table: Tensor
-        Block table tensor with shape ``[batch_size, max_blocks]``
+        Block table tensor with shape ``(batch_size, max_blocks)``
     schedule_meta: Tensor
-        Schedule metadata tensor with shape ``[num_mps + 1, 2]``
+        Schedule metadata tensor with shape ``(num_mps + 1, 2)``
     max_context_len: int
         Maximum context length
     clean_logits: bool
@@ -58,7 +58,7 @@ def fp8_paged_mqa_logits(
     Returns
     -------
     Tensor
-        FP32 logits, shape ``[batch_size * next_n, max_context_len]``
+        FP32 logits, shape ``(batch_size * next_n, max_context_len)``
     """
     return torch.ops.mate.fp8_paged_mqa_logits(
         q,

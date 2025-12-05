@@ -1,11 +1,10 @@
-from setuptools import setup, find_packages, Extension
-import os
 import glob
+import os
 import sys
 from typing import List
 
-from torch_musa.utils.musa_extension import MUSAExtension, BuildExtension
-
+from setuptools import Extension, find_packages, setup
+from torch_musa.utils.musa_extension import BuildExtension, MUSAExtension
 
 mate_sources = []
 mate_libraries = []
@@ -84,7 +83,6 @@ mate_sources.extend(
     [
         "csrc/attention_scheduler.mu",
         "csrc/attention_combine.mu",
-        "csrc/mla.mu",
         "csrc/mla_pybind.mu",
         "csrc/fmha_pybind.mu",
     ]
@@ -92,6 +90,7 @@ mate_sources.extend(
 
 include_path = [
     os.path.abspath("3rdparty/mutlass/include"),
+    os.path.abspath("3rdparty/mutlass/tools/util/include"),
     os.path.abspath("3rdparty/mutlass/experimental/fmha"),
     os.path.abspath("include/"),
 ]

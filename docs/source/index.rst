@@ -10,8 +10,8 @@ MATE(**M**\USA **A**\I **T**\ensor **E**\ngine) is a centralized library for Gen
 
 
 .. toctree::
-   :maxdepth: 2
-   :caption: Contents:
+   :maxdepth: 3
+   :caption: API Reference
 
    api/attention
    api/gemm
