@@ -6,18 +6,6 @@
 #include "mate_utils.muh"
 #include "musa.h"
 
-#define FA_ASM_KERNEL_BASE(DTYPE, SHAPE, SUFFIX) DTYPE##tce_flash_atten_##SHAPE##SUFFIX
-
-#define FA_ASM_KERNEL_VARLEN(DTYPE, SHAPE) FA_ASM_KERNEL_BASE(DTYPE, SHAPE, _varlen_causal)
-
-#define FA_ASM_KERNEL_PERSISTENCE(DTYPE, SHAPE) FA_ASM_KERNEL_BASE(DTYPE, SHAPE, _causal_persistence)
-
-#define FA_ASM_KERNEL_BASE_STRING(DTYPE, SHAPE, SUFFIX) #DTYPE "tce_flash_atten_" #SHAPE #SUFFIX
-
-#define FA_ASM_KERNEL_VARLEN_STRING(DTYPE, SHAPE) FA_ASM_KERNEL_BASE_STRING(DTYPE, SHAPE, _varlen_causal)
-
-#define FA_ASM_KERNEL_PERSISTENCE_STRING(DTYPE, SHAPE) FA_ASM_KERNEL_BASE_STRING(DTYPE, SHAPE, _causal_persistence)
-
 struct MateAsmKernel {
  public:
   MUmodule   asm_module;

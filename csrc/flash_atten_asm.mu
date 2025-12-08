@@ -9,232 +9,598 @@
 
 #include <optional>
 
-#include "flash_atten_asm.muh"
+#include "asm_common.hpp"
 #include "mate_utils.muh"
+#include "mubin/mp31/mp31_flash_atten_registry.hpp"
 #include "torch_utils.hpp"
 
-void flash_atten_asm_launch(const FlashAttenASMParam& param, musaStream_t stream, int device_id) {
-  static FlashAttenASMDispatcher<FlashAttenASMParam> dispatcher;
+namespace mate::flash_attention {
 
-  auto blk_param = dispatcher(param);
+struct FlashAttenASMArgs {
+  at::ScalarType data_type;
 
-  musaDeviceProp prop;
-  MATE_MUSA_RUNTIME_CHECK(musaGetDeviceProperties(&prop, device_id));
-  int nr_persistence = prop.multiProcessorCount;
+  int32_t num_mp{};
 
-  // bhsd
-  TmeDesc tensor_desc_q(mute::make_tuple(param.headdim_qk, param.seqlen_q, param.nr_heads, param.batch),
-                        mute::make_tuple(param.seq_stride_q, param.head_stride_q, param.batch_stride_q),
-                        param.p_q,
-                        TmeDesc::get_tme_data_type(param.data_type));
-  TmeDesc tensor_desc_v(mute::make_tuple(param.headdim_v, param.seqlen_kv, param.nr_heads_kv, param.batch),
-                        mute::make_tuple(param.seq_stride_v, param.head_stride_v, param.batch_stride_v),
-                        param.p_v,
-                        TmeDesc::get_tme_data_type(param.data_type));
-  TmeDesc tensor_desc_out(mute::make_tuple(param.headdim_v, param.seqlen_q, param.nr_heads, param.batch),
-                          mute::make_tuple(param.seq_stride_out, param.head_stride_out, param.batch_stride_out),
-                          param.p_output,
-                          TmeDesc::get_tme_data_type(param.data_type));
+  // shape
+  int32_t batch{};
+  int32_t nr_heads{};
+  int32_t seqlen_q{};
+  int32_t headdim_qk{};
 
-  FlashAttenASMArgs args;
-  args.output_ptr  = param.p_output;
-  args.out_lse_ptr = param.p_lse_output;
+  int32_t seqlen_kv{};
+  int32_t nr_heads_kv{};
 
-  args.q_desc   = tensor_desc_q.desc;
-  args.v_desc   = tensor_desc_v.desc;
-  args.out_desc = tensor_desc_out.desc;
+  int32_t headdim_v{};
 
-  if (param.data_type == DataType::FP16) {
-    args.robust_key = mute::make_robust_desc(static_cast<mutlass::half_t*>(param.p_k), param.nr_k).reg;
-  } else {
-    args.robust_key = mute::make_robust_desc(static_cast<mutlass::bfloat16_t*>(param.p_k), param.nr_k).reg;
-  }
-  args.robust_mask = mute::make_robust_desc(static_cast<int32_t*>(param.p_input_mask), param.nr_mask).reg;
+  // stride
+  int32_t batch_stride_q{};
+  int32_t head_stride_q{};
+  int32_t seq_stride_q{};
 
-  const double log2e = std::log2(std::exp(1.0));
-  args.scale         = param.softmax_scale;
-  args.rln2_scale    = param.softmax_scale * log2e;
-  args.nr_ln2        = 1.0 / log2e;
+  int32_t batch_stride_k{};
+  int32_t head_stride_k{};
+  int32_t seq_stride_k{};
 
-  args.batch     = param.batch;
-  args.nheads    = param.nr_heads;
-  args.kv_heads  = param.nr_heads_kv;
-  args.seqlen_q  = param.seqlen_q;
-  args.seqlen_kv = param.seqlen_kv;
-  args.headdim_v = param.headdim_v;
+  int32_t batch_stride_v{};
+  int32_t head_stride_v{};
+  int32_t seq_stride_v{};
 
-  int  head_group      = param.nr_heads / param.nr_heads_kv;
-  auto fast_head_group = mutlass::FastDivmod(head_group);
-  args.head_group_ori  = fast_head_group.divisor;
-  args.head_group_mul  = fast_head_group.multiplier;
-  args.head_group_sft  = fast_head_group.shift_right;
+  // unused
+  int32_t batch_stride_mask{};
+  int32_t head_stride_mask{};
+  int32_t seq_stride_mask{};
 
-  // sizeof(half) == sizeof(bfloat16)
-  args.ldg_key_stride = param.seq_stride_k * blk_param.tile_n * sizeof(mutlass::half_t);
+  int32_t batch_stride_out{};
+  int32_t head_stride_out{};
+  int32_t seq_stride_out{};
 
-  args.batch_stride_k = param.batch_stride_k;
-  args.head_stride_k  = param.head_stride_k;
-  args.seq_stride_k   = param.seq_stride_k;
+  int32_t nr_k{};
+  int32_t nr_mask{};  // unused
 
-  args.batch_stride_mask = param.batch_stride_mask;
-  args.head_stride_mask  = param.head_stride_mask;
-  args.seq_stride_mask   = param.seq_stride_mask;
+  double softmax_scale{};
 
-  args.batch_stride_out = param.batch_stride_out;
-  args.head_stride_out  = param.head_stride_out;
-  args.seq_stride_out   = param.seq_stride_out;
+  void* p_q{};
+  void* p_k{};
+  void* p_v{};
 
-  // sizeof(half) == sizeof(bfloat16)
-  args.tile_size_q = blk_param.tile_m * blk_param.tile_k * sizeof(mutlass::half_t);
-  args.tile_size_k = blk_param.tile_n * blk_param.tile_k * sizeof(mutlass::half_t);
-  args.tile_size_v = blk_param.tile_hdim * blk_param.tile_k * sizeof(mutlass::half_t);
+  void* p_input_mask{};  // unused
 
-  int seq_q_tile_num = mutlass::ceil_div(param.seqlen_q, blk_param.tile_m);
-  args.tile_num      = seq_q_tile_num * param.batch * param.nr_heads;
+  void* p_output{};
+  void* p_lse_output{};
 
-  nr_persistence             = std::min(nr_persistence, args.tile_num);
-  args.double_block_num_sub1 = 2 * nr_persistence - 1;
-  args.double_block_num      = 2 * nr_persistence;
+};  // struct FlashAttenASMArgs
 
-  auto fast_seqq_mul_heads = mutlass::FastDivmod(param.nr_heads * seq_q_tile_num);
-  args.seqq_mul_heads_div  = fast_seqq_mul_heads.divisor;
-  args.seqq_mul_heads_mul  = fast_seqq_mul_heads.multiplier;
-  args.seqq_mul_heads_sft  = fast_seqq_mul_heads.shift_right;
+struct FlashAttenVarlenASMArgs {
+  at::ScalarType data_type;
 
-  auto fast_seqq = mutlass::FastDivmod(seq_q_tile_num);
-  args.seqq_div  = fast_seqq.divisor;
-  args.seqq_mul  = fast_seqq.multiplier;
-  args.seqq_sft  = fast_seqq.shift_right;
+  int32_t num_mp{};
 
-  args.tile_q_dim0 = blk_param.tile_k;
-  args.tile_q_dim1 = blk_param.tile_m;
-  args.tile_q_dim2 = 1;
-  args.tile_q_dim3 = 1;
+  int32_t batch{};
 
-  args.tile_k_dim0 = blk_param.tile_k;
-  args.tile_k_dim1 = blk_param.tile_n;
-  args.tile_k_dim2 = 1;
-  args.tile_k_dim3 = 1;
+  // shape
+  int32_t total_seqlen_q{};
+  int32_t nr_heads{};
+  int32_t headdim_qk{};
 
-  args.tile_v_dim0 = blk_param.tile_hdim;
-  args.tile_v_dim1 = blk_param.tile_k;
-  args.tile_v_dim2 = 1;
-  args.tile_v_dim3 = 1;
+  int32_t total_seqlen_kv{};
+  int32_t nr_heads_kv{};
 
-  args.tile_out_dim0 = param.headdim_v;
-  args.tile_out_dim1 = 4;
-  args.tile_out_dim2 = 1;
-  args.tile_out_dim3 = 1;
+  int32_t headdim_v{};
 
-  // this is varlen == this is NOT persistence
-  MUlaunchConfig config;
-  config.blockDimX      = blk_param.nr_thr;
-  config.blockDimY      = 1;
-  config.blockDimZ      = 1;
-  config.gridDimX       = nr_persistence;
-  config.gridDimY       = 1;
-  config.gridDimZ       = 1;
-  config.hStream        = reinterpret_cast<MUstream>(stream);
-  config.sharedMemBytes = 0;
-  config.attrs          = NULL;
-  config.numAttrs       = 0;
+  // stride
+  int32_t total_seqlen_stride_q{};
+  int32_t head_stride_q{};
 
-  launch_asm(*blk_param.asm_func, config, args);
-}
+  int32_t total_seqlen_stride_k{};
+  int32_t head_stride_k{};
 
-void flash_atten_varlen_asm_launch(const FlashAttenVarlenASMParam& param, musaStream_t stream, int device_id) {
-  static FlashAttenASMDispatcher<FlashAttenVarlenASMParam> dispatcher;
+  int32_t total_seqlen_stride_v{};
+  int32_t head_stride_v{};
 
-  auto blk_param = dispatcher(param);
+  int32_t total_seqlen_stride_out{};
+  int32_t head_stride_out{};
 
-  // musaDeviceProp prop;
-  // MATE_MUSA_RUNTIME_CHECK(musaGetDeviceProperties(&prop, device_id));
-  // int nr_persistence = prop.multiProcessorCount;
+  int32_t nr_k{};
+  int32_t max_seqlen_q{};
+  int32_t max_seqlen_kv{};
 
-  TmeDesc tensor_desc_q(mute::make_tuple(param.headdim_qk, param.nr_heads, param.total_seqlen_q),
-                        mute::make_tuple(param.head_stride_q, param.total_seqlen_stride_q),
-                        param.p_q,
-                        TmeDesc::get_tme_data_type(param.data_type));
-  TmeDesc tensor_desc_v(mute::make_tuple(param.headdim_v, param.nr_heads_kv, param.total_seqlen_kv),
-                        mute::make_tuple(param.head_stride_v, param.total_seqlen_stride_v),
-                        param.p_v,
-                        TmeDesc::get_tme_data_type(param.data_type));
+  double softmax_scale{};
 
-  FlashAttenVarlenASMArgs args;
-  args.output_ptr  = param.p_output;
-  args.out_lse_ptr = param.p_lse_output;
+  void* p_q{};
+  void* p_k{};
+  void* p_v{};
 
-  args.q_desc = tensor_desc_q.desc;
-  args.v_desc = tensor_desc_v.desc;
-  if (param.data_type == DataType::FP16) {
-    args.robust_key = mute::make_robust_desc(static_cast<mutlass::half_t*>(param.p_k), param.nr_k).reg;
-  } else {
-    args.robust_key = mute::make_robust_desc(static_cast<mutlass::bfloat16_t*>(param.p_k), param.nr_k).reg;
+  void* p_input_cu_seqlen_q{};
+  void* p_input_cu_seqlen_k{};
+
+  void* p_output{};
+  void* p_lse_output{};
+
+};  // struct FlashAttenVarlenASMArgs
+
+namespace mubin {
+
+template <class Args>
+struct FlashAttenASMDispatcher {
+  FlashAttenASMDispatcher() {
+    // register all moe gemm mubin kernels
+    // do only once
+    init_fa_asm_kern_registry();
   }
 
-  args.input_cu_seqlen_q_ptr = static_cast<int*>(param.p_input_cu_seqlen_q);
-  args.input_cu_seqlen_k_ptr = static_cast<int*>(param.p_input_cu_seqlen_k);
+  struct Config {
+    int nr_thr{};
 
-  const double log2e = std::log2(std::exp(1.0));
-  args.scale         = param.softmax_scale;
-  args.rln2_scale    = param.softmax_scale * log2e;
-  args.nr_ln2        = 1.0 / log2e;
+    int tile_m{};
+    int tile_n{};
+    int tile_k{};
+    int tile_hdim{};
 
-  args.batch         = param.batch;
-  args.nheads        = param.nr_heads;
-  args.kv_heads      = param.nr_heads_kv;
-  args.max_seqlen_q  = param.max_seqlen_q;
-  args.max_seqlen_kv = param.max_seqlen_kv;
-  args.headdim_v     = param.headdim_v;
+    MUfunction* asm_func{};
 
-  int  head_group      = param.nr_heads / param.nr_heads_kv;
-  auto fast_head_group = mutlass::FastDivmod(head_group);
-  args.head_group_ori  = fast_head_group.divisor;
-  args.head_group_mul  = fast_head_group.multiplier;
-  args.head_group_sft  = fast_head_group.shift_right;
+  };  // struct Config
 
-  // sizeof(half) == sizeof(bfloat16)
-  args.ldg_key_stride = param.total_seqlen_stride_k * blk_param.tile_n * sizeof(mutlass::half_t);
-  args.total_seqlen_q = param.total_seqlen_q;
+  Config get_kernel_config(const Args& args) {
+    constexpr bool is_varlen = std::is_same_v<Args, FlashAttenVarlenASMArgs>;
 
-  args.total_seqlen_stride_k = param.total_seqlen_stride_k;
-  args.head_stride_k         = param.head_stride_k;
+    Config config;
 
-  args.total_seqlen_stride_out = param.total_seqlen_stride_out;
-  args.head_stride_out         = param.head_stride_out;
+    const int headdim_qk = args.headdim_qk;
 
-  // sizeof(half) == sizeof(bfloat16)
-  args.tile_size_q = blk_param.tile_m * blk_param.tile_k * sizeof(mutlass::half_t);
-  args.tile_size_k = blk_param.tile_n * blk_param.tile_k * sizeof(mutlass::half_t);
-  args.tile_size_v = blk_param.tile_hdim * blk_param.tile_k * sizeof(mutlass::half_t);
+    if (args.headdim_qk == 128) {
+      config.nr_thr    = 512;
+      config.tile_m    = 256;
+      config.tile_n    = 128;
+      config.tile_k    = 64;
+      config.tile_hdim = 128;
+    } else {
+      // headdim_qk == 192
+      config.nr_thr    = 512;
+      config.tile_m    = 256;
+      config.tile_n    = 64;
+      config.tile_k    = 64;
+      config.tile_hdim = 128;
+    }
 
-  args.tile_q_dim0 = blk_param.tile_k;
-  args.tile_q_dim1 = 1;
-  args.tile_q_dim2 = blk_param.tile_m;
+    FlashAttenAsmID id;
+    id.is_causal  = static_cast<int>(true);
+    id.is_varlen  = static_cast<int>(is_varlen);
+    id.headdim_qk = args.headdim_qk == 128 ? 0 : 1;
+    id.dtype      = args.data_type == at::kBFloat16 ? 0 : 1;
 
-  args.tile_k_dim0 = blk_param.tile_k;
-  args.tile_k_dim1 = 1;
-  args.tile_k_dim2 = blk_param.tile_n;
+    // checking if we have this kernel
+    auto res = kernel_map.find(id);
+    if (res != kernel_map.end()) {
+      // the kernel is already called once
+      // we don't need to load it again
 
-  args.tile_v_dim0 = blk_param.tile_hdim;
-  args.tile_v_dim1 = 1;
-  args.tile_v_dim2 = blk_param.tile_k;
+      config.asm_func = &res->second.asm_func;
 
-  // this is varlen == this is NOT persistence
-  MUlaunchConfig config;
-  config.blockDimX      = blk_param.nr_thr;
-  config.blockDimY      = 1;
-  config.blockDimZ      = 1;
-  config.gridDimX       = args.nheads;
-  config.gridDimY       = args.batch;
-  config.gridDimZ       = mutlass::ceil_div(args.max_seqlen_q, blk_param.tile_m);
-  config.hStream        = reinterpret_cast<MUstream>(stream);
-  config.sharedMemBytes = 0;
-  config.attrs          = NULL;
-  config.numAttrs       = 0;
+      return config;
 
-  launch_asm(*blk_param.asm_func, config, args);
-}
+    } else {
+      auto asm_meta = fa_asm_kern_registry.find(id);
+      if (asm_meta == fa_asm_kern_registry.end()) {
+        throw std::runtime_error("MoeGemm8bitAsmDispatcher() mubin kernel not found!");
+      }
+
+      // Call the kernel first time
+      // we need to load it and cache it
+
+      auto [curr_asm_meta, success] = kernel_map.try_emplace(id, asm_meta->second.first, asm_meta->second.second);
+
+      config.asm_func = &curr_asm_meta->second.asm_func;
+
+      return config;
+    }
+  }
+
+  std::unordered_map<FlashAttenAsmID, MateAsmKernel> kernel_map;
+
+};  // struct FlashAttenASMDispatcher
+
+template <class Args_ = FlashAttenASMArgs, class Dispatcher = FlashAttenASMDispatcher<Args_>>
+class FlashAttentionAsmKernel {
+ public:
+  using Args         = Args_;
+  using Config       = typename Dispatcher::Config;
+  using LaunchConfig = MUlaunchConfig;
+
+  struct Params {
+    void* output_ptr;
+    void* out_lse_ptr;
+
+    MUtensorDescriptor q_desc;
+    MUtensorDescriptor k_desc_0;
+    MUtensorDescriptor k_desc_1;
+    MUtensorDescriptor v_desc;
+    MUtensorDescriptor out_desc;
+    mute::RobustReg    robust_mask;
+    mute::RobustReg    robust_key;
+
+    float scale;
+    float rln2_scale;
+    float nr_ln2;
+
+    int32_t batch;
+    int32_t nheads;
+    int32_t kv_heads;
+    int32_t seqlen_q;
+    int32_t seqlen_kv;
+    int32_t headdim_v;
+
+    int32_t  head_group_ori;
+    uint32_t head_group_mul;
+    uint32_t head_group_sft;
+
+    int32_t ldg_key_stride;
+
+    int32_t batch_stride_k;
+    int32_t head_stride_k;
+    int32_t seq_stride_k;
+
+    int64_t batch_stride_mask;
+    int64_t head_stride_mask;
+    int32_t seq_stride_mask;
+
+    int32_t batch_stride_out;
+    int32_t head_stride_out;
+    int32_t seq_stride_out;
+
+    int32_t tile_size_q;
+    int32_t tile_size_k;
+    int32_t tile_size_v;
+    int32_t tile_num;
+
+    int32_t double_block_num_sub1;
+    int32_t double_block_num;
+
+    int32_t  seqq_mul_heads_div;
+    uint32_t seqq_mul_heads_mul;
+    uint32_t seqq_mul_heads_sft;
+
+    int32_t  seqq_div;
+    uint32_t seqq_mul;
+    uint32_t seqq_sft;
+
+    int32_t tile_q_dim0;
+    int32_t tile_q_dim1;
+    int32_t tile_q_dim2;
+    int32_t tile_q_dim3;
+
+    int32_t tile_k_dim0;
+    int32_t tile_k_dim1;
+    int32_t tile_k_dim2;
+    int32_t tile_k_dim3;
+
+    int32_t tile_v_dim0;
+    int32_t tile_v_dim1;
+    int32_t tile_v_dim2;
+    int32_t tile_v_dim3;
+
+    int32_t tile_out_dim0;
+    int32_t tile_out_dim1;
+    int32_t tile_out_dim2;
+    int32_t tile_out_dim3;
+
+  };  // struct Params
+
+  FlashAttentionAsmKernel(const Params& in_params, const Config& in_config, const LaunchConfig& in_launch_config)
+      : params(in_params), config(in_config), launch_config(in_launch_config) {
+  }
+
+  static auto to_underlying_arguments(const FlashAttenASMArgs& args, musaStream_t stream) {
+    static Dispatcher dispatcher;
+
+    Config config = dispatcher.get_kernel_config(args);
+
+    LaunchConfig launch_config;
+
+    Params params;
+
+    // bhsd
+    TmeDesc tensor_desc_q(mute::make_tuple(args.headdim_qk, args.seqlen_q, args.nr_heads, args.batch),
+                          mute::make_tuple(args.seq_stride_q, args.head_stride_q, args.batch_stride_q),
+                          args.p_q,
+                          torch_type_to_tme_type(args.data_type));
+    TmeDesc tensor_desc_v(mute::make_tuple(args.headdim_v, args.seqlen_kv, args.nr_heads_kv, args.batch),
+                          mute::make_tuple(args.seq_stride_v, args.head_stride_v, args.batch_stride_v),
+                          args.p_v,
+                          torch_type_to_tme_type(args.data_type));
+    TmeDesc tensor_desc_out(mute::make_tuple(args.headdim_v, args.seqlen_q, args.nr_heads, args.batch),
+                            mute::make_tuple(args.seq_stride_out, args.head_stride_out, args.batch_stride_out),
+                            args.p_output,
+                            torch_type_to_tme_type(args.data_type));
+
+    params.output_ptr  = args.p_output;
+    params.out_lse_ptr = args.p_lse_output;
+
+    params.q_desc   = tensor_desc_q.desc;
+    params.v_desc   = tensor_desc_v.desc;
+    params.out_desc = tensor_desc_out.desc;
+
+    if (args.data_type == at::kHalf) {
+      params.robust_key = mute::make_robust_desc(static_cast<mutlass::half_t*>(args.p_k), args.nr_k).reg;
+    } else {
+      params.robust_key = mute::make_robust_desc(static_cast<mutlass::bfloat16_t*>(args.p_k), args.nr_k).reg;
+    }
+    params.robust_mask = mute::make_robust_desc(static_cast<int32_t*>(args.p_input_mask), args.nr_mask).reg;
+
+    const double log2e = std::log2(std::exp(1.0));
+    params.scale       = args.softmax_scale;
+    params.rln2_scale  = args.softmax_scale * log2e;
+    params.nr_ln2      = 1.0 / log2e;
+
+    params.batch     = args.batch;
+    params.nheads    = args.nr_heads;
+    params.kv_heads  = args.nr_heads_kv;
+    params.seqlen_q  = args.seqlen_q;
+    params.seqlen_kv = args.seqlen_kv;
+    params.headdim_v = args.headdim_v;
+
+    int  head_group       = args.nr_heads / args.nr_heads_kv;
+    auto fast_head_group  = mutlass::FastDivmod(head_group);
+    params.head_group_ori = fast_head_group.divisor;
+    params.head_group_mul = fast_head_group.multiplier;
+    params.head_group_sft = fast_head_group.shift_right;
+
+    // sizeof(half) == sizeof(bfloat16)
+    params.ldg_key_stride = args.seq_stride_k * config.tile_n * sizeof(mutlass::half_t);
+
+    params.batch_stride_k = args.batch_stride_k;
+    params.head_stride_k  = args.head_stride_k;
+    params.seq_stride_k   = args.seq_stride_k;
+
+    params.batch_stride_mask = args.batch_stride_mask;
+    params.head_stride_mask  = args.head_stride_mask;
+    params.seq_stride_mask   = args.seq_stride_mask;
+
+    params.batch_stride_out = args.batch_stride_out;
+    params.head_stride_out  = args.head_stride_out;
+    params.seq_stride_out   = args.seq_stride_out;
+
+    // sizeof(half) == sizeof(bfloat16)
+    params.tile_size_q = config.tile_m * config.tile_k * sizeof(mutlass::half_t);
+    params.tile_size_k = config.tile_n * config.tile_k * sizeof(mutlass::half_t);
+    params.tile_size_v = config.tile_hdim * config.tile_k * sizeof(mutlass::half_t);
+
+    int seq_q_tile_num = mutlass::ceil_div(args.seqlen_q, config.tile_m);
+    params.tile_num    = seq_q_tile_num * args.batch * args.nr_heads;
+
+    int nr_persistence           = std::min(args.num_mp, params.tile_num);
+    params.double_block_num_sub1 = 2 * nr_persistence - 1;
+    params.double_block_num      = 2 * nr_persistence;
+
+    auto fast_seqq_mul_heads  = mutlass::FastDivmod(args.nr_heads * seq_q_tile_num);
+    params.seqq_mul_heads_div = fast_seqq_mul_heads.divisor;
+    params.seqq_mul_heads_mul = fast_seqq_mul_heads.multiplier;
+    params.seqq_mul_heads_sft = fast_seqq_mul_heads.shift_right;
+
+    auto fast_seqq  = mutlass::FastDivmod(seq_q_tile_num);
+    params.seqq_div = fast_seqq.divisor;
+    params.seqq_mul = fast_seqq.multiplier;
+    params.seqq_sft = fast_seqq.shift_right;
+
+    params.tile_q_dim0 = config.tile_k;
+    params.tile_q_dim1 = config.tile_m;
+    params.tile_q_dim2 = 1;
+    params.tile_q_dim3 = 1;
+
+    params.tile_k_dim0 = config.tile_k;
+    params.tile_k_dim1 = config.tile_n;
+    params.tile_k_dim2 = 1;
+    params.tile_k_dim3 = 1;
+
+    params.tile_v_dim0 = config.tile_hdim;
+    params.tile_v_dim1 = config.tile_k;
+    params.tile_v_dim2 = 1;
+    params.tile_v_dim3 = 1;
+
+    params.tile_out_dim0 = args.headdim_v;
+    params.tile_out_dim1 = 4;
+    params.tile_out_dim2 = 1;
+    params.tile_out_dim3 = 1;
+
+    // this is varlen == this is NOT persistence
+    launch_config.blockDimX      = config.nr_thr;
+    launch_config.blockDimY      = 1;
+    launch_config.blockDimZ      = 1;
+    launch_config.gridDimX       = nr_persistence;
+    launch_config.gridDimY       = 1;
+    launch_config.gridDimZ       = 1;
+    launch_config.hStream        = reinterpret_cast<MUstream>(stream);
+    launch_config.sharedMemBytes = 0;
+    launch_config.attrs          = NULL;
+    launch_config.numAttrs       = 0;
+
+    return std::make_tuple(params, config, launch_config);
+
+  }  // to_underlying_arguments
+
+  void run() {
+    launch_asm(*config.asm_func, launch_config, params);
+  }
+
+ protected:
+  Params       params;
+  Config       config;
+  LaunchConfig launch_config;
+
+};  // class FlashAttentionAsmKernel
+
+template <class Args_ = FlashAttenVarlenASMArgs, class Dispatcher = FlashAttenASMDispatcher<Args_>>
+class FlashAttentionVarlenAsmKernel {
+ public:
+  using Args         = Args_;
+  using Config       = typename Dispatcher::Config;
+  using LaunchConfig = MUlaunchConfig;
+
+  struct Params {
+    void* output_ptr{};
+    void* out_lse_ptr{};
+
+    MUtensorDescriptor q_desc{};
+    MUtensorDescriptor k_desc{};
+    MUtensorDescriptor v_desc{};
+    mute::RobustReg    robust_key{};
+
+    int32_t* input_cu_seqlen_q_ptr{};
+    int32_t* input_cu_seqlen_k_ptr{};
+
+    float scale{};
+    float rln2_scale{};
+    float nr_ln2{};
+
+    int32_t batch{};
+    int32_t nheads{};
+    int32_t kv_heads{};
+    int32_t max_seqlen_q{};
+    int32_t max_seqlen_kv{};
+    int32_t headdim_v{};
+
+    int32_t  head_group_ori{};
+    uint32_t head_group_mul{};
+    uint32_t head_group_sft{};
+
+    int32_t ldg_key_stride{};
+
+    int32_t total_seqlen_q{};
+
+    int32_t total_seqlen_stride_k{};
+    int32_t head_stride_k{};
+
+    int32_t total_seqlen_stride_out{};
+    int32_t head_stride_out{};
+
+    int32_t tile_size_q{};
+    int32_t tile_size_k{};
+    int32_t tile_size_v{};
+
+    int32_t tile_q_dim0{};
+    int32_t tile_q_dim1{};
+    int32_t tile_q_dim2{};
+
+    int32_t tile_k_dim0{};
+    int32_t tile_k_dim1{};
+    int32_t tile_k_dim2{};
+
+    int32_t tile_v_dim0{};
+    int32_t tile_v_dim1{};
+    int32_t tile_v_dim2{};
+
+  };  // struct Params
+
+  FlashAttentionVarlenAsmKernel(const Params& in_params, const Config& in_config, const LaunchConfig& in_launch_config)
+      : params(in_params), config(in_config), launch_config(in_launch_config) {
+  }
+
+  static auto to_underlying_arguments(const Args& args, musaStream_t stream) {
+    static Dispatcher dispatcher;
+
+    Config config = dispatcher.get_kernel_config(args);
+
+    LaunchConfig launch_config;
+
+    Params params;
+
+    TmeDesc tensor_desc_q(mute::make_tuple(args.headdim_qk, args.nr_heads, args.total_seqlen_q),
+                          mute::make_tuple(args.head_stride_q, args.total_seqlen_stride_q),
+                          args.p_q,
+                          torch_type_to_tme_type(args.data_type));
+    TmeDesc tensor_desc_v(mute::make_tuple(args.headdim_v, args.nr_heads_kv, args.total_seqlen_kv),
+                          mute::make_tuple(args.head_stride_v, args.total_seqlen_stride_v),
+                          args.p_v,
+                          torch_type_to_tme_type(args.data_type));
+
+    params.output_ptr  = args.p_output;
+    params.out_lse_ptr = args.p_lse_output;
+
+    params.q_desc = tensor_desc_q.desc;
+    params.v_desc = tensor_desc_v.desc;
+    if (args.data_type == at::kHalf) {
+      params.robust_key = mute::make_robust_desc(static_cast<mutlass::half_t*>(args.p_k), args.nr_k).reg;
+    } else {
+      params.robust_key = mute::make_robust_desc(static_cast<mutlass::bfloat16_t*>(args.p_k), args.nr_k).reg;
+    }
+
+    params.input_cu_seqlen_q_ptr = static_cast<int*>(args.p_input_cu_seqlen_q);
+    params.input_cu_seqlen_k_ptr = static_cast<int*>(args.p_input_cu_seqlen_k);
+
+    const double log2e = std::log2(std::exp(1.0));
+    params.scale       = args.softmax_scale;
+    params.rln2_scale  = args.softmax_scale * log2e;
+    params.nr_ln2      = 1.0 / log2e;
+
+    params.batch         = args.batch;
+    params.nheads        = args.nr_heads;
+    params.kv_heads      = args.nr_heads_kv;
+    params.max_seqlen_q  = args.max_seqlen_q;
+    params.max_seqlen_kv = args.max_seqlen_kv;
+    params.headdim_v     = args.headdim_v;
+
+    int  head_group       = args.nr_heads / args.nr_heads_kv;
+    auto fast_head_group  = mutlass::FastDivmod(head_group);
+    params.head_group_ori = fast_head_group.divisor;
+    params.head_group_mul = fast_head_group.multiplier;
+    params.head_group_sft = fast_head_group.shift_right;
+
+    // sizeof(half) == sizeof(bfloat16)
+    params.ldg_key_stride = args.total_seqlen_stride_k * config.tile_n * sizeof(mutlass::half_t);
+    params.total_seqlen_q = args.total_seqlen_q;
+
+    params.total_seqlen_stride_k = args.total_seqlen_stride_k;
+    params.head_stride_k         = args.head_stride_k;
+
+    params.total_seqlen_stride_out = args.total_seqlen_stride_out;
+    params.head_stride_out         = args.head_stride_out;
+
+    // sizeof(half) == sizeof(bfloat16)
+    params.tile_size_q = config.tile_m * config.tile_k * sizeof(mutlass::half_t);
+    params.tile_size_k = config.tile_n * config.tile_k * sizeof(mutlass::half_t);
+    params.tile_size_v = config.tile_hdim * config.tile_k * sizeof(mutlass::half_t);
+
+    params.tile_q_dim0 = config.tile_k;
+    params.tile_q_dim1 = 1;
+    params.tile_q_dim2 = config.tile_m;
+
+    params.tile_k_dim0 = config.tile_k;
+    params.tile_k_dim1 = 1;
+    params.tile_k_dim2 = config.tile_n;
+
+    params.tile_v_dim0 = config.tile_hdim;
+    params.tile_v_dim1 = 1;
+    params.tile_v_dim2 = config.tile_k;
+
+    // this is varlen == this is NOT persistence
+    launch_config.blockDimX      = config.nr_thr;
+    launch_config.blockDimY      = 1;
+    launch_config.blockDimZ      = 1;
+    launch_config.gridDimX       = params.nheads;
+    launch_config.gridDimY       = params.batch;
+    launch_config.gridDimZ       = mutlass::ceil_div(params.max_seqlen_q, config.tile_m);
+    launch_config.hStream        = reinterpret_cast<MUstream>(stream);
+    launch_config.sharedMemBytes = 0;
+    launch_config.attrs          = NULL;
+    launch_config.numAttrs       = 0;
+
+    return std::make_tuple(params, config, launch_config);
+
+  }  // to_underlying_arguments
+
+  void run() {
+    launch_asm(*config.asm_func, launch_config, params);
+  }
+
+ protected:
+  Params       params;
+  Config       config;
+  LaunchConfig launch_config;
+
+};  // class FlashAttentionVarlenAsmKernel
+
+}  // namespace mubin
+
+}  // namespace mate::flash_attention
 
 std::tuple<at::Tensor, at::Tensor> dispatch_flash_atten_asm(const at::Tensor& q,
                                                             const at::Tensor& k,
@@ -256,66 +622,75 @@ std::tuple<at::Tensor, at::Tensor> dispatch_flash_atten_asm(const at::Tensor& q,
       q.scalar_type() == k.scalar_type() && k.scalar_type() == v.scalar_type() && out.scalar_type() == q.scalar_type(),
       "dispatch_flash_atten_asm() qkv and out must have same data type!")
 
-  c10::musa::OptionalMUSAGuard guard(q.device());
-  FlashAttenASMParam           param;
+  using Args = mate::flash_attention::FlashAttenASMArgs;
+  Args args;
 
-  param.data_type = tensor_to_data_type(q);
-  TORCH_CHECK(is_half_or_bf16(param.data_type), "dispatch_flash_atten_asm() qkv must be half or bf16!");
+  args.data_type = q.scalar_type();
+  TORCH_CHECK(is_bf16_or_fp16_tensor_type(q.scalar_type()), "dispatch_flash_atten_asm() qkv must be half or bf16!");
+  TORCH_CHECK(is_bf16_or_fp16_tensor_type(k.scalar_type()), "dispatch_flash_atten_asm() qkv must be half or bf16!");
+  TORCH_CHECK(is_bf16_or_fp16_tensor_type(v.scalar_type()), "dispatch_flash_atten_asm() qkv must be half or bf16!");
+  TORCH_CHECK(is_bf16_or_fp16_tensor_type(out.scalar_type()), "dispatch_flash_atten_asm() out must be half or bf16!");
+
+  auto dprops = at::musa::getCurrentDeviceProperties();
+  args.num_mp = dprops->multiProcessorCount;
 
   // shape
   // bshd
-  param.batch      = q.size(0);
-  param.seqlen_q   = q.size(1);
-  param.nr_heads   = q.size(2);
-  param.headdim_qk = q.size(3);
+  args.batch      = q.size(0);
+  args.seqlen_q   = q.size(1);
+  args.nr_heads   = q.size(2);
+  args.headdim_qk = q.size(3);
 
-  param.seqlen_kv   = k.size(1);
-  param.nr_heads_kv = k.size(2);
+  args.seqlen_kv   = k.size(1);
+  args.nr_heads_kv = k.size(2);
 
-  param.headdim_v = v.size(3);
+  args.headdim_v = v.size(3);
 
-  TORCH_CHECK(param.headdim_qk == 128 || param.headdim_qk == 192,
+  TORCH_CHECK(args.headdim_qk == 128 || args.headdim_qk == 192,
               "dispatch_flash_atten_asm() headdim_qk must be 128 or 192!");
-  TORCH_CHECK(param.headdim_v == 128, "dispatch_flash_atten_asm() headdim_v must be 128!");
+  TORCH_CHECK(args.headdim_v == 128, "dispatch_flash_atten_asm() headdim_v must be 128!");
 
-  CHECK_SHAPE(q, param.batch, param.seqlen_q, param.nr_heads, param.headdim_qk);
-  CHECK_SHAPE(k, param.batch, param.seqlen_kv, param.nr_heads_kv, param.headdim_qk);
-  CHECK_SHAPE(v, param.batch, param.seqlen_kv, param.nr_heads_kv, param.headdim_v);
-  CHECK_SHAPE(out, param.batch, param.seqlen_q, param.nr_heads, param.headdim_v);
-  CHECK_SHAPE(out_lse, param.batch, param.nr_heads, param.seqlen_q);
+  CHECK_SHAPE(q, args.batch, args.seqlen_q, args.nr_heads, args.headdim_qk);
+  CHECK_SHAPE(k, args.batch, args.seqlen_kv, args.nr_heads_kv, args.headdim_qk);
+  CHECK_SHAPE(v, args.batch, args.seqlen_kv, args.nr_heads_kv, args.headdim_v);
+  CHECK_SHAPE(out, args.batch, args.seqlen_q, args.nr_heads, args.headdim_v);
+  CHECK_SHAPE(out_lse, args.batch, args.nr_heads, args.seqlen_q);
 
   // stride
   // bshd
-  param.batch_stride_q = q.stride(0);
-  param.head_stride_q  = q.stride(2);
-  param.seq_stride_q   = q.stride(1);
+  args.batch_stride_q = q.stride(0);
+  args.head_stride_q  = q.stride(2);
+  args.seq_stride_q   = q.stride(1);
 
-  param.batch_stride_k = k.stride(0);
-  param.head_stride_k  = k.stride(2);
-  param.seq_stride_k   = k.stride(1);
+  args.batch_stride_k = k.stride(0);
+  args.head_stride_k  = k.stride(2);
+  args.seq_stride_k   = k.stride(1);
 
-  param.batch_stride_v = v.stride(0);
-  param.head_stride_v  = v.stride(2);
-  param.seq_stride_v   = v.stride(1);
+  args.batch_stride_v = v.stride(0);
+  args.head_stride_v  = v.stride(2);
+  args.seq_stride_v   = v.stride(1);
 
-  param.batch_stride_out = out.stride(0);
-  param.head_stride_out  = out.stride(2);
-  param.seq_stride_out   = out.stride(1);
+  args.batch_stride_out = out.stride(0);
+  args.head_stride_out  = out.stride(2);
+  args.seq_stride_out   = out.stride(1);
 
-  param.nr_k          = k.numel();
-  param.softmax_scale = softmax_scale;
+  args.nr_k          = k.numel();
+  args.softmax_scale = softmax_scale;
 
-  param.p_q = q.data_ptr();
-  param.p_k = k.data_ptr();
-  param.p_v = v.data_ptr();
+  args.p_q = q.data_ptr();
+  args.p_k = k.data_ptr();
+  args.p_v = v.data_ptr();
 
-  param.p_output     = out.data_ptr();
-  param.p_lse_output = out_lse.data_ptr();
+  args.p_output     = out.data_ptr();
+  args.p_lse_output = out_lse.data_ptr();
 
   musaStream_t stream         = at::musa::getCurrentMUSAStream().stream();
   int          current_device = at::musa::current_device();
 
-  flash_atten_asm_launch(param, stream, current_device);
+  using Kernel                        = mate::flash_attention::mubin::FlashAttentionAsmKernel<Args>;
+  auto [param, config, launch_config] = Kernel::to_underlying_arguments(args, stream);
+  auto kernel                         = Kernel(param, config, launch_config);
+  kernel.run();
 
   return std::make_tuple(out, out_lse);
 }
@@ -356,69 +731,79 @@ std::tuple<at::Tensor, at::Tensor> dispatch_flash_atten_varlen_asm(const at::Ten
   TORCH_CHECK(input_cu_seqlen_k.size(0) > 0,
               "dispatch_flash_atten_varlen_asm() input_cu_seqlen_k len must be greater than 0!");
 
-  FlashAttenVarlenASMParam param;
+  using Args = mate::flash_attention::FlashAttenVarlenASMArgs;
+  Args args;
 
-  param.data_type = tensor_to_data_type(q);
-  TORCH_CHECK(is_half_or_bf16(param.data_type), "dispatch_flash_atten_varlen_asm() qkv must be half or bf16!");
+  args.data_type = q.scalar_type();
+  TORCH_CHECK(is_bf16_or_fp16_tensor_type(q.scalar_type()), "dispatch_flash_atten_asm() qkv must be half or bf16!");
+  TORCH_CHECK(is_bf16_or_fp16_tensor_type(k.scalar_type()), "dispatch_flash_atten_asm() qkv must be half or bf16!");
+  TORCH_CHECK(is_bf16_or_fp16_tensor_type(v.scalar_type()), "dispatch_flash_atten_asm() qkv must be half or bf16!");
+  TORCH_CHECK(is_bf16_or_fp16_tensor_type(out.scalar_type()), "dispatch_flash_atten_asm() out must be half or bf16!");
 
-  param.batch = input_cu_seqlen_q.size(0) - 1;
+  args.batch = input_cu_seqlen_q.size(0) - 1;
+
+  auto dprops = at::musa::getCurrentDeviceProperties();
+  args.num_mp = dprops->multiProcessorCount;
 
   // shape
-  param.total_seqlen_q = q.size(0);
-  param.nr_heads       = q.size(1);
-  param.headdim_qk     = q.size(2);
+  args.total_seqlen_q = q.size(0);
+  args.nr_heads       = q.size(1);
+  args.headdim_qk     = q.size(2);
 
-  param.total_seqlen_kv = k.size(0);
-  param.nr_heads_kv     = k.size(1);
+  args.total_seqlen_kv = k.size(0);
+  args.nr_heads_kv     = k.size(1);
 
-  param.headdim_v = v.size(2);
+  args.headdim_v = v.size(2);
 
-  TORCH_CHECK(param.headdim_qk == 128 || param.headdim_qk == 192,
+  TORCH_CHECK(args.headdim_qk == 128 || args.headdim_qk == 192,
               "dispatch_flash_atten_varlen_asm() headdim_qk must be 128 or 192!");
-  TORCH_CHECK(param.nr_heads >= param.nr_heads_kv,
+  TORCH_CHECK(args.nr_heads >= args.nr_heads_kv,
               "dispatch_flash_atten_varlen_asm() nr_heads must be greater than nr_heads_kv!")
-  TORCH_CHECK(param.nr_heads % param.nr_heads_kv == 0,
+  TORCH_CHECK(args.nr_heads % args.nr_heads_kv == 0,
               "dispatch_flash_atten_varlen_asm() nr_heads must be divisible by nr_heads_kv!")
 
-  CHECK_SHAPE(q, param.total_seqlen_q, param.nr_heads, param.headdim_qk);
-  CHECK_SHAPE(k, param.total_seqlen_kv, param.nr_heads_kv, param.headdim_qk);
-  CHECK_SHAPE(v, param.total_seqlen_kv, param.nr_heads_kv, param.headdim_v);
-  CHECK_SHAPE(out, param.total_seqlen_q, param.nr_heads, param.headdim_v);
-  CHECK_SHAPE(out_lse, param.nr_heads, param.total_seqlen_q);
+  CHECK_SHAPE(q, args.total_seqlen_q, args.nr_heads, args.headdim_qk);
+  CHECK_SHAPE(k, args.total_seqlen_kv, args.nr_heads_kv, args.headdim_qk);
+  CHECK_SHAPE(v, args.total_seqlen_kv, args.nr_heads_kv, args.headdim_v);
+  CHECK_SHAPE(out, args.total_seqlen_q, args.nr_heads, args.headdim_v);
+  CHECK_SHAPE(out_lse, args.nr_heads, args.total_seqlen_q);
 
   // stride
-  param.total_seqlen_stride_q = q.stride(0);
-  param.head_stride_q         = q.stride(1);
+  args.total_seqlen_stride_q = q.stride(0);
+  args.head_stride_q         = q.stride(1);
 
-  param.total_seqlen_stride_k = k.stride(0);
-  param.head_stride_k         = k.stride(1);
+  args.total_seqlen_stride_k = k.stride(0);
+  args.head_stride_k         = k.stride(1);
 
-  param.total_seqlen_stride_v = v.stride(0);
-  param.head_stride_v         = v.stride(1);
+  args.total_seqlen_stride_v = v.stride(0);
+  args.head_stride_v         = v.stride(1);
 
-  param.total_seqlen_stride_out = out.stride(0);
-  param.head_stride_out         = out.stride(1);
+  args.total_seqlen_stride_out = out.stride(0);
+  args.head_stride_out         = out.stride(1);
 
-  param.nr_k          = k.numel();
-  param.max_seqlen_q  = max_seqlen_q;
-  param.max_seqlen_kv = max_seqlen_kv;
+  args.nr_k          = k.numel();
+  args.max_seqlen_q  = max_seqlen_q;
+  args.max_seqlen_kv = max_seqlen_kv;
 
-  param.p_q = q.data_ptr();
-  param.p_k = k.data_ptr();
-  param.p_v = v.data_ptr();
+  args.p_q = q.data_ptr();
+  args.p_k = k.data_ptr();
+  args.p_v = v.data_ptr();
 
-  param.softmax_scale = softmax_scale;
+  args.softmax_scale = softmax_scale;
 
-  param.p_input_cu_seqlen_q = input_cu_seqlen_q.data_ptr();
-  param.p_input_cu_seqlen_k = input_cu_seqlen_k.data_ptr();
+  args.p_input_cu_seqlen_q = input_cu_seqlen_q.data_ptr();
+  args.p_input_cu_seqlen_k = input_cu_seqlen_k.data_ptr();
 
-  param.p_output     = out.data_ptr();
-  param.p_lse_output = out_lse.data_ptr();
+  args.p_output     = out.data_ptr();
+  args.p_lse_output = out_lse.data_ptr();
 
   musaStream_t stream         = at::musa::getCurrentMUSAStream().stream();
   int          current_device = at::musa::current_device();
 
-  flash_atten_varlen_asm_launch(param, stream, current_device);
+  using Kernel                        = mate::flash_attention::mubin::FlashAttentionVarlenAsmKernel<Args>;
+  auto [param, config, launch_config] = Kernel::to_underlying_arguments(args, stream);
+  auto kernel                         = Kernel(param, config, launch_config);
+  kernel.run();
 
   return std::make_tuple(out, out_lse);
 }
@@ -466,4 +851,25 @@ std::tuple<at::Tensor, at::Tensor> flash_atten_varlen_asm(const at::Tensor&     
     // is NOT varlen
     return dispatch_flash_atten_asm(q, k, v, softmax_scale, out, out_lse);
   }
+}
+
+TORCH_LIBRARY_FRAGMENT(mate, m) {
+  m.def(
+      "flash_atten_varlen_asm("
+      "Tensor q,"
+      "Tensor k,"
+      "Tensor v,"
+      "float softmax_scale,"
+      "Tensor out,"
+      "Tensor out_lse,"
+      "Tensor? input_cu_seqlen_q = None,"
+      "Tensor? input_cu_seqlen_k = None,"
+      "int? max_seqlen_q = None,"
+      "int? max_seqlen_kv = None"
+      ")"
+      "-> (Tensor, Tensor)");
+}
+
+TORCH_LIBRARY_IMPL(mate, PrivateUse1, m) {
+  m.impl("flash_atten_varlen_asm", &flash_atten_varlen_asm);
 }

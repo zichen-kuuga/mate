@@ -19,9 +19,9 @@ struct BatchMatMulScaledParam {
 
   MatMulScalingMode scale_mode;
 
-  DataType type_a;
-  DataType type_b;
-  DataType type_d;
+  at::ScalarType type_a;
+  at::ScalarType type_b;
+  at::ScalarType type_d;
 
   int m;
   int n;
@@ -97,14 +97,14 @@ void bmm_fp8_run(const BatchMatMulScaledParam& param, musa::dnn::Handle& handle)
   musa::dnn::Tensor scale_a;
   if (param.scale_mode == MatMulScalingMode::CHANNEL_TENSOR) {
     scale_a = make_mudnn_tensor(param.p_scale_a,
-                                DataType::FP32,
+                                at::kFloat,
                                 {param.nr_batch, param.m, 1},
                                 {param.stride_scale_a[0], param.stride_scale_a[1], param.stride_scale_a[2]});
   } else {
     // TENSOR_TENSOR
-    scale_a = make_mudnn_scalar_tensor(param.p_scale_a, DataType::FP32);
+    scale_a = make_mudnn_scalar_tensor(param.p_scale_a, at::kFloat);
   }
-  musa::dnn::Tensor scale_b = make_mudnn_scalar_tensor(param.p_scale_b, DataType::FP32);
+  musa::dnn::Tensor scale_b = make_mudnn_scalar_tensor(param.p_scale_b, at::kFloat);
 
   musa::dnn::MatMulLtParam lt_param;
   MATE_MUDNN_STATUS_CHECK(lt_param.SetScale(scale_a, scale_b, musa::dnn::Tensor{}, musa::dnn::Tensor{}));
@@ -154,12 +154,12 @@ at::Tensor bmm_fp8(const at::Tensor&                            a,
 
   param.scale_mode = scale_mode;
 
-  param.type_a = tensor_to_data_type(a);
-  param.type_b = tensor_to_data_type(b);
-  param.type_d = tensor_to_data_type(d);
-  TORCH_CHECK(is_fp8_type(param.type_a), "bmm_fp8: a must be fp8 type");
-  TORCH_CHECK(is_fp8_type(param.type_b), "bmm_fp8: b must be fp8 type");
-  TORCH_CHECK(param.type_d == DataType::BF16 || param.type_d == DataType::FP16, "bmm_fp8: d must be bf16 or fp16 type");
+  param.type_a = a.scalar_type();
+  param.type_b = b.scalar_type();
+  param.type_d = d.scalar_type();
+  TORCH_CHECK(is_fp8_tensor_type(param.type_a), "bmm_fp8: a must be fp8 type");
+  TORCH_CHECK(is_fp8_tensor_type(param.type_b), "bmm_fp8: b must be fp8 type");
+  TORCH_CHECK(is_bf16_or_fp16_tensor_type(param.type_d), "bmm_fp8: d must be bf16 or fp16 type");
 
   param.nr_batch = a.size(0);
   param.m        = a.size(1);
@@ -201,4 +201,22 @@ at::Tensor bmm_fp8(const at::Tensor&                            a,
   }
 
   return d;
+}
+
+TORCH_LIBRARY_FRAGMENT(mate, m) {
+  m.def(
+      "bmm_fp8("
+      "Tensor a,"
+      "Tensor b,"
+      "Tensor scale_a,"
+      "Tensor scale_b,"
+      "Tensor d,"
+      "(int, int, int) scale_granularity_mnk,"
+      "str backend"
+      ")"
+      "-> Tensor");
+}
+
+TORCH_LIBRARY_IMPL(mate, PrivateUse1, m) {
+  m.impl("bmm_fp8", &bmm_fp8);
 }

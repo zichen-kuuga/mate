@@ -61,24 +61,6 @@ enum class TensorMajor {
 
 };  // enum class TensorMajor
 
-enum class DataType {
-
-  FP32 = 0,
-  FP16,
-  BF16,
-  FP8_E4M3,
-  FP8_E5M2
-
-};  // enum class DataType
-
-inline bool is_fp8_type(DataType type) {
-  return type == DataType::FP8_E4M3 || type == DataType::FP8_E5M2;
-}
-
-inline bool is_half_or_bf16(DataType type) {
-  return type == DataType::FP16 || type == DataType::BF16;
-}
-
 struct TmeDesc {
   MUtensorDescriptor desc{};
 
@@ -127,23 +109,6 @@ struct TmeDesc {
 
     MATE_MUSA_DRIVER_CHECK(muTensorDescriptorEncode(
         &desc, tensor_dtype, dim_rank, ptr, desc_dims, desc_strides, interleave, oob_constant_fill));
-  }
-
-  static MUtensorDescriptorDataType get_tme_data_type(DataType data_type) {
-    switch (data_type) {
-      case DataType::FP32:
-        return MU_TENSOR_DESCRIPTOR_DATA_TYPE_FLOAT32;
-      case DataType::FP16:
-        return MU_TENSOR_DESCRIPTOR_DATA_TYPE_FLOAT16;
-      case DataType::BF16:
-        return MU_TENSOR_DESCRIPTOR_DATA_TYPE_BFLOAT16;
-      case DataType::FP8_E4M3:
-        return MU_TENSOR_DESCRIPTOR_DATA_TYPE_INT8;
-      case DataType::FP8_E5M2:
-        return MU_TENSOR_DESCRIPTOR_DATA_TYPE_INT8;
-      default:
-        throw std::runtime_error("get_data_type_size() get Unsupported DataType");
-    }
   }
 
   static int get_data_type_size(MUtensorDescriptorDataType data_type) {

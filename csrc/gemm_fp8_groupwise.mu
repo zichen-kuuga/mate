@@ -21,9 +21,9 @@ struct MatMulFP8ScaledParam {
 
   MatMulScalingMode scale_mode;
 
-  DataType type_a;
-  DataType type_b;
-  DataType type_d;
+  at::ScalarType type_a;
+  at::ScalarType type_b;
+  at::ScalarType type_d;
 
   int m;
   int n;
@@ -97,12 +97,12 @@ void gemm_fp8_mudnn_run(const MatMulFP8ScaledParam& param, musa::dnn::Handle& ha
   musa::dnn::Tensor scale_a;
   if (param.major_scale_a == TensorMajor::K) {
     scale_a = make_mudnn_tensor(param.p_scale_a,
-                                DataType::FP32,
+                                at::kFloat,
                                 {param.scale_a_m, param.scale_a_k},
                                 {param.stride_scale_a[0], param.stride_scale_a[1]});
   } else {
     scale_a = make_mudnn_tensor(param.p_scale_a,
-                                DataType::FP32,
+                                at::kFloat,
                                 {param.scale_a_k, param.scale_a_m},
                                 {param.stride_scale_a[0], param.stride_scale_a[1]});
   }
@@ -111,16 +111,16 @@ void gemm_fp8_mudnn_run(const MatMulFP8ScaledParam& param, musa::dnn::Handle& ha
   if (param.scale_mode == MatMulScalingMode::CHANNEL_TENSOR) {
     // if b is per tensor scaling
     // scale_b is a scalar
-    scale_b = make_mudnn_scalar_tensor(param.p_scale_b, DataType::FP32);
+    scale_b = make_mudnn_scalar_tensor(param.p_scale_b, at::kFloat);
   } else {
     if (param.major_scale_b == TensorMajor::K) {
       scale_b = make_mudnn_tensor(param.p_scale_b,
-                                  DataType::FP32,
+                                  at::kFloat,
                                   {param.scale_b_n, param.scale_b_k},
                                   {param.stride_scale_b[0], param.stride_scale_b[1]});
     } else {
       scale_b = make_mudnn_tensor(param.p_scale_b,
-                                  DataType::FP32,
+                                  at::kFloat,
                                   {param.scale_b_k, param.scale_b_n},
                                   {param.stride_scale_b[0], param.stride_scale_b[1]});
     }
@@ -174,13 +174,12 @@ at::Tensor gemm_fp8_nt_groupwise(const at::Tensor&                            a,
   param.major_a = TensorMajor::K;  // !trans_a
   param.major_b = TensorMajor::K;  // trans_b
 
-  param.type_a = tensor_to_data_type(a);
-  param.type_b = tensor_to_data_type(b);
-  param.type_d = tensor_to_data_type(d);
-  TORCH_CHECK(is_fp8_type(param.type_a), "gemm_fp8_nt_groupwise: a must be fp8 type");
-  TORCH_CHECK(is_fp8_type(param.type_b), "gemm_fp8_nt_groupwise: b must be fp8 type");
-  TORCH_CHECK(param.type_d == DataType::BF16 || param.type_d == DataType::FP16,
-              "gemm_fp8_nt_groupwise: d must be bf16 or fp16 type");
+  param.type_a = a.scalar_type();
+  param.type_b = b.scalar_type();
+  param.type_d = d.scalar_type();
+  TORCH_CHECK(is_fp8_tensor_type(param.type_a), "gemm_fp8_nt_groupwise: a must be fp8 type");
+  TORCH_CHECK(is_fp8_tensor_type(param.type_b), "gemm_fp8_nt_groupwise: b must be fp8 type");
+  TORCH_CHECK(is_bf16_or_fp16_tensor_type(param.type_d), "gemm_fp8_nt_groupwise: d must be bf16 or fp16 type");
 
   param.m = a.size(0);
   param.n = b.size(0);
@@ -292,4 +291,23 @@ at::Tensor gemm_fp8_nt_groupwise(const at::Tensor&                            a,
   }
 
   return d;
+}
+TORCH_LIBRARY_FRAGMENT(mate, m) {
+  m.def(
+      "gemm_fp8_nt_groupwise("
+      "Tensor a,"
+      "Tensor b,"
+      "Tensor scale_a,"
+      "Tensor scale_b,"
+      "str scale_major_mode,"
+      "int mma_sm,"
+      "(int, int, int) scale_granularity_mnk,"
+      "Tensor d,"
+      "str backend"
+      ")"
+      "-> Tensor");
+}
+
+TORCH_LIBRARY_IMPL(mate, PrivateUse1, m) {
+  m.impl("gemm_fp8_nt_groupwise", &gemm_fp8_nt_groupwise);
 }

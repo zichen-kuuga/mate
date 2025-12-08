@@ -1,4 +1,6 @@
-#include "pytorch_extention_utils.hpp"
+#include <Python.h>
+#include <torch/library.h>
+#include <torch_musa/csrc/aten/utils/Utils.h>
 
 extern "C" {
 /* Creates a dummy empty _C module that can be imported from Python.

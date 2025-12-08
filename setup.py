@@ -52,9 +52,7 @@ mate_sources.extend(["csrc/torch_bindings.cpp"])
 # gemm source
 mate_sources.extend(
     [
-        "csrc/batch_gemm_fp8_pybind.mu",
         "csrc/batch_gemm_fp8.mu",
-        "csrc/gemm_fp8_groupwise_pybind.mu",
         "csrc/gemm_fp8_groupwise.mu",
         "csrc/moe_gemm_8bit.mu",
         "csrc/deepgemm_attention.mu",
@@ -67,7 +65,6 @@ mate_sources.extend(mp31_gemm_mubin)
 # FA mubin source
 mate_sources.extend(
     [
-        "csrc/flash_atten_asm_pybind.mu",
         "csrc/flash_atten_asm.mu",
     ]
 )

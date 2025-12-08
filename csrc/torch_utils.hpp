@@ -40,8 +40,8 @@
   CHECK_TENSOR(x, d);                              \
   CHECK_LAST_DIM_CONTIGUOUS(x);
 
-inline MUtensorDescriptorDataType tensor_type_to_tme_type(const at::Tensor& tensor) {
-  switch (tensor.scalar_type()) {
+inline MUtensorDescriptorDataType torch_type_to_tme_type(const at::ScalarType scalar_type) {
+  switch (scalar_type) {
     // float
     case at::kDouble: {
       return MU_TENSOR_DESCRIPTOR_DATA_TYPE_FLOAT64;
@@ -91,38 +91,15 @@ inline MUtensorDescriptorDataType tensor_type_to_tme_type(const at::Tensor& tens
     }
 
     default: {
-      throw std::runtime_error("tensor_type_to_tme_type() get INVALID Input tensor type!");
+      throw std::runtime_error("torch_type_to_tme_type() get INVALID Input tensor type!");
     }
   }
 }
 
-inline DataType tensor_to_data_type(const at::Tensor& tensor) {
-  switch (tensor.scalar_type()) {
-    case at::kFloat: {
-      return DataType::FP32;
-    }
-    case at::kHalf: {
-      return DataType::FP16;
-    }
-    case at::kBFloat16: {
-      return DataType::BF16;
-    }
-    case at::kFloat8_e4m3fn: {
-      return DataType::FP8_E4M3;
-    }
-    case at::kFloat8_e5m2: {
-      return DataType::FP8_E5M2;
-    }
-    default: {
-      throw std::runtime_error("tensor_type_to_data_type() unsupported tensor type!");
-    }
-  }
+inline bool is_bf16_or_fp16_tensor_type(const at::ScalarType scalar_type) {
+  return scalar_type == at::kBFloat16 || scalar_type == at::kHalf;
 }
 
-inline bool is_bf16_or_fp16_tensor(const at::Tensor& tensor) {
-  return tensor.scalar_type() == at::kBFloat16 || tensor.scalar_type() == at::kHalf;
-}
-
-inline bool is_fp8_tensor(const at::Tensor& tensor) {
-  return tensor.scalar_type() == at::kFloat8_e4m3fn || tensor.scalar_type() == at::kFloat8_e5m2;
+inline bool is_fp8_tensor_type(const at::ScalarType scalar_type) {
+  return scalar_type == at::kFloat8_e4m3fn || scalar_type == at::kFloat8_e5m2;
 }

@@ -15,7 +15,6 @@
 #include "kernel/fmha_paged_kernel_tme_warpspecialzed.hpp"
 #include "kernel/fmha_tile_scheduler.hpp"
 #include "mate_utils.muh"
-#include "pytorch_extention_utils.hpp"
 #include "torch_utils.hpp"
 
 using namespace mute;

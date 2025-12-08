@@ -16,21 +16,21 @@
   } while (0)
 #endif
 
-inline musa::dnn::Tensor::Type to_mudnn_tensor_type(DataType type) {
-  switch (type) {
-    case DataType::FP32: {
+inline musa::dnn::Tensor::Type to_mudnn_tensor_type(const at::ScalarType scalar_type) {
+  switch (scalar_type) {
+    case at::kFloat: {
       return musa::dnn::Tensor::Type::FLOAT;
     }
-    case DataType::FP16: {
+    case at::kHalf: {
       return musa::dnn::Tensor::Type::HALF;
     }
-    case DataType::BF16: {
+    case at::kBFloat16: {
       return musa::dnn::Tensor::Type::BFLOAT16;
     }
-    case DataType::FP8_E4M3: {
+    case at::kFloat8_e4m3fn: {
       return musa::dnn::Tensor::Type::FP8_E4M3;
     }
-    case DataType::FP8_E5M2: {
+    case at::kFloat8_e5m2: {
       return musa::dnn::Tensor::Type::FP8_E5M2;
     }
     default: {
@@ -40,7 +40,7 @@ inline musa::dnn::Tensor::Type to_mudnn_tensor_type(DataType type) {
 }
 
 inline auto make_mudnn_tensor(void*                          ptr,
-                              DataType                       datatype,
+                              const at::ScalarType           datatype,
                               std::initializer_list<int64_t> shape,
                               std::initializer_list<int64_t> stride) {
   musa::dnn::Tensor tensor;
@@ -52,7 +52,7 @@ inline auto make_mudnn_tensor(void*                          ptr,
   return tensor;
 }
 
-inline auto make_mudnn_scalar_tensor(void* ptr, DataType datatype) {
+inline auto make_mudnn_scalar_tensor(void* ptr, const at::ScalarType datatype) {
   musa::dnn::Tensor tensor;
 
   tensor.SetType(to_mudnn_tensor_type(datatype));

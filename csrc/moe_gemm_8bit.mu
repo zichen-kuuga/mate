@@ -679,9 +679,9 @@ void ragged_moe_gemm_8bit(const std::tuple<at::Tensor, at::Tensor>&    input_a, 
   TORCH_CHECK(ragged_tokens_info.scalar_type() == at::kInt,
               "ragged_moe_gemm_8bit() ragged_tokens_info must be int32 type");
 
-  TORCH_CHECK(is_fp8_tensor(a), "ragged_moe_gemm_8bit() a must be fp8 type");
-  TORCH_CHECK(is_fp8_tensor(b), "ragged_moe_gemm_8bit() b must be fp8 type");
-  TORCH_CHECK(is_bf16_or_fp16_tensor(out), "ragged_moe_gemm_8bit() out must be bf16 or fp16 type");
+  TORCH_CHECK(is_fp8_tensor_type(a.scalar_type()), "ragged_moe_gemm_8bit() a must be fp8 type");
+  TORCH_CHECK(is_fp8_tensor_type(b.scalar_type()), "ragged_moe_gemm_8bit() b must be fp8 type");
+  TORCH_CHECK(is_bf16_or_fp16_tensor_type(out.scalar_type()), "ragged_moe_gemm_8bit() out must be bf16 or fp16 type");
 
   at::musa::OptionalMUSAGuard guard(a.device());
   auto                        dprops = at::musa::getCurrentDeviceProperties();
@@ -788,9 +788,9 @@ std::optional<std::tuple<int64_t, int64_t>> masked_moe_gemm_8bit(
   TORCH_CHECK(scale_b.scalar_type() == at::kFloat, "masked_moe_gemm_8bit() scale_b must be float type");
   TORCH_CHECK(masked_tokens_info.scalar_type() == at::kInt,
               "masked_moe_gemm_8bit() masked_tokens_info must be int32 type");
-  TORCH_CHECK(is_fp8_tensor(a), "masked_moe_gemm_8bit() a must be fp8 type");
-  TORCH_CHECK(is_fp8_tensor(b), "masked_moe_gemm_8bit() b must be fp8 type");
-  TORCH_CHECK(is_bf16_or_fp16_tensor(out), "masked_moe_gemm_8bit() out must be bf16 or fp16 type");
+  TORCH_CHECK(is_fp8_tensor_type(a.scalar_type()), "masked_moe_gemm_8bit() a must be fp8 type");
+  TORCH_CHECK(is_fp8_tensor_type(b.scalar_type()), "masked_moe_gemm_8bit() b must be fp8 type");
+  TORCH_CHECK(is_bf16_or_fp16_tensor_type(out.scalar_type()), "masked_moe_gemm_8bit() out must be bf16 or fp16 type");
 
   at::musa::OptionalMUSAGuard guard(a.device());
   auto                        dprops = at::musa::getCurrentDeviceProperties();
