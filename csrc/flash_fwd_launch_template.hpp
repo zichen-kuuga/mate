@@ -83,10 +83,12 @@ void fmha_kernel_launcher(Flash_fwd_params params) {
 
   typename Kernel::ProblemShape problem_shape;  // run kernel
 
-  get<0>(problem_shape) = mutlass::fmha::collective::VariableLength{
-      static_cast<int>(get<0>(problem_size)), static_cast<int>(seqlen_q), static_cast<int*>(params.cu_seqlens_q)};
-  get<1>(problem_shape) = mutlass::fmha::collective::VariableLength{
-      static_cast<int>(get<1>(problem_size)), static_cast<int>(seqlen_k), static_cast<int*>(params.cu_seqlens_k)};
+  get<0>(problem_shape) = mutlass::fmha::collective::VariableLength{static_cast<int>(get<0>(problem_size)),
+                                                                    static_cast<int>(params.seqlen_q),
+                                                                    static_cast<int*>(params.cu_seqlens_q)};
+  get<1>(problem_shape) = mutlass::fmha::collective::VariableLength{static_cast<int>(get<1>(problem_size)),
+                                                                    static_cast<int>(params.seqlen_k),
+                                                                    static_cast<int*>(params.cu_seqlens_k)};
   get<2>(problem_shape) = get<2>(problem_size);
   get<3>(problem_shape) = get<3>(problem_size);
   get<4>(problem_shape) = get<4>(problem_size);
