@@ -202,16 +202,18 @@ def test_paged_mqa_logits(batch_size, next_n, avg_kv):
             ),
             ("PagedMqaLogits", "clean_logits"),
         )
-        clean_bytes = (
-            batch_size * next_n * max_model_len - neginf_mask.sum().item()
-        ) * 4 + count_bytes(context_lens)
 
-        print(
-            f" > BSZ={batch_size:3}, NextN={next_n:1}, H={heads:2}, D={index_dim:2}, L={avg_kv:6}: "
-            f"{tflops / t:4.0f} TFLOPS, {t * 1e6:3.0f} us, "
-            f"{(input_bytes + output_bytes) / t / 1e9:4.0f} GB/s | "
-            f"clean: {clean_t * 1e6:3.0f} us, {clean_bytes / clean_t / 1e9:4.0f} GB/s"
-        )
+        if t > 0.0 and clean_t > 0.0:
+            clean_bytes = (
+                batch_size * next_n * max_model_len - neginf_mask.sum().item()
+            ) * 4 + count_bytes(context_lens)
+
+            print(
+                f" > BSZ={batch_size:3}, NextN={next_n:1}, H={heads:2}, D={index_dim:2}, L={avg_kv:6}: "
+                f"{tflops / t:4.0f} TFLOPS, {t * 1e6:3.0f} us, "
+                f"{(input_bytes + output_bytes) / t / 1e9:4.0f} GB/s | "
+                f"clean: {clean_t * 1e6:3.0f} us, {clean_bytes / clean_t / 1e9:4.0f} GB/s"
+            )
 
 
 def get_deepgemm_group_gemm_contig_cases():

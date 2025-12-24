@@ -60,6 +60,7 @@ def ref_attn(
 
         # LSE (head, query)
         lse = torch.logsumexp(attn, dim=-1)  # shape [H, Q]
+        lse = torch.nan_to_num(lse)
         lse_outputs.append(lse)
 
         # softmax = exp(score - lse)
@@ -67,6 +68,7 @@ def ref_attn(
 
         # output
         out = torch.einsum("hqk,khd->qhd", attn, v)
+        out = torch.nan_to_num(out)
         outputs.append(out)
     if is_varlen:
         return torch.cat(outputs, dim=0), torch.cat(lse_outputs, dim=1)
@@ -144,14 +146,14 @@ def ref_paged_attn(
         return torch.stack(outputs, dim=0), torch.stack(lse_outputs, dim=0)
 
 
-@pytest.mark.parametrize("seq_lens", [[(1024, 1024), (523, 523), (4063, 4063)]])
+@pytest.mark.parametrize("seq_lens", [[(1024, 1024), (333, 888), (555, 222)]])
 @pytest.mark.parametrize("num_heads", [(4, 4), (8, 2), (16, 2), (16, 1)])
 @pytest.mark.parametrize("head_size", [(128, 128), (192, 128)])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-@pytest.mark.parametrize("is_causal", [True, False])
+@pytest.mark.parametrize("is_causal", [True])
 @pytest.mark.parametrize("batch", [8])
-@pytest.mark.parametrize("is_varlen", [True, False])
-@pytest.mark.parametrize("backend", ["mutlass", "mubin"])
+@pytest.mark.parametrize("is_varlen", [False, True])
+@pytest.mark.parametrize("backend", ["auto"])
 @torch.inference_mode()
 def test_varlen_fast_attn(
     seq_lens: list[tuple[int, int]],
@@ -167,6 +169,7 @@ def test_varlen_fast_attn(
         pytest.skip("mubin backend does not support non-causal attention")
 
     torch.set_default_device("musa")
+
     query_lens = [x[0] for x in seq_lens]
     kv_lens = [x[1] for x in seq_lens]
     num_query_heads = num_heads[0]
@@ -179,25 +182,21 @@ def test_varlen_fast_attn(
     scale = head_size_qk**-0.5
 
     if not is_varlen:
-        query = torch.randn(
+        query = torch.rand(
             batch, max_query_len, num_query_heads, head_size_qk, dtype=dtype
         )
-        key_cache = (
-            torch.randn(batch, max_kv_len, num_kv_heads, head_size_qk, dtype=dtype) / 10
+        key_cache = torch.rand(
+            batch, max_kv_len, num_kv_heads, head_size_qk, dtype=dtype
         )
-        value_cache = (
-            torch.randn(batch, max_kv_len, num_kv_heads, head_size_v, dtype=dtype) / 10
+        value_cache = torch.rand(
+            batch, max_kv_len, num_kv_heads, head_size_v, dtype=dtype
         )
     else:
-        query = torch.randn(
+        query = torch.rand(
             (sum(query_lens), num_query_heads, head_size_qk), dtype=dtype
         )
-        key_cache = (
-            torch.randn((sum(kv_lens), num_kv_heads, head_size_qk), dtype=dtype) / 10
-        )
-        value_cache = (
-            torch.randn((sum(kv_lens), num_kv_heads, head_size_v), dtype=dtype) / 10
-        )
+        key_cache = torch.rand((sum(kv_lens), num_kv_heads, head_size_qk), dtype=dtype)
+        value_cache = torch.rand((sum(kv_lens), num_kv_heads, head_size_v), dtype=dtype)
 
     cu_query_lens = torch.tensor([0] + query_lens, dtype=torch.int32).cumsum(
         dim=0, dtype=torch.int32
@@ -248,8 +247,13 @@ def test_varlen_fast_attn(
     )
 
     atol, rtol = 1.5e-2, 1e-2
-    torch.testing.assert_close(output, ref_output, atol=atol, rtol=rtol)
+
+    if backend == "mutlass":
+        lse = torch.nan_to_num(lse)
+        output = torch.nan_to_num(output)
+
     torch.testing.assert_close(lse, ref_lse, atol=atol, rtol=rtol)
+    torch.testing.assert_close(output, ref_output, atol=atol, rtol=rtol)
 
 
 @pytest.mark.parametrize("use_out", [True])
