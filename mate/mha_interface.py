@@ -4,13 +4,7 @@ from typing import Optional, Union, Tuple
 
 
 def _check_valid_asm_input(
-    q,
-    k,
-    v,
-    cu_seqlens_q,
-    cu_seqlens_k,
-    max_seqlen_q,
-    max_seqlen_k,
+    q, k, v, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k
 ):
     enable_mubin = True
 
@@ -65,30 +59,6 @@ def _check_valid_asm_input(
 
 def maybe_contiguous(x):
     return x.contiguous() if x is not None and x.stride(-1) != 1 else x
-
-
-def _flash_attn_varlen_asm_forward(
-    q,
-    k,
-    v,
-    input_cu_seqlen_q,
-    input_cu_seqlen_k,
-    max_seqlen_q,
-    max_seqlen_kv,
-    out,
-    out_lse,
-):
-    return torch.ops.mate.flash_atten_varlen_asm(
-        q,
-        k,
-        v,
-        input_cu_seqlen_q,
-        input_cu_seqlen_k,
-        max_seqlen_q,
-        max_seqlen_kv,
-        out,
-        out_lse,
-    )
 
 
 def _flash_attn_forward(
@@ -261,22 +231,23 @@ def flash_attn_varlen_func(
         * The attention output, shape ``(total_q, nheads, headdim_v)``
         * The log sum exp value, shape ``(nheads, total_q)``
     """
-    if backend == "auto":
+    select_backend = backend
+    if select_backend == "auto":
         enable_mubin = _check_valid_asm_input(
             q, k, v, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k
         )
 
         if enable_mubin:
-            backend = "mubin"
+            select_backend = "mubin"
         else:
-            backend = "mutlass"
+            select_backend = "mutlass"
 
     if softmax_scale is None:
         softmax_scale = (q.shape[-1] + (qv.shape[-1] if qv is not None else 0)) ** (
             -0.5
         )
 
-    if backend == "mutlass":
+    if select_backend == "mutlass":
         # out, q, k, v, out_padded, softmax_lse = _flash_attn_varlen_forward(
         out, softmax_lse, *rest = _flash_attn_forward(
             q,
@@ -312,7 +283,7 @@ def flash_attn_varlen_func(
             sm_margin=sm_margin,
         )
 
-    elif backend == "mubin":
+    elif select_backend == "mubin":
         is_varlen = (
             cu_seqlens_q is not None
             or cu_seqlens_k is not None
@@ -363,6 +334,7 @@ def flash_attn_varlen_func(
             softmax_scale,
             out,
             softmax_lse,
+            causal,
             cu_seqlens_q,
             cu_seqlens_k,
             max_seqlen_q,
@@ -371,7 +343,7 @@ def flash_attn_varlen_func(
 
     else:
         raise ValueError(
-            f"Only support backend 'mutlass', 'mubin' and 'auto'! Get unknown backend {backend}!"
+            f"Only support backend 'mutlass', 'mubin' and 'auto'! Get unknown backend {select_backend}!"
         )
 
     return (out, softmax_lse) if return_attn_probs else out

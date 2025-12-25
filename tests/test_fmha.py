@@ -150,10 +150,10 @@ def ref_paged_attn(
 @pytest.mark.parametrize("num_heads", [(4, 4), (8, 2), (16, 2), (16, 1)])
 @pytest.mark.parametrize("head_size", [(128, 128), (192, 128)])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-@pytest.mark.parametrize("is_causal", [True])
+@pytest.mark.parametrize("is_causal", [True, False])
 @pytest.mark.parametrize("batch", [8])
 @pytest.mark.parametrize("is_varlen", [False, True])
-@pytest.mark.parametrize("backend", ["auto"])
+@pytest.mark.parametrize("backend", ["auto", "mubin"])
 @torch.inference_mode()
 def test_varlen_fast_attn(
     seq_lens: list[tuple[int, int]],
@@ -165,9 +165,6 @@ def test_varlen_fast_attn(
     is_varlen: bool,
     backend: str,
 ) -> None:
-    if backend == "mubin" and not is_causal:
-        pytest.skip("mubin backend does not support non-causal attention")
-
     torch.set_default_device("musa")
 
     query_lens = [x[0] for x in seq_lens]

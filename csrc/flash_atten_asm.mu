@@ -17,6 +17,8 @@
 namespace mate::flash_attention {
 
 struct FlashAttenASMArgs {
+  bool is_causal{};
+
   at::ScalarType data_type;
 
   int32_t num_mp{};
@@ -71,6 +73,8 @@ struct FlashAttenASMArgs {
 };  // struct FlashAttenASMArgs
 
 struct FlashAttenVarlenASMArgs {
+  bool is_causal{};
+
   at::ScalarType data_type;
 
   int32_t num_mp{};
@@ -163,7 +167,7 @@ struct FlashAttenASMDispatcher {
     }
 
     FlashAttenAsmID id;
-    id.is_causal  = static_cast<int>(true);
+    id.is_causal  = static_cast<int>(args.is_causal);
     id.is_varlen  = static_cast<int>(is_varlen);
     id.headdim_qk = args.headdim_qk == 128 ? 0 : 1;
     id.dtype      = args.data_type == at::kBFloat16 ? 0 : 1;
@@ -572,12 +576,19 @@ class FlashAttentionVarlenAsmKernel {
     params.tile_v_dim2 = config.tile_k;
 
     // this is varlen == this is NOT persistence
-    launch_config.blockDimX      = config.nr_thr;
-    launch_config.blockDimY      = 1;
-    launch_config.blockDimZ      = 1;
-    launch_config.gridDimX       = params.nheads;
-    launch_config.gridDimY       = params.batch;
-    launch_config.gridDimZ       = mutlass::ceil_div(params.max_seqlen_q, config.tile_m);
+    launch_config.blockDimX = config.nr_thr;
+    launch_config.blockDimY = 1;
+    launch_config.blockDimZ = 1;
+    if (args.is_causal) {
+      launch_config.gridDimX = params.nheads;
+      launch_config.gridDimY = params.batch;
+      launch_config.gridDimZ = mutlass::ceil_div(params.max_seqlen_q, config.tile_m);
+
+    } else {
+      launch_config.gridDimX = mutlass::ceil_div(params.max_seqlen_q, config.tile_m);
+      launch_config.gridDimY = params.nheads;
+      launch_config.gridDimZ = params.batch;
+    }
     launch_config.hStream        = reinterpret_cast<MUstream>(stream);
     launch_config.sharedMemBytes = 0;
     launch_config.attrs          = NULL;
@@ -607,7 +618,8 @@ std::tuple<at::Tensor, at::Tensor> dispatch_flash_atten_asm(const at::Tensor& q,
                                                             const at::Tensor& v,
                                                             const double      softmax_scale,
                                                             at::Tensor&       out,
-                                                            at::Tensor&       out_lse) {
+                                                            at::Tensor&       out_lse,
+                                                            const bool        is_causal) {
   CHECK_MP31("dispatch_flash_atten_asm");
   at::TensorArg targs[]{{q, "q", 0}, {k, "k", 1}, {v, "v", 2}, {out, "out", 3}, {out_lse, "out_lse", 4}};
   at::checkAllSameGPU(__func__, targs);
@@ -624,6 +636,8 @@ std::tuple<at::Tensor, at::Tensor> dispatch_flash_atten_asm(const at::Tensor& q,
 
   using Args = mate::flash_attention::FlashAttenASMArgs;
   Args args;
+
+  args.is_causal = is_causal;
 
   args.data_type = q.scalar_type();
   TORCH_CHECK(is_bf16_or_fp16_tensor_type(q.scalar_type()), "dispatch_flash_atten_asm() qkv must be half or bf16!");
@@ -704,7 +718,8 @@ std::tuple<at::Tensor, at::Tensor> dispatch_flash_atten_varlen_asm(const at::Ten
                                                                    const int64_t     max_seqlen_kv,
                                                                    const double      softmax_scale,
                                                                    at::Tensor&       out,
-                                                                   at::Tensor&       out_lse) {
+                                                                   at::Tensor&       out_lse,
+                                                                   const bool        is_causal) {
   at::TensorArg targs[]{{q, "q", 0},
                         {k, "k", 1},
                         {v, "v", 2},
@@ -733,6 +748,8 @@ std::tuple<at::Tensor, at::Tensor> dispatch_flash_atten_varlen_asm(const at::Ten
 
   using Args = mate::flash_attention::FlashAttenVarlenASMArgs;
   Args args;
+
+  args.is_causal = is_causal;
 
   args.data_type = q.scalar_type();
   TORCH_CHECK(is_bf16_or_fp16_tensor_type(q.scalar_type()), "dispatch_flash_atten_asm() qkv must be half or bf16!");
@@ -814,6 +831,7 @@ std::tuple<at::Tensor, at::Tensor> flash_atten_varlen_asm(const at::Tensor&     
                                                           const double              softmax_scale,
                                                           at::Tensor&               out,
                                                           at::Tensor&               out_lse,
+                                                          const bool                is_causal,
                                                           std::optional<at::Tensor> input_cu_seqlen_q,
                                                           std::optional<at::Tensor> input_cu_seqlen_k,
                                                           std::optional<int64_t>    max_seqlen_q,
@@ -846,10 +864,11 @@ std::tuple<at::Tensor, at::Tensor> flash_atten_varlen_asm(const at::Tensor&     
                                            max_seqlen_kv.value(),
                                            softmax_scale,
                                            out,
-                                           out_lse);
+                                           out_lse,
+                                           is_causal);
   } else {
     // is NOT varlen
-    return dispatch_flash_atten_asm(q, k, v, softmax_scale, out, out_lse);
+    return dispatch_flash_atten_asm(q, k, v, softmax_scale, out, out_lse, is_causal);
   }
 }
 
@@ -862,6 +881,7 @@ TORCH_LIBRARY_FRAGMENT(mate, m) {
       "float softmax_scale,"
       "Tensor out,"
       "Tensor out_lse,"
+      "bool is_causal,"
       "Tensor? input_cu_seqlen_q = None,"
       "Tensor? input_cu_seqlen_k = None,"
       "int? max_seqlen_q = None,"
