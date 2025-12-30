@@ -15,7 +15,7 @@ using namespace mutlass::fmha::collective;
 namespace mate::flash_mla {
 
 template <class CollectiveMainloop_, class CollectiveEpilogue_, class TileScheduler_, class... Options>
-struct MlaKernelTmeWarpSpecializedTP1 {
+struct MlaKernelTmeWarpSpecialized {
   using CollectiveMainloop = CollectiveMainloop_;
   using CollectiveEpilogue = CollectiveEpilogue_;
   using TileScheduler      = TileScheduler_;
@@ -23,14 +23,17 @@ struct MlaKernelTmeWarpSpecializedTP1 {
   static constexpr int  NumLoadWarpSquads   = CollectiveMainloop::NumLoadWarpSquads;
   static constexpr int  NumMmaWarpSquads    = CollectiveMainloop::NumMmaWarpSquads;
   static constexpr bool UseTrivialScheduler = TileScheduler::UseTrivialScheduler;
+  static constexpr bool VarlenQ             = CollectiveMainloop::VarlenQ;
 
   using TileShape     = typename CollectiveMainloop::TileShape;
   using SharedStorage = typename CollectiveMainloop::SharedStorage;
 
   static constexpr int SharedStorageSize = sizeof(SharedStorage);
 
-  // 0:Q, 1:PageSize, 2:(L, R), 3:H, 4:PageCount 5:B
-  using ProblemShape = Shape<int, int, Shape<int, int>, int, int, int>;
+  // 0:Q, 1:PageSize, 2:(L, R), 3:H, 4:PageCount 5:B, 6:TotalQ, 7:MaxQ (varlen Q)
+  using ProblemShapeFixed   = Shape<int, int, Shape<int, int>, int, int, int, int, int>;
+  using ProblemShapeVerlenQ = Shape<VariableLength, int, Shape<int, int>, int, int, int, int, int>;
+  using ProblemShape        = conditional_t<VarlenQ, ProblemShapeVerlenQ, ProblemShapeFixed>;
 
   static constexpr uint32_t MinBlocksPerMultiprocessor = 1;
   static constexpr uint32_t MaxThreadsPerBlock = (NumLoadWarpSquads + NumMmaWarpSquads) * NumThreadsPerWarpSquad;
@@ -81,6 +84,13 @@ struct MlaKernelTmeWarpSpecializedTP1 {
         CollectiveEpilogue::to_underlying_arguments(args.problem_size, args.epilogue, workspace),
         TileScheduler::to_underlying_arguments(args.problem_size, TileShape{}, args.tile_scheduler),
     };
+  }
+
+  template <class BatchCoord>
+  MUTLASS_DEVICE auto apply_batch_offset(ProblemShape const& problem_shape, BatchCoord const& batch_coord) {
+    auto [problem_size, blk_offset] = apply_variable_length_offset(problem_shape, batch_coord);
+
+    return mute::make_tuple(problem_size, blk_offset);
   }
 
   MUTLASS_DEVICE
@@ -169,13 +179,14 @@ struct MlaKernelTmeWarpSpecializedTP1 {
                       blk_coord,
                       params.problem_size,
                       warp_idx,
-                      workload);
+                      workload,
+                      0);
       } else if (warp_squad_role == WarpSquadRole::Consumer0 || warp_squad_role == WarpSquadRole::Consumer1 ||
                  warp_squad_role == WarpSquadRole::Consumer2 || warp_squad_role == WarpSquadRole::Consumer3) {
-        auto [Q, PageSize, D, H, PageCount, B] = params.problem_size;
-        auto [D_latent, D_rope]                = D;
-        auto problem_size                      = make_shape(Q, cur_seqlen, D_latent, D_latent, H, 1, B);
-        auto results                           = mainloop.compute(blk_coord,
+        auto [Q, PageSize, D, H, PageCount, B, TotalQ, MaxQ] = params.problem_size;
+        auto [D_latent, D_rope]                              = D;
+        auto problem_size                                    = make_shape(Q, cur_seqlen, D_latent, D_latent, H, 1, B);
+        auto results                                         = mainloop.compute(blk_coord,
                                         params.mainloop,
                                         problem_size,
                                         pipeline_qk_latent,
@@ -192,7 +203,7 @@ struct MlaKernelTmeWarpSpecializedTP1 {
 
         typename CollectiveMainloop::TiledMmaPV tiled_mma_pv;
         auto consumer_qo_coord  = get<0>(blk_coord) * NumMmaWarpSquads + consumer_warp_squad_idx;
-        auto problem_size_epi   = make_shape(Q * H, cur_seqlen, 1, B);
+        auto problem_size_epi   = make_shape(Q * H, cur_seqlen, H, 1, B, TotalQ, MaxQ);
         auto blk_coord_epilogue = make_coord(qo_coord, _0{}, _0{}, batch_coord);
 
         int               split_idx = 0;
@@ -204,7 +215,8 @@ struct MlaKernelTmeWarpSpecializedTP1 {
                                            params.epilogue,
                                            thread_idx_in_warp_squad,
                                            consumer_qo_coord,
-                                           split_idx);
+                                           split_idx,
+                                           0);
       }
     }
     // FlashMla-style scheduler
@@ -233,83 +245,93 @@ struct MlaKernelTmeWarpSpecializedTP1 {
 #if defined(__MUSA_ARCH__) && (__MUSA_ARCH__ >= 310)
         __musa_loop_transparent_outermost();
 #endif
-        int       seqlen_k        = params.mainloop.ptr_seqlen[batch_idx];
-        int const start_block_idx = batch_idx == begin_idx ? sched_begin_block_idx : 0;
-        int const end_block_idx = batch_idx == end_idx ? sched_end_block_idx : ceil_div(seqlen_k, get<1>(TileShape{}));
+        auto [problem_size, blk_offsets]                     = apply_batch_offset(params.problem_size, batch_idx);
+        auto [Q, PageSize, D, H, PageCount, B, TotalQ, MaxQ] = problem_size;
+        int seq_q_begin                                      = get<0>(blk_offsets);
 
-        // for epilogue
-        int const  n_split_idx = batch_idx == begin_idx ? begin_n_split_idx : 0;
-        bool const is_no_split = (params.tile_scheduler.num_splits_ptr[batch_idx + 1] -
-                                  params.tile_scheduler.num_splits_ptr[batch_idx]) == 1;
+        // Compute only if q_idx in range.
+        if (qo_coord < ceil_div(Q * H, get<0>(TileShape{}))) {
+          int       seqlen_k        = params.mainloop.ptr_seqlen[batch_idx];
+          int const start_block_idx = batch_idx == begin_idx ? sched_begin_block_idx : 0;
+          int const end_block_idx =
+              batch_idx == end_idx ? sched_end_block_idx : ceil_div(seqlen_k, get<1>(TileShape{}));
 
-        WorkloadInfo workload{start_block_idx, end_block_idx, seqlen_k};
+          // for epilogue
+          int const  n_split_idx = batch_idx == begin_idx ? begin_n_split_idx : 0;
+          bool const is_no_split = (params.tile_scheduler.num_splits_ptr[batch_idx + 1] -
+                                    params.tile_scheduler.num_splits_ptr[batch_idx]) == 1;
 
-        auto blk_coord = make_coord(qo_coord, batch_idx, 0);
+          WorkloadInfo workload{start_block_idx, end_block_idx, seqlen_k};
 
-        if (warp_squad_role == WarpSquadRole::Producer) {
-          mainloop.load(params.mainloop,
-                        shared_storage,
-                        pipeline_qk_latent,
-                        mainloop_pipe_qk_latent_producer_state,
-                        pipeline_qk_rope,
-                        mainloop_pipe_qk_rope_producer_state,
-                        pipeline_qk_latent,
-                        mainloop_pipe_qk_latent_producer_state,
-                        blk_coord,
-                        params.problem_size,
-                        warp_idx,
-                        workload);
-        } else if (warp_squad_role == WarpSquadRole::Consumer0 || warp_squad_role == WarpSquadRole::Consumer1 ||
-                   warp_squad_role == WarpSquadRole::Consumer2 || warp_squad_role == WarpSquadRole::Consumer3) {
-          auto [Q, PageSize, D, H, PageCount, B] = params.problem_size;
-          auto [D_latent, D_rope]                = D;
-          // int cur_seqlen = params.mainloop.ptr_seqlen[batch_coord];
-          int cur_seqlen = workload.seqlen_k;
+          auto blk_coord = make_coord(qo_coord, batch_idx, 0);
 
-          auto problem_size = make_shape(Q, cur_seqlen, D_latent, D_latent, H, 1, B);
+          if (warp_squad_role == WarpSquadRole::Producer) {
+            mainloop.load(params.mainloop,
+                          shared_storage,
+                          pipeline_qk_latent,
+                          mainloop_pipe_qk_latent_producer_state,
+                          pipeline_qk_rope,
+                          mainloop_pipe_qk_rope_producer_state,
+                          pipeline_qk_latent,
+                          mainloop_pipe_qk_latent_producer_state,
+                          blk_coord,
+                          problem_size,
+                          warp_idx,
+                          workload,
+                          seq_q_begin);
+          } else if (warp_squad_role == WarpSquadRole::Consumer0 || warp_squad_role == WarpSquadRole::Consumer1 ||
+                     warp_squad_role == WarpSquadRole::Consumer2 || warp_squad_role == WarpSquadRole::Consumer3) {
+            auto [D_latent, D_rope] = D;
+            // int cur_seqlen = params.mainloop.ptr_seqlen[batch_coord];
+            int cur_seqlen = workload.seqlen_k;
 
-          auto results = mainloop.compute(blk_coord,
-                                          params.mainloop,
-                                          problem_size,
-                                          pipeline_qk_latent,
-                                          mainloop_pipe_qk_latent_consumer_state,
-                                          pipeline_qk_rope,
-                                          mainloop_pipe_qk_rope_consumer_state,
-                                          pipeline_qk_latent,
-                                          mainloop_pipe_qk_latent_consumer_state,
-                                          reuse_p,
-                                          shared_storage,
-                                          thread_idx_in_warp_squad,
-                                          consumer_warp_squad_idx,
-                                          workload);
+            auto problem_size = make_shape(Q, cur_seqlen, D_latent, D_latent, H, 1, B);
 
-          typename CollectiveMainloop::TiledMmaPV tiled_mma_pv;
-          auto consumer_qo_coord  = get<0>(blk_coord) * NumMmaWarpSquads + consumer_warp_squad_idx;
-          auto problem_size_epi   = make_shape(Q * H, cur_seqlen, 1, B);
-          auto blk_coord_epilogue = make_coord(qo_coord, _0{}, _0{}, batch_idx);
+            auto results = mainloop.compute(blk_coord,
+                                            params.mainloop,
+                                            problem_size,
+                                            pipeline_qk_latent,
+                                            mainloop_pipe_qk_latent_consumer_state,
+                                            pipeline_qk_rope,
+                                            mainloop_pipe_qk_rope_consumer_state,
+                                            pipeline_qk_latent,
+                                            mainloop_pipe_qk_latent_consumer_state,
+                                            reuse_p,
+                                            shared_storage,
+                                            thread_idx_in_warp_squad,
+                                            consumer_warp_squad_idx,
+                                            workload);
 
-          int split_idx = params.tile_scheduler.num_splits_ptr[batch_idx] + n_split_idx;
+            typename CollectiveMainloop::TiledMmaPV tiled_mma_pv;
+            auto consumer_qo_coord  = get<0>(blk_coord) * NumMmaWarpSquads + consumer_warp_squad_idx;
+            auto problem_size_epi   = make_shape(Q * H, cur_seqlen, H, 1, B, TotalQ, MaxQ);
+            auto blk_coord_epilogue = make_coord(qo_coord, _0{}, _0{}, batch_idx);
 
-          if (is_no_split) {
-            epilogue.template operator()<true>(blk_coord_epilogue,
-                                               results,
-                                               tiled_mma_pv,
-                                               problem_size_epi,
-                                               0,
-                                               params.epilogue,
-                                               thread_idx_in_warp_squad,
-                                               consumer_qo_coord,
-                                               split_idx);
-          } else {
-            epilogue.template operator()<false>(blk_coord_epilogue,
-                                                results,
-                                                tiled_mma_pv,
-                                                problem_size_epi,
-                                                0,
-                                                params.epilogue,
-                                                thread_idx_in_warp_squad,
-                                                consumer_qo_coord,
-                                                split_idx);
+            int split_idx = params.tile_scheduler.num_splits_ptr[batch_idx] + n_split_idx;
+
+            if (is_no_split) {
+              epilogue.template operator()<true>(blk_coord_epilogue,
+                                                 results,
+                                                 tiled_mma_pv,
+                                                 problem_size_epi,
+                                                 0,
+                                                 params.epilogue,
+                                                 thread_idx_in_warp_squad,
+                                                 consumer_qo_coord,
+                                                 split_idx,
+                                                 seq_q_begin);
+            } else {
+              epilogue.template operator()<false>(blk_coord_epilogue,
+                                                  results,
+                                                  tiled_mma_pv,
+                                                  problem_size_epi,
+                                                  0,
+                                                  params.epilogue,
+                                                  thread_idx_in_warp_squad,
+                                                  consumer_qo_coord,
+                                                  split_idx,
+                                                  seq_q_begin);
+            }
           }
         }
 

@@ -21,8 +21,9 @@ template <class Element_,
           class StrideQ_,
           class StrideC_,
           class Fusion_,
+          bool VarlenQ_,
           class... Options>
-struct FmhaMlaMainloopTmeWarpSpecializedTP1 {
+struct FmhaMlaMainloopTmeWarpSpecialized {
   using Element            = Element_;
   using ElementAccumulator = ElementAccumulator_;
 
@@ -30,12 +31,13 @@ struct FmhaMlaMainloopTmeWarpSpecializedTP1 {
   using StrideQ   = StrideQ_;
   using StrideC   = StrideC_;
 
-  using Fusion                                = Fusion_;
-  static constexpr int NumLoadWarpSquads      = 1;
-  static constexpr int NumQKMmaWarpSquads     = 4;
-  static constexpr int NumPVMmaWarpSquads     = 4;
-  static constexpr int NumMmaWarpSquads       = std::max(NumQKMmaWarpSquads, NumPVMmaWarpSquads);
-  static constexpr int NumTransposeWarpSquads = 0;
+  using Fusion                                 = Fusion_;
+  static constexpr bool VarlenQ                = VarlenQ_;
+  static constexpr int  NumLoadWarpSquads      = 1;
+  static constexpr int  NumQKMmaWarpSquads     = 4;
+  static constexpr int  NumPVMmaWarpSquads     = 4;
+  static constexpr int  NumMmaWarpSquads       = std::max(NumQKMmaWarpSquads, NumPVMmaWarpSquads);
+  static constexpr int  NumTransposeWarpSquads = 0;
 
   static constexpr int Alignment = 32 / sizeof_bits_v<Element>;
 
@@ -227,6 +229,7 @@ struct FmhaMlaMainloopTmeWarpSpecializedTP1 {
     float const sm_scale;
 
     typename Fusion::Arguments fusion;
+    int64_t const*             ptr_cu_seqlens_q;
   };
 
   struct Params {
@@ -246,23 +249,46 @@ struct FmhaMlaMainloopTmeWarpSpecializedTP1 {
     float const sm_scale_log2;
 
     typename Fusion::Params fusion;
+    int64_t const*          ptr_cu_seqlens_q;
   };
 
   template <class ProblemSize>
   static Params to_underlying_arguments(ProblemSize problem_size, Arguments const& args, void* workspace = nullptr) {
     float const log2e = std::log2(std::exp(1.0f));
 
-    auto [Q, PageSize, D, H, PageCount, B] = problem_size;
-    auto [L, R]                            = D;
+    auto [Q_, PageSize_, D_, H_, PageCount_, B_, TotalQ_, MaxQ_] = problem_size;
 
-    auto problem_q_latent = make_shape(Q * H, L, make_shape(1, B));
+    auto [L_, R_] = D_;
+    int Q         = Q_;
+    int PageSize  = PageSize_;
+    int H         = H_;
+    int PageCount = PageCount_;
+    int B         = B_;
+    int TotalQ    = TotalQ_;
+    int MaxQ      = MaxQ_;
+    int L         = L_;
+    int R         = R_;
+
+    auto problem_q_latent = [&] {
+      if constexpr (!VarlenQ) {
+        return make_shape(Q * H, L, make_shape(1, B));
+      } else {
+        return make_shape(TotalQ * H, L, make_shape(1, 1));
+      }
+    }();
     auto tme_q_latent =
         make_tme_copy(MP31_TME_LOAD{},
                       make_tensor(make_gmem_ptr(args.ptr_Q_latent), problem_q_latent, args.stride_Q_latent),
                       take<0, 2>(SmemLayoutQLatentFull{}));
 
-    auto problem_q_rope = make_shape(Q * H, R, make_shape(1, B));
-    auto tme_q_rope     = make_tme_copy(MP31_TME_LOAD{},
+    auto problem_q_rope = [&] {
+      if constexpr (!VarlenQ) {
+        return make_shape(Q * H, R, make_shape(1, B));
+      } else {
+        return make_shape(TotalQ * H, R, make_shape(1, 1));
+      }
+    }();
+    auto tme_q_rope = make_tme_copy(MP31_TME_LOAD{},
                                     make_tensor(make_gmem_ptr(args.ptr_Q_rope), problem_q_rope, args.stride_Q_rope),
                                     take<0, 2>(SmemLayoutQRopeFull{}));
 
@@ -292,7 +318,8 @@ struct FmhaMlaMainloopTmeWarpSpecializedTP1 {
             args.ptr_seqlen,
             args.sm_scale,
             args.sm_scale * log2e,
-            args.fusion};
+            args.fusion,
+            args.ptr_cu_seqlens_q};
   }
 
   template <class BlkCoord, class ProblemSize, class Workload>
@@ -307,7 +334,8 @@ struct FmhaMlaMainloopTmeWarpSpecializedTP1 {
                         BlkCoord const&           blk_coord,
                         ProblemSize const&        problem_size,
                         int const                 warp_idx,
-                        Workload const&           workload) {
+                        Workload const&           workload,
+                        int const                 seq_q_begin) {
     enum class ProducerWarpRole {
       Load,
       Warp0,
@@ -318,16 +346,37 @@ struct FmhaMlaMainloopTmeWarpSpecializedTP1 {
     auto producer_warp_role = ProducerWarpRole(warp_idx);
 
     if (producer_warp_role == ProducerWarpRole::Load) {
-      auto [Q, PageSize, D, H, PageCount, B] = problem_size;
-      auto [D_latent, D_rope]                = D;
+      auto [Q_, PageSize, D_, H_, PageCount, B_, TotalQ_, MaxQ_] = problem_size;
+      auto [D_latent_, D_rope_]                                  = D_;
+
+      int Q        = Q_;
+      int H        = H_;
+      int B        = B_;
+      int TotalQ   = TotalQ_;
+      int MaxQ     = MaxQ_;
+      int D_latent = D_latent_;
+      int D_rope   = D_rope_;
       // int cur_seqlen = params.ptr_seqlen[get<1>(blk_coord)];
       int cur_seqlen = workload.seqlen_k;
 
       // Init Q Latent
-      Tensor mQL = params.tme_Q_latent.get_tme_tensor(make_shape(Q * H, D_latent, make_shape(1, B)));
+      auto mQL = [&] {
+        if constexpr (!VarlenQ) {
+          return params.tme_Q_latent.get_tme_tensor(make_shape(Q * H, D_latent, make_shape(1, B)));
+        } else {  // in VarlenQ, Q is seqlen_q for current batch.
+          return domain_offset(make_coord(seq_q_begin * H, _0{}, make_coord(_0{}, _0{})),
+                               params.tme_Q_latent.get_tme_tensor(make_shape(Q * H, D_latent, make_shape(1, 1))));
+        }
+      }();
       Tensor gQL_full =
           local_tile(mQL, make_shape(get<0>(TileShape{}), get<1>(TileShapeQKLatent{})), make_coord(_, _, _));
-      Tensor gQL = gQL_full(_, _, get<0>(blk_coord), _, make_coord(_0{}, get<1>(blk_coord)));
+      auto gQL = [&] {
+        if constexpr (!VarlenQ) {
+          return gQL_full(_, _, get<0>(blk_coord), _, make_coord(_0{}, get<1>(blk_coord)));
+        } else {
+          return gQL_full(_, _, get<0>(blk_coord), _, _0{});
+        }
+      }();
       Tensor sQL = make_tensor(make_smem_ptr(shared_storage.smem_q_latent.data()), SmemLayoutQLatent{});
 
       auto   cta_tme_q_latent = params.tme_Q_latent.get_slice(0);
@@ -335,10 +384,23 @@ struct FmhaMlaMainloopTmeWarpSpecializedTP1 {
       Tensor tQLsQL           = cta_tme_q_latent.partition_D(sQL);  // (CP, CPM, CPN, stage)
 
       // Init Q Rope
-      Tensor mQR = params.tme_Q_rope.get_tme_tensor(make_shape(Q * H, D_rope, make_shape(1, B)));
+      auto mQR = [&] {
+        if constexpr (!VarlenQ) {
+          return params.tme_Q_rope.get_tme_tensor(make_shape(Q * H, D_rope, make_shape(1, B)));
+        } else {  // in VarlenQ, Q is seqlen_q for current batch.
+          return domain_offset(make_coord(seq_q_begin * H, _0{}, make_coord(_0{}, _0{})),
+                               params.tme_Q_rope.get_tme_tensor(make_shape(Q * H, D_rope, make_shape(1, 1))));
+        }
+      }();
       Tensor gQR_full =
           local_tile(mQR, make_shape(get<0>(TileShape{}), get<1>(TileShapeQKRope{})), make_coord(_, _, _));
-      Tensor gQR = gQR_full(_, _, get<0>(blk_coord), _, make_coord(_0{}, get<1>(blk_coord)));
+      auto gQR = [&] {
+        if constexpr (!VarlenQ) {
+          return gQR_full(_, _, get<0>(blk_coord), _, make_coord(_0{}, get<1>(blk_coord)));
+        } else {
+          return gQR_full(_, _, get<0>(blk_coord), _, _0{});
+        }
+      }();
       Tensor sQR = make_tensor(make_smem_ptr(shared_storage.smem_q_rope.data()), SmemLayoutQRope{});
 
       auto   cta_tme_q_rope = params.tme_Q_rope.get_slice(0);
@@ -400,9 +462,9 @@ struct FmhaMlaMainloopTmeWarpSpecializedTP1 {
       int start_block_idx = workload.start_block_idx;
       int end_block_idx   = workload.end_block_idx;
 
+      int cur_page  = gPT(page_index);
+      int next_page = gPT(page_index + 1);
       {
-        int cur_page = gPT(page_index);
-
         MUTLASS_PRAGMA_UNROLL
         for (int i = 0; i < IterationsQKLatent; ++i) {
           pipeline_qk_latent.producer_acquire(pipe_state_qk_latent);
@@ -428,6 +490,8 @@ struct FmhaMlaMainloopTmeWarpSpecializedTP1 {
                tKRsKR(_, _, _, pipe_state_qk_rope.index()));
 
           ++pipe_state_qk_rope;
+          // Prefetch KR in next iteration
+          prefetch(params.tme_K_rope, tKRgKR(_, _, _, i, next_page));
         }
 
         MUTLASS_PRAGMA_UNROLL
@@ -439,6 +503,8 @@ struct FmhaMlaMainloopTmeWarpSpecializedTP1 {
                tCLTgCLT(_, _, _, i, cur_page),
                tCLTsCLT(_, _, _, pipe_state_pv.index()));
           ++pipe_state_pv;
+          // Prefetch KL in next iteration
+          prefetch(params.tme_C_latent, tCLgCL(_, _, _, i, next_page));
         }
 
         ++page_index;
@@ -446,7 +512,8 @@ struct FmhaMlaMainloopTmeWarpSpecializedTP1 {
       }
 
       while (start_block_idx < end_block_idx) {
-        int cur_page = gPT(page_index);
+        cur_page  = next_page;
+        next_page = gPT(page_index + 1);
 
         MUTLASS_PRAGMA_UNROLL
         for (int i = 0; i < IterationsQKLatent; ++i) {
@@ -466,6 +533,8 @@ struct FmhaMlaMainloopTmeWarpSpecializedTP1 {
                tKRgKR(_, _, _, i, cur_page),
                tKRsKR(_, _, _, pipe_state_qk_rope.index()));
           ++pipe_state_qk_rope;
+          // Prefetch KR in next iteration
+          prefetch(params.tme_K_rope, tKRgKR(_, _, _, i, next_page));
         }
 
         MUTLASS_PRAGMA_UNROLL
@@ -477,6 +546,8 @@ struct FmhaMlaMainloopTmeWarpSpecializedTP1 {
                tCLTgCLT(_, _, _, i, cur_page),
                tCLTsCLT(_, _, _, pipe_state_pv.index()));
           ++pipe_state_pv;
+          // Prefetch KL in next iteration
+          prefetch(params.tme_C_latent, tCLgCL(_, _, _, i, next_page));
         }
         ++page_index;
         ++start_block_idx;

@@ -489,40 +489,58 @@ def flash_attn_with_kvcache(
         )
         cache_seqlens = maybe_contiguous(cache_seqlens)
 
-    out, softmax_lse, *rest = _flash_attn_forward(
-        q,
-        k_cache,
-        v_cache,
-        k,
-        v,
-        qv,
-        None,  # out
-        cu_seqlens_q,
-        None,  # cu_seqlens_k
-        cu_seqlens_k_new,
-        None,  # seqused_q
-        cache_seqlens,
-        max_seqlen_q,
-        None,  # max_seqlen_k
-        page_table,
-        cache_batch_idx,
-        cache_leftpad,
-        rotary_cos,
-        rotary_sin,
-        rotary_seqlens,
-        q_descale,
-        k_descale,
-        v_descale,
-        softmax_scale,
-        causal=causal,
-        window_size=window_size,
-        attention_chunk=attention_chunk,
-        softcap=softcap,
-        rotary_interleaved=rotary_interleaved,
-        scheduler_metadata=scheduler_metadata,
-        num_splits=num_splits,
-        pack_gqa=pack_gqa,
-        sm_margin=sm_margin,
-    )
+    is_mla_decode = qv is not None and qv.shape[-1] == 512 and q.shape[-1] == 64
 
-    return (out, softmax_lse) if return_softmax_lse else out
+    if is_mla_decode:
+        out, softmax_lse, *rest = torch.ops.mate.dispatch_mla_impl_for_fa_interface(
+            qv,
+            q,
+            v_cache,
+            k_cache,
+            cache_seqlens,
+            page_table,
+            softmax_scale,
+            causal,
+            cu_seqlens_q,
+            max_seqlen_q,
+            scheduler_metadata[0] if scheduler_metadata is not None else None,
+            scheduler_metadata[1] if scheduler_metadata is not None else False,
+        )
+    else:
+        out, softmax_lse, *rest = _flash_attn_forward(
+            q,
+            k_cache,
+            v_cache,
+            k,
+            v,
+            qv,
+            None,  # out
+            cu_seqlens_q,
+            None,  # cu_seqlens_k
+            cu_seqlens_k_new,
+            None,  # seqused_q
+            cache_seqlens,
+            max_seqlen_q,
+            None,  # max_seqlen_k
+            page_table,
+            cache_batch_idx,
+            cache_leftpad,
+            rotary_cos,
+            rotary_sin,
+            rotary_seqlens,
+            q_descale,
+            k_descale,
+            v_descale,
+            softmax_scale,
+            causal=causal,
+            window_size=window_size,
+            attention_chunk=attention_chunk,
+            softcap=softcap,
+            rotary_interleaved=rotary_interleaved,
+            scheduler_metadata=scheduler_metadata,
+            num_splits=num_splits,
+            pack_gqa=pack_gqa,
+            sm_margin=sm_margin,
+        )
+
+    return (out, softmax_lse, *rest) if return_softmax_lse else out
