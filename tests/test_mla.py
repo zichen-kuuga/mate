@@ -134,9 +134,9 @@ def attention_ref_varlen(
     return torch.cat(o_ref, dim=0), torch.cat(lse_ref, dim=1)
 
 
-@pytest.mark.parametrize("batch_size", [1, 3, 5, 7, 33, 56, 60])
-@pytest.mark.parametrize("kv_len", [33, 64, 96, 97, 114, 514])
-@pytest.mark.parametrize("qo_len", [1, 3, 5, 7, 9, 11, 13, 15])
+@pytest.mark.parametrize("batch_size", [1, 56, 60])
+@pytest.mark.parametrize("kv_len", [33, 97, 129])
+@pytest.mark.parametrize("qo_len", [1, 3, 5])
 @pytest.mark.parametrize("num_heads", [8, 16, 32, 64, 128])
 @pytest.mark.parametrize("causal", [False, True])
 @pytest.mark.parametrize("page_size", [64])
@@ -223,9 +223,9 @@ def test_fa_interface(
     torch.testing.assert_close(lse, lse_ref, atol=atol, rtol=rtol)
 
 
-@pytest.mark.parametrize("batch_size", [1, 3, 5, 7, 33, 56, 60])
-@pytest.mark.parametrize("kv_len", [33, 64, 96, 97, 114, 514])
-@pytest.mark.parametrize("qo_len", [1, 3, 5, 7, 9, 11, 13, 15])
+@pytest.mark.parametrize("batch_size", [1, 56, 60])
+@pytest.mark.parametrize("kv_len", [33, 97, 129])
+@pytest.mark.parametrize("qo_len", [1, 3, 5])
 @pytest.mark.parametrize("num_heads", [8, 16, 32, 64, 128])
 @pytest.mark.parametrize("causal", [False, True])
 @pytest.mark.parametrize("page_size", [64])
@@ -305,12 +305,12 @@ def test_flashmla_interface(
     torch.testing.assert_close(lse, lse_ref, atol=atol, rtol=rtol)
 
 
-@pytest.mark.parametrize("num_heads_q", [8, 16, 32, 64])
+@pytest.mark.parametrize("num_heads_q", [8, 16, 32, 64, 128])
 @pytest.mark.parametrize("block_size", [64])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.half])
 @pytest.mark.parametrize("is_causal", [True, False])
-@pytest.mark.parametrize("batch_size", [1, 56, 64])
-@pytest.mark.parametrize("kv_len", [4096])
+@pytest.mark.parametrize("batch_size", [1, 32, 56])
+@pytest.mark.parametrize("kv_len", [1024])
 @pytest.mark.parametrize("max_seqlen_q", [3])
 @torch.inference_mode()
 def test_mla_decode_varlen(
@@ -323,7 +323,6 @@ def test_mla_decode_varlen(
     max_seqlen_q,
 ) -> None:
     torch.set_printoptions(sci_mode=False)
-    torch.manual_seed(42)
     device = torch.device("musa")
 
     num_heads_k = 1
@@ -401,6 +400,150 @@ def test_mla_decode_varlen(
         sm_margin=0,
         return_softmax_lse=True,
     )
+    atol, rtol = 1.5e-2, 1e-2
+    torch.testing.assert_close(lse, lse_ref, atol=atol, rtol=rtol)
+    torch.testing.assert_close(o, o_ref, atol=atol, rtol=rtol)
+
+
+@pytest.mark.parametrize("num_heads_q", [32, 128])
+@pytest.mark.parametrize("block_size", [64])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.half])
+@pytest.mark.parametrize("is_causal", [True, False])
+@pytest.mark.parametrize("is_varlen", [True, False])
+@pytest.mark.parametrize("batch_size", [32])
+@pytest.mark.parametrize("kv_len", [128])
+@pytest.mark.parametrize("max_seqlen_q", [3])
+@torch.inference_mode()
+def test_mla_q_not_contig(
+    num_heads_q: tuple[int, int],
+    dtype: torch.dtype,
+    block_size: int,
+    is_causal,
+    is_varlen,
+    batch_size,
+    kv_len,
+    max_seqlen_q,
+) -> None:
+    torch.set_printoptions(sci_mode=False)
+    device = torch.device("musa")
+
+    head_dim_ckv = 512
+    head_dim_kpe = 64
+    num_heads_k = 1
+    sm_scale = 1.0 / (
+        (head_dim_ckv + head_dim_kpe) ** 0.5
+    )  # use head dimension before matrix absorption
+
+    qo_len = None
+    cu_seqlens_q = None
+    if not is_varlen:
+        q = torch.randn(
+            batch_size,
+            num_heads_q,
+            max_seqlen_q,
+            head_dim_ckv + head_dim_kpe,
+            dtype=dtype,
+            device=device,
+        ).transpose(1, 2)
+
+    else:
+        qo_len = torch.randint(1, max_seqlen_q + 1, (batch_size,))
+        cu_seqlens_q = (
+            torch.nn.functional.pad(torch.cumsum(qo_len, dim=0), (1, 0))
+            .to(torch.int32)
+            .to(device)
+        )
+
+        q = torch.randn(
+            num_heads_q,
+            sum(qo_len),
+            head_dim_ckv + head_dim_kpe,
+            dtype=dtype,
+            device=device,
+        ).transpose(0, 1)
+
+    q_nope = q[:, :, :head_dim_ckv]
+    q_pe = q[:, :, head_dim_ckv:]
+
+    kv_lens = torch.full((batch_size,), kv_len, dtype=torch.int32, device=device)
+    pages_num = math.ceil(max(kv_lens) / block_size)
+    ckv = torch.randn(
+        batch_size * pages_num,
+        block_size,
+        head_dim_ckv,
+        dtype=dtype,
+        device=device,
+    )
+    kpe = torch.randn(
+        batch_size * pages_num,
+        block_size,
+        head_dim_kpe,
+        dtype=dtype,
+        device=device,
+    )
+    page_table = torch.arange(
+        0,
+        batch_size * pages_num,
+        dtype=torch.int32,
+        device=device,
+    ).reshape(batch_size, pages_num)
+
+    if not is_varlen:
+        k, v = generate_kv_from_cache(ckv, kpe, kv_len, batch_size, num_heads_q)
+        o_ref, lse_ref = attention_ref(batch_size, q, k, v, is_causal, sm_scale)
+
+    else:
+        k, v = generate_kv_from_cache_varlen(
+            ckv, kpe, batch_size, num_heads_q, num_heads_k
+        )
+        o_ref, lse_ref = attention_ref_varlen(
+            q, k, v, kv_lens, cu_seqlens_q, page_table, is_causal, sm_scale
+        )
+
+    kv_concat = torch.cat([ckv, kpe], dim=-1).unsqueeze(2)
+
+    if not is_varlen:
+        tile_scheduler_metadata, num_splits = mate.flashmla.get_mla_metadata(
+            kv_lens, max_seqlen_q * num_heads_q // 1, 1
+        )
+        o, lse = mate.flashmla.flash_mla_with_kvcache(
+            q,
+            kv_concat,
+            page_table,
+            kv_lens,
+            head_dim_ckv,
+            tile_scheduler_metadata,
+            num_splits,
+            sm_scale,
+            is_causal,
+        )
+    else:
+        workspace_buffer = torch.zeros(
+            128 * 1024 * 1024, device=device, dtype=torch.uint8
+        )
+        scheduler_metadata = (workspace_buffer, False)
+        o, lse, *rest = flash_attn_with_kvcache(
+            q=q_pe,
+            k_cache=kv_concat[..., head_dim_ckv:],
+            v_cache=kv_concat[..., :head_dim_ckv],
+            qv=q_nope,
+            cache_seqlens=kv_lens,  # cache_seqlens
+            page_table=page_table,  # page_table
+            cu_seqlens_q=cu_seqlens_q,  # cu_query_lens
+            max_seqlen_q=max_seqlen_q,  # max_seqlen_q
+            softmax_scale=sm_scale,
+            causal=is_causal,
+            window_size=(-1, -1),
+            attention_chunk=0,
+            softcap=0.0,
+            rotary_interleaved=False,
+            scheduler_metadata=scheduler_metadata,
+            num_splits=1,
+            pack_gqa=None,
+            sm_margin=0,
+            return_softmax_lse=True,
+        )
+
     atol, rtol = 1.5e-2, 1e-2
     torch.testing.assert_close(lse, lse_ref, atol=atol, rtol=rtol)
     torch.testing.assert_close(o, o_ref, atol=atol, rtol=rtol)

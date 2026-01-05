@@ -66,6 +66,7 @@ mate_sources.extend(mp31_gemm_mubin)
 mate_sources.extend(
     [
         "csrc/flash_atten_asm.mu",
+        "csrc/fmha_pybind.mu",
     ]
 )
 # flash atten mubin source
@@ -78,10 +79,14 @@ mate_sources.extend(
     [
         "csrc/attention_scheduler.mu",
         "csrc/attention_combine.mu",
+        "csrc/flash_mla_asm.mu",
         "csrc/mla_pybind.mu",
-        "csrc/fmha_pybind.mu",
     ]
 )
+# flash mla mubin source
+mp31_mla_mubin_src_dir = os.path.join("csrc", "mubin", "mp31", "flash_mla")
+mp31_mla_mubin = glob.glob(os.path.join(mp31_mla_mubin_src_dir, "*.cpp"))
+mate_sources.extend(mp31_mla_mubin)
 
 include_path = [
     os.path.abspath("3rdparty/mutlass/include"),

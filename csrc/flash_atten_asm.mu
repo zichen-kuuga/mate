@@ -127,7 +127,7 @@ namespace mubin {
 template <class Args>
 struct FlashAttenASMDispatcher {
   FlashAttenASMDispatcher() {
-    // register all moe gemm mubin kernels
+    // register all fa mubin kernels
     // do only once
     init_fa_asm_kern_registry();
   }
@@ -185,7 +185,7 @@ struct FlashAttenASMDispatcher {
     } else {
       auto asm_meta = fa_asm_kern_registry.find(id);
       if (asm_meta == fa_asm_kern_registry.end()) {
-        throw std::runtime_error("MoeGemm8bitAsmDispatcher() mubin kernel not found!");
+        throw std::runtime_error("FlashAttenAsmDispatcher() mubin kernel not found!");
       }
 
       // Call the kernel first time

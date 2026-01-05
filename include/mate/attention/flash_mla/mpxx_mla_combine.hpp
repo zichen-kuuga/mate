@@ -55,7 +55,8 @@ __global__ void __launch_bounds__(NUM_THREADS, 1) mpxx_mla_combine_kernel(const 
                             Stride<_1>{});
 
   extern __shared__ float __attribute__((aligned(256))) smem_buf[];
-  Tensor                                                sLseScale = make_tensor(
+
+  Tensor sLseScale = make_tensor(
       make_smem_ptr(smem_buf), Shape<Int<BLOCK_SIZE_M>, Int<MAX_SPLITS>>{}, Stride<Int<MAX_SPLITS + 1>, _1>{}
       // +1 to avoid bank conflict
   );

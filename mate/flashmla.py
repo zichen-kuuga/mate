@@ -111,33 +111,18 @@ def flash_mla_with_kvcache(
     should_run_with_asm = q.shape[-2] == 128
     assert head_dim_v == 512
     if should_run_with_asm:
-        # currently disable asm
-        return torch.ops.mate.mla_with_kvcache(
+        return torch.ops.mate.flash_mla_asm(
             q[:, :, :, :head_dim_v],
             q[:, :, :, head_dim_v:],
             k_cache[:, :, :, :head_dim_v],
             k_cache[:, :, :, head_dim_v:],
             cache_seqlens,
-            None,
-            None,
             block_table,
             tile_scheduler_metadata,
             num_splits,
             softmax_scale,
             causal,
         )
-        # return torch.ops.mate.mla_asm(
-        #     q[:, :, :, :head_dim_v],
-        #     q[:, :, :, head_dim_v:],
-        #     k_cache[:, :, :, :head_dim_v],
-        #     k_cache[:, :, :, head_dim_v:],
-        #     cache_seqlens,
-        #     block_table,
-        #     tile_scheduler_metadata,
-        #     num_splits,
-        #     softmax_scale,
-        #     causal,
-        # )
     else:
         return torch.ops.mate.mla_with_kvcache(
             q[:, :, :, :head_dim_v],

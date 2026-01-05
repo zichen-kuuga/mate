@@ -300,8 +300,8 @@ std::vector<at::Tensor> mla(at::Tensor                q_nope,
   return {out, lse};
 }
 
-std::vector<at::Tensor> mla_with_kvcache(at::Tensor const& q_latent,   // (b, s_q, h, d) or (total_q, h, d) if varlen_q
-                                         at::Tensor const& q_rope,     // (b, s_q, h, d) or (total_q, h, d) if varlen_q
+std::vector<at::Tensor> mla_with_kvcache(at::Tensor&       q_latent,   // (b, s_q, h, d) or (total_q, h, d) if varlen_q
+                                         at::Tensor&       q_rope,     // (b, s_q, h, d) or (total_q, h, d) if varlen_q
                                          at::Tensor const& ckv,        // num_block, page_size, h_k, headdim
                                          at::Tensor const& kpe,        // num_block, page_size, h_k, headdim
                                          at::Tensor const& seqlens_k,  // batch_size
@@ -334,7 +334,7 @@ std::vector<at::Tensor> mla_with_kvcache(at::Tensor const& q_latent,   // (b, s_
   // Q shape: (b, s_q, h, d) or (total_q, h, d) if varlen_q
   auto const sizes_latent    = q_latent.sizes();
   auto const sizes_rope      = q_rope.sizes();
-  const int  batch_size      = !is_varlen_q ? sizes_latent[0] : cu_seqlens_q.size(0) - 1;
+  int const  batch_size      = !is_varlen_q ? sizes_latent[0] : cu_seqlens_q.size(0) - 1;
   int        seqlen_q        = !is_varlen_q ? sizes_latent[1] : max_seqlen_q_.value();
   int        total_q         = !is_varlen_q ? batch_size * sizes_latent[1] : sizes_latent[0];
   int        num_heads_q     = q_latent.size(-2);
@@ -343,9 +343,9 @@ std::vector<at::Tensor> mla_with_kvcache(at::Tensor const& q_latent,   // (b, s_
 
   int const num_blocks = ckv.size(0);
   int const page_size  = ckv.size(1);
-  // int const head_dim_rope = kpe.size(-1);
-  int const num_heads_k  = 1;
-  int const num_mp_parts = tile_scheduler_metadata.size(0);
+
+  int constexpr num_heads_k = 1;
+  int const num_mp_parts    = tile_scheduler_metadata.size(0);
 
   int const max_num_blocks_per_seq = block_table.size(1);
 
@@ -397,31 +397,50 @@ std::vector<at::Tensor> mla_with_kvcache(at::Tensor const& q_latent,   // (b, s_
   auto opts = q_latent.options();
 
   int const heads_ratio  = num_heads_q / num_heads_k;
-  int const q_seq_per_hk = seqlen_q * heads_ratio;  // max_q_seq_per_hk in VarlenQ
-  int const num_heads    = num_heads_k;
+  int const q_seq_per_hk = seqlen_q * heads_ratio;
+
+  if (!is_varlen_q) {
+    q_latent = q_latent.view({batch_size, seqlen_q, num_heads_k, heads_ratio, head_dim_latent})
+                   .transpose(2, 3)
+                   .reshape({batch_size, q_seq_per_hk, num_heads_k, head_dim_latent});
+    q_rope = q_rope.view({batch_size, seqlen_q, num_heads_k, heads_ratio, head_dim_rope})
+                 .transpose(2, 3)
+                 .reshape({batch_size, q_seq_per_hk, num_heads_k, head_dim_rope});
+  } else {
+    int const total_q_per_hk = total_q * heads_ratio;
+
+    q_latent = q_latent.view({total_q, num_heads_k, heads_ratio, head_dim_latent})
+                   .transpose(1, 2)
+                   .reshape({total_q_per_hk, num_heads_k, head_dim_latent})
+                   .view({total_q, num_heads_q, head_dim_latent});
+    q_rope = q_rope.view({total_q, num_heads_k, heads_ratio, head_dim_rope})
+                 .transpose(1, 2)
+                 .reshape({total_q_per_hk, num_heads_k, head_dim_rope})
+                 .view({total_q, num_heads_q, head_dim_rope});
+  }
 
   // Meatadata relative
   TORCH_CHECK(tile_scheduler_metadata.dtype() == torch::kInt32, "tile_scheduler_metadata must have dtype int32");
   TORCH_CHECK(num_splits.dtype() == torch::kInt32, "num_splits must have dtype int32");
 
-  at::Tensor out         = !is_varlen_q ? torch::empty({batch_size, q_seq_per_hk, num_heads, head_dim_latent}, opts)
-                                        : torch::empty({total_q, num_heads_q, num_heads, head_dim_latent}, opts);
-  at::Tensor softmax_lse = !is_varlen_q ? torch::empty({batch_size, num_heads, q_seq_per_hk}, opts.dtype(at::kFloat))
-                                        : torch::empty({num_heads, num_heads_q, total_q}, opts.dtype(at::kFloat));
+  at::Tensor out         = !is_varlen_q ? torch::empty({batch_size, q_seq_per_hk, num_heads_k, head_dim_latent}, opts)
+                                        : torch::empty({total_q, heads_ratio, num_heads_k, head_dim_latent}, opts);
+  at::Tensor softmax_lse = !is_varlen_q ? torch::empty({batch_size, num_heads_k, q_seq_per_hk}, opts.dtype(at::kFloat))
+                                        : torch::empty({num_heads_k, heads_ratio, total_q}, opts.dtype(at::kFloat));
 
   int const  total_num_splits  = batch_size + tile_scheduler_metadata.size(0);
-  at::Tensor softmax_lse_accum = torch::empty({total_num_splits, num_heads, q_seq_per_hk}, opts.dtype(at::kFloat));
+  at::Tensor softmax_lse_accum = torch::empty({total_num_splits, num_heads_k, q_seq_per_hk}, opts.dtype(at::kFloat));
   at::Tensor out_accum =
-      torch::empty({total_num_splits, num_heads, q_seq_per_hk, head_dim_latent}, opts.dtype(at::kFloat));
+      torch::empty({total_num_splits, num_heads_k, q_seq_per_hk, head_dim_latent}, opts.dtype(at::kFloat));
   CHECK_CONTIGUOUS(out_accum);
   CHECK_CONTIGUOUS(softmax_lse_accum);
 
   // launch kernel
   auto stride_q_latent = !is_varlen_q
-                             ? make_stride(q_latent.stride(2), _1{}, make_stride(_0{}, int(q_latent.stride(0))))
+                             ? make_stride(q_latent.stride(1), _1{}, make_stride(_0{}, int(q_latent.stride(0))))
                              : make_stride(q_latent.stride(1), _1{}, make_stride(_0{}, 0));
   auto stride_q_rope =
-      !is_varlen_q ? make_stride(q_rope.stride(2), _1{}, make_stride(_0{}, int(q_rope.stride(0))))
+      !is_varlen_q ? make_stride(q_rope.stride(1), _1{}, make_stride(_0{}, int(q_rope.stride(0))))
                    : make_stride(q_rope.stride(1), _1{}, make_stride(_0{}, 0));  // q_rope shape: [total_q, h, d]
   auto stride_ckv = make_stride(ckv.stride(1), _1{}, make_stride(_0{}, ckv.stride(0)));
   auto stride_kpe = make_stride(kpe.stride(1), _1{}, make_stride(_0{}, kpe.stride(0)));
@@ -628,11 +647,17 @@ std::vector<at::Tensor> mla_with_kvcache(at::Tensor const& q_latent,   // (b, s_
   }
   // just view since h_k=1
   if (!is_varlen_q) {
-    out         = out.view({batch_size, seqlen_q, num_heads_q, head_dim_latent});
-    softmax_lse = softmax_lse.view({batch_size, seqlen_q, num_heads_q});
+    out = out.view({batch_size, seqlen_q, heads_ratio, num_heads_k, head_dim_latent})
+              .transpose(2, 3)
+              .reshape({batch_size, seqlen_q, num_heads_q, head_dim_latent});
+    softmax_lse = softmax_lse.view({batch_size, seqlen_q, heads_ratio, num_heads_k})
+                      .transpose(2, 3)
+                      .reshape({batch_size, seqlen_q, num_heads_q});
   } else {
-    out         = out.view({total_q, num_heads_q, head_dim_latent});
-    softmax_lse = softmax_lse.view({num_heads_q, total_q});
+    out = out.view({total_q, heads_ratio, num_heads_k, head_dim_latent})
+              .transpose(1, 2)
+              .reshape({total_q, num_heads_q, head_dim_latent});
+    softmax_lse = softmax_lse.view({num_heads_k, heads_ratio, total_q}).transpose(0, 1).reshape({num_heads_q, total_q});
   }
 
   return {out, softmax_lse};
@@ -699,23 +724,21 @@ std::vector<at::Tensor> get_mla_decoding_metadata(const at::Tensor&            s
   return {tile_scheduler_metadata, num_splits};
 }
 
-std::vector<at::Tensor> mla_asm(at::Tensor const&         q_nope,       // bnhd
-                                at::Tensor const&         q_pe,         // bnhd
-                                at::Tensor const&         ckv,          // num_block, page_size, h_k, headdim
-                                at::Tensor const&         kpe,          // num_block, page_size, h_k, headdim
-                                at::Tensor const&         seqlens_k,    // batch_size
-                                at::Tensor const&         block_table,  // batch_size, max_num_blocks_per_seq
-                                at::Tensor const&         tile_scheduler_metadata,
-                                at::Tensor const&         num_splits,
-                                double const              softmax_scale,
-                                bool const                is_causal,
-                                std::optional<at::Tensor> cu_seqlens_q,
-                                std::optional<int64_t>    max_seqlen_q) {
-  throw std::runtime_error("mla_asm is not implemented yet");
-};
+std::vector<at::Tensor> flash_mla_asm(at::Tensor&               q_nope,       // bnhd
+                                      at::Tensor&               q_pe,         // bnhd
+                                      at::Tensor const&         ckv,          // num_block, page_size, h_k, headdim
+                                      at::Tensor const&         kpe,          // num_block, page_size, h_k, headdim
+                                      at::Tensor const&         seqlens_k,    // batch_size
+                                      at::Tensor const&         block_table,  // batch_size, max_num_blocks_per_seq
+                                      at::Tensor const&         tile_scheduler_metadata,
+                                      at::Tensor const&         num_splits,
+                                      double const              softmax_scale,
+                                      bool const                is_causal,
+                                      std::optional<at::Tensor> cu_seqlens_q,
+                                      std::optional<int64_t>    max_seqlen_q);
 
-std::vector<at::Tensor> dispatch_mla_impl_for_fa_interface(at::Tensor const&         q_nope,
-                                                           at::Tensor const&         q_pe,
+std::vector<at::Tensor> dispatch_mla_impl_for_fa_interface(at::Tensor&               q_nope,
+                                                           at::Tensor&               q_pe,
                                                            at::Tensor const&         ckv,
                                                            at::Tensor const&         kpe,
                                                            at::Tensor const&         seqlens_k,
@@ -760,46 +783,34 @@ std::vector<at::Tensor> dispatch_mla_impl_for_fa_interface(at::Tensor const&    
     tile_scheduler_metadata = mla_meta[0];
     num_splits              = mla_meta[1];
   }
-  return mla_with_kvcache(q_nope,
-                          q_pe,
-                          ckv,
-                          kpe,
-                          seqlens_k,
-                          cu_seqlens_q,
-                          max_seqlen_q,
-                          block_table,
-                          tile_scheduler_metadata,
-                          num_splits,
-                          softmax_scale,
-                          is_causal);
-  // if (num_heads_q == 128) {
-  //   // mla_asm
-  //   return mla_asm(q_nope,
-  //                  q_pe,
-  //                  ckv,
-  //                  kpe,
-  //                  seqlens_k,
-  //                  block_table,
-  //                  tile_scheduler_metadata,
-  //                  num_splits,
-  //                  softmax_scale,
-  //                  is_causal,
-  //                  cu_seqlens_q,
-  //                  max_seqlen_q);
-  // } else {
-  //   return mla_with_kvcache(q_nope,
-  //                           q_pe,
-  //                           ckv,
-  //                           kpe,
-  //                           seqlens_k,
-  //                           cu_seqlens_q,
-  //                           max_seqlen_q,
-  //                           block_table,
-  //                           tile_scheduler_metadata,
-  //                           num_splits,
-  //                           softmax_scale,
-  //                           is_causal);
-  // }
+  if (num_heads_q == 128) {
+    // mla_asm
+    return flash_mla_asm(q_nope,
+                         q_pe,
+                         ckv,
+                         kpe,
+                         seqlens_k,
+                         block_table,
+                         tile_scheduler_metadata,
+                         num_splits,
+                         softmax_scale,
+                         is_causal,
+                         cu_seqlens_q,
+                         max_seqlen_q);
+  } else {
+    return mla_with_kvcache(q_nope,
+                            q_pe,
+                            ckv,
+                            kpe,
+                            seqlens_k,
+                            cu_seqlens_q,
+                            max_seqlen_q,
+                            block_table,
+                            tile_scheduler_metadata,
+                            num_splits,
+                            softmax_scale,
+                            is_causal);
+  }
 }
 
 TORCH_LIBRARY_FRAGMENT(mate, m) {
@@ -832,21 +843,6 @@ TORCH_LIBRARY_FRAGMENT(mate, m) {
       "bool is_causal = False) -> Tensor[]");
 
   m.def(
-      "mla_asm("
-      "Tensor q_nope,"
-      "Tensor q_pe,"
-      "Tensor ckv,"
-      "Tensor kpe,"
-      "Tensor seqlens_k,"
-      "Tensor block_table,"
-      "Tensor tile_scheduler_metadata,"
-      "Tensor num_splits,"
-      "float sm_scale,"
-      "bool is_causal = False,"
-      "Tensor? cu_seqlens_q = None,"
-      "int? max_seqlen_q = None)  -> Tensor[]");
-
-  m.def(
       "get_mla_decoding_metadata("
       "Tensor seqlens_k,"
       "int num_q_tokens_per_head_k,"
@@ -877,7 +873,6 @@ TORCH_LIBRARY_FRAGMENT(mate, m) {
 TORCH_LIBRARY_IMPL(mate, PrivateUse1, m) {
   m.impl("mla", &mla);
   m.impl("mla_with_kvcache", &mla_with_kvcache);
-  m.impl("mla_asm", &mla_asm);
   m.impl("get_mla_decoding_metadata", &get_mla_decoding_metadata);
   m.impl("dispatch_mla_impl_for_fa_interface", &dispatch_mla_impl_for_fa_interface);
 }
