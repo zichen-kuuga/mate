@@ -33,6 +33,14 @@ follow_imports = "skip"
 ignore_errors = false
 strict_optional = false
 
+[tool.ruff.lint]
+ignore = [
+    # assign `lambda` expressions
+    "E731",
+    # temp disable
+    "F821",
+]
+
 [tool.setuptools.packages.find]
 where=["."]
 include=["mate*"]

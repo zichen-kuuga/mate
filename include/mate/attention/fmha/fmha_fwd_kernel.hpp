@@ -1,0 +1,220 @@
+#pragma once
+
+#include <mute/tensor.hpp>
+#include <mutlass/kernel_hardware_info.hpp>
+#include <mutlass/pipeline/pipeline.hpp>
+
+#include "named_barrier.hpp"
+
+namespace mate::attention::fmha {
+
+using namespace mute;
+
+template <class CollectiveMainloop_, class CollectiveEpilogue_, class TileScheduler_>
+struct FmhaFwdKernelWarpSpecialized {
+  using CollectiveMainloop = CollectiveMainloop_;
+  using CollectiveEpilogue = CollectiveEpilogue_;
+  using TileScheduler      = TileScheduler_;
+
+  static constexpr int NumLoadWarpSquads = CollectiveMainloop::NumLoadWarpSquads;
+  static constexpr int NumMmaWarpSquads  = CollectiveMainloop::NumMmaWarpSquads;
+
+  static constexpr int NumQKMmaWarps = CollectiveMainloop::NumQKConsumers * mutlass::NumWarpsPerWarpSquad;
+  static constexpr int NumPVMmaWarps = CollectiveMainloop::NumPVConsumers * mutlass::NumWarpsPerWarpSquad;
+
+  static constexpr int      SmemAlignmentBytes         = 256;
+  static constexpr uint32_t MinBlocksPerMultiprocessor = 1;
+  static constexpr uint32_t MaxThreadsPerBlock =
+      (NumLoadWarpSquads + NumMmaWarpSquads) * mutlass::NumThreadsPerWarpSquad;
+
+  using SharedStorage                    = typename CollectiveMainloop::SharedStorage;
+  static constexpr int SharedStorageSize = sizeof(SharedStorage);
+
+  static constexpr bool SingleProducerWarp = CollectiveMainloop::NumProducerThreads == mutlass::NumThreadsPerWarp;
+
+  using MainloopPipelineK       = typename CollectiveMainloop::MainloopPipelineK;
+  using MainloopPipelineV       = typename CollectiveMainloop::MainloopPipelineV;
+  using MainloopPipelineKState  = typename CollectiveMainloop::PipelineKState;
+  using MainloopPipelineVState  = typename CollectiveMainloop::PipelineVState;
+  using MainloopPipelineKParams = typename MainloopPipelineK::Params;
+  using MainloopPipelineVParams = typename MainloopPipelineV::Params;
+
+  using SeqlenInfo = typename CollectiveMainloop::SeqlenInfo;
+
+  using BarrierQ     = mutlass::arch::AsyncTransactionBarrier;
+  using NamedBarrier = mutlass::arch::AsyncBarrier;
+
+  struct MUTE_ALIGNAS(1) BarrierStorage {
+    uint8_t NamedBarriers[static_cast<int32_t>(FwdNamedBarriers::NumFwdNamedBarriers)];
+    uint8_t BarrierQ;
+    uint8_t PipelineK[MainloopPipelineK::NumBarriers];
+    uint8_t PipelineV[MainloopPipelineV::NumBarriers];
+  };
+
+  struct Arguments {
+    typename CollectiveMainloop::Arguments mainloop;
+    typename CollectiveEpilogue::Arguments epilogue;
+    typename TileScheduler::Arguments      scheduler;
+    mutlass::KernelHardwareInfo            hw_info{};
+  };
+
+  struct Params {
+    typename CollectiveMainloop::Params mainloop;
+    typename CollectiveEpilogue::Params epilogue;
+    typename TileScheduler::Params      scheduler;
+    mutlass::KernelHardwareInfo         hw_info{};
+  };
+
+  static Params to_underlying_arguments(const Arguments& args) {
+    MUTLASS_TRACE_HOST("to_underlying_arguments():");
+
+    int mp_count = args.hw_info.sm_count;
+    if (mp_count <= 0) {
+      MUTLASS_TRACE_HOST(
+          "  WARNING: Arguments do not include a valid MP count.\n"
+          " For optimal performance, popluate the arguments KernelHardwareInfo struct with the MP count.");
+      mp_count = mutlass::KernelHardwareInfo::query_device_multiprocessor_count(args.hw_info.device_id);
+    }
+
+    mutlass::KernelHardwareInfo hw_info{args.hw_info.device_id, mp_count};
+
+    return {CollectiveMainloop::to_underlying_arguments(args.mainloop),
+            CollectiveEpilogue::to_underlying_arguments(args.epilogue),
+            TileScheduler::to_underlying_arguments(args.scheduler),
+            hw_info};
+  }
+
+  static dim3 get_grid_shape(Params const& params) {
+    return TileScheduler::get_grid_shape(params.scheduler, params.hw_info.mp_count);
+  }
+
+  static dim3 get_block_shape() {
+    return dim3(MaxThreadsPerBlock, 1, 1);
+  }
+
+  MUTLASS_DEVICE
+  void operator()(Params const& params, char* smem_buf) {
+    // if (thread0()) {
+    //   printf("hello world JIT attention\n");
+    // }
+
+    int            thread_idx               = threadIdx.x;
+    int            warp_idx                 = mutlass::canonical_warp_idx();
+    int            lane_idx                 = thread_idx % mutlass::NumThreadsPerWarp;
+    int            warp_squad_idx           = mutlass::canonical_warp_squad_idx();
+    int            warp_idx_in_warp_squad   = warp_idx % mutlass::NumWarpsPerWarpSquad;
+    int            consumer_warp_squad_idx  = warp_squad_idx - 1;
+    int            thread_idx_in_warp_squad = thread_idx % mutlass::NumThreadsPerWarpSquad;
+    SharedStorage& shared_storage           = *reinterpret_cast<SharedStorage*>(smem_buf);
+
+    static constexpr int MmaThreadOffset = NumLoadWarpSquads * mutlass::NumThreadsPerWarpSquad;
+
+    mutlass::arch::allocate_async_barriers(sizeof(BarrierStorage));
+    BarrierStorage* barrier_storage = reinterpret_cast<BarrierStorage*>(0);
+
+    MainloopPipelineKParams pipeline_params_k;
+    pipeline_params_k.transaction_bytes = CollectiveMainloop::TmeTransactionBytesK;
+    pipeline_params_k.num_consumers     = NumQKMmaWarps;
+    MainloopPipelineK      pipeline_k(pipeline_params_k, reinterpret_cast<uint64_t>(&barrier_storage->PipelineK));
+    MainloopPipelineKState mainloop_pipe_k_producer_state = mutlass::make_producer_start_state<MainloopPipelineK>();
+    MainloopPipelineKState mainloop_pipe_k_consumer_state;
+
+    MainloopPipelineVParams pipeline_params_v;
+    pipeline_params_v.transaction_bytes = CollectiveMainloop::TmeTransactionBytesV;
+    pipeline_params_v.num_consumers     = NumPVMmaWarps;
+    MainloopPipelineV      pipeline_v(pipeline_params_v, reinterpret_cast<uint64_t>(&barrier_storage->PipelineV));
+    MainloopPipelineVState mainloop_pipe_v_producer_state = mutlass::make_producer_start_state<MainloopPipelineV>();
+    MainloopPipelineVState mainloop_pipe_v_consumer_state;
+
+    BarrierQ barrier_q{static_cast<uint32_t>(reinterpret_cast<uint64_t>(&barrier_storage->BarrierQ))};
+
+    if (warp_idx == 0) {
+      barrier_q.init(1);
+    }
+
+    CollectiveMainloop mainloop;
+    CollectiveEpilogue epilogue;
+    TileScheduler      scheduler;
+
+    __syncthreads();
+
+    int work_idx = 0;
+    if (warp_squad_idx == 0) {  // Producer
+      if constexpr (SingleProducerWarp) {
+        if (warp_idx_in_warp_squad != 0) {
+          return;
+        }
+      }
+
+      MUTLASS_PRAGMA_NO_UNROLL
+      for (auto work_tile_info = scheduler.get_initial_work(params.scheduler);
+           work_tile_info.is_valid(params.scheduler);
+           work_tile_info = scheduler.get_next_work(params.scheduler, work_tile_info)) {
+        auto block_coord = work_tile_info.get_block_coord(params.scheduler);
+
+        SeqlenInfo seqlen_info{
+            static_cast<uint32_t>(get<2>(block_coord)),
+            static_cast<uint32_t>(get<0>(params.mainloop.shape_Q)),
+            static_cast<uint32_t>(!CollectiveMainloop::IsPagedKV
+                                      ? size<0>(params.mainloop.shape_K)
+                                      : size<0>(params.mainloop.shape_K) * size<1>(params.mainloop.shape_pagetable)),
+            params.mainloop.cu_seqlens_q,
+            params.mainloop.cu_seqlens_k,
+            params.mainloop.seqused_q,
+            params.mainloop.seqused_k};
+
+        mainloop.load(params.mainloop,
+                      pipeline_k,
+                      pipeline_v,
+                      mainloop_pipe_k_producer_state,
+                      mainloop_pipe_v_producer_state,
+                      shared_storage,
+                      barrier_storage,
+                      seqlen_info,
+                      block_coord,
+                      work_idx);
+      }
+    } else {  // Consumer
+      MUTLASS_PRAGMA_NO_UNROLL
+      for (auto work_tile_info = scheduler.get_initial_work(params.scheduler);
+           work_tile_info.is_valid(params.scheduler);
+           work_tile_info = scheduler.get_next_work(params.scheduler, work_tile_info)) {
+        auto block_coord = work_tile_info.get_block_coord(params.scheduler);
+
+        SeqlenInfo seqlen_info{
+            static_cast<uint32_t>(get<2>(block_coord)),
+            static_cast<uint32_t>(get<0>(params.mainloop.shape_Q)),
+            static_cast<uint32_t>(!CollectiveMainloop::IsPagedKV
+                                      ? size<0>(params.mainloop.shape_K)
+                                      : size<0>(params.mainloop.shape_K) * size<1>(params.mainloop.shape_pagetable)),
+            params.mainloop.cu_seqlens_q,
+            params.mainloop.cu_seqlens_k,
+            params.mainloop.seqused_q,
+            params.mainloop.seqused_k};
+
+        auto results = mainloop.mma(params.mainloop,
+                                    pipeline_k,
+                                    pipeline_v,
+                                    mainloop_pipe_k_consumer_state,
+                                    mainloop_pipe_v_consumer_state,
+                                    shared_storage,
+                                    barrier_storage,
+                                    seqlen_info,
+                                    block_coord,
+                                    threadIdx.x - MmaThreadOffset,
+                                    work_idx);
+
+        Tensor acc = get<0>(results);
+        epilogue.store(params.epilogue,
+                       acc,
+                       acc,
+                       typename CollectiveMainloop::TiledMmaPV{},
+                       threadIdx.x - MmaThreadOffset,
+                       seqlen_info,
+                       block_coord);
+      }
+    }
+  }
+};
+
+}  // namespace mate::attention::fmha

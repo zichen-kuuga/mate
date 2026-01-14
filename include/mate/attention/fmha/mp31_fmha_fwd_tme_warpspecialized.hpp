@@ -1,0 +1,870 @@
+#pragma once
+
+#include <mutlass/mutlass.h>
+
+#include <mute/tensor.hpp>
+#include <mutlass/gemm/collective/collective_builder.hpp>
+
+#include "block_info.hpp"
+#include "load_primitive_builder.hpp"
+#include "mask.hpp"
+#include "paged_kv.hpp"
+#include "seqlen.hpp"
+#include "softmax.hpp"
+#include "utils.hpp"
+
+#define SHOW(x)   \
+  print(#x ": "); \
+  print(x);       \
+  print("\n")
+
+namespace mate::attention::fmha {
+
+using namespace mute;
+
+template <class Element_,
+          class ElementAccumulator_,
+          class TileShape_,
+          int  StagesK_,
+          int  StagesV_,
+          int  HeadDimV_,
+          int  NumQKConsumers_,
+          bool HasCuseqlensQ_,
+          bool HasCuseqlensK_,
+          bool HasSequsedQ_,
+          bool HasSequsedK_,
+          bool IsPagedKV_,
+          bool IsCausal_,
+          bool IsLocal_,
+          bool HasLearableSink_,
+          bool HasSoftcap_,
+          int  HeadRatio_,
+          int  PageSize_,
+          bool PackGQA_,
+          int  NumPVConsumers_ = NumQKConsumers_>
+struct Mp31FmhaFwdTmeWarpSpecialized {
+  using Element            = Element_;
+  using ElementAccumulator = ElementAccumulator_;
+
+  using TileShape                = TileShape_;
+  static constexpr int TileM     = get<0>(TileShape{});
+  static constexpr int TileN     = get<1>(TileShape{});
+  static constexpr int HeadDimQK = get<2>(TileShape{});
+  static constexpr int HeadDimVO = HeadDimV_;
+
+  static constexpr int NumLoadWarpSquads = 1;
+  static constexpr int NumQKConsumers    = NumQKConsumers_;
+  static constexpr int NumPVConsumers    = NumPVConsumers_;
+  // For Pinghu, the consumer granularity is WarpSquad
+  static constexpr int NumMmaWarpSquads = std::max(NumQKConsumers_, NumPVConsumers_);
+  static constexpr int NumMmaThreads    = NumMmaWarpSquads * mutlass::NumThreadsPerWarpSquad;
+
+  static constexpr int  NumProducerThreads = mutlass::NumThreadsPerWarp;
+  static constexpr bool SingleProducerWarp = NumProducerThreads == mutlass::NumThreadsPerWarp;
+
+  static_assert(TileM % NumQKConsumers == 0);
+  static_assert(TileM % NumPVConsumers == 0);
+
+  static constexpr bool HasCuseqlensQ = HasCuseqlensQ_;
+  static constexpr bool HasCuseqlensK = HasCuseqlensK_;
+  static constexpr bool HasSequsedQ   = HasSequsedQ_;
+  static constexpr bool HasSequsedK   = HasSequsedK_;
+
+  static constexpr bool IsPagedKV = IsPagedKV_;
+  static constexpr bool IsCausal  = IsCausal_;
+  static constexpr bool IsLocal   = IsLocal_;
+
+  static constexpr bool HasLearableSink = HasLearableSink_;
+  static constexpr bool HasSoftcap      = HasSoftcap_;
+
+  static constexpr int HeadRatio = HeadRatio_;
+  static constexpr int PageSize  = PageSize_;
+
+  static constexpr bool PackGQA = PackGQA_;
+
+  static constexpr bool IntraWarpSquadOverlap = false;
+
+  static constexpr bool IsMmaPvRS = false;
+
+  static constexpr int StagesK = StagesK_;
+  static constexpr int StagesV = StagesV_;
+
+  static constexpr int Alignment = 32 / sizeof_bits_v<Element>;
+
+  using ShapeQKV  = Shape<int32_t, int32_t, int32_t, int32_t>;  // (seqlen, d, head, batch)
+  using StrideQKV = Stride<int64_t, _1, int64_t, int64_t>;
+
+  using ShapePageTable  = Shape<int32_t, int32_t>;  // (batch, max_num_pages_per_seq)
+  using StridePageTable = Stride<int64_t, _1>;
+
+  using ShapeRotary  = Shape<int32_t, int32_t>;
+  using StrideRotary = Stride<int64_t, _1>;
+
+  using StrideDescale = Stride<int64_t, int64_t>;
+
+  using SeqlenInfo = SeqlenInfoQK<HasCuseqlensQ, HasSequsedQ, HasCuseqlensK, HasSequsedK>;
+  using BlockInfo  = BlockInfo<SeqlenInfo, TileM, TileN, IsCausal, IsLocal, HeadRatio>;
+
+  // ((head_ratio, seqlen_q), d, nheads_kv, batch)
+  using ShapeQPacked =
+      std::conditional_t<!PackGQA, ShapeQKV, Shape<Shape<int32_t, int32_t>, int32_t, int32_t, int32_t>>;
+  using StrideQPacked = std::conditional_t<!PackGQA, StrideQKV, Stride<Stride<int64_t, int64_t>, _1, int64_t, int64_t>>;
+
+  // Tile View
+  using TileShapeQKD = Shape<Int<TileM>, Int<TileN>, Int<HeadDimQK>>;
+  using TileShapePDV = Shape<Int<TileM>, Int<HeadDimVO>, Int<TileN>>;
+
+  using AtomLayoutQK = Layout<Shape<Int<NumQKConsumers>, _1, _1>>;
+
+  using TiledMmaQK = decltype(mute::make_tiled_mma(mute::MP31::SQMMA::ss_op_selector<Element,
+                                                                                     Element,
+                                                                                     ElementAccumulator,
+                                                                                     TileShapeQKD,
+                                                                                     TCE::Major::K,
+                                                                                     TCE::Major::K,
+                                                                                     Int<TileM / NumQKConsumers>>(),
+                                                   AtomLayoutQK{}));
+
+  using AtomLayoutPV = Layout<Shape<Int<NumPVConsumers>, _1, _1>>;
+
+  using TiledMmaPV = decltype(mute::make_tiled_mma(mute::MP31::SQMMA::ss_op_selector<Element,
+                                                                                     Element,
+                                                                                     ElementAccumulator,
+                                                                                     TileShapePDV,
+                                                                                     TCE::Major::K,
+                                                                                     TCE::Major::MN,
+                                                                                     Int<TileM / NumPVConsumers>>(),
+                                                   AtomLayoutPV{}));
+
+  // TODO: refine ss_smem_selector
+  using SmemAtomLayoutQ =
+      decltype(mutlass::gemm::collective::detail::
+                   ss_smem_selector_A<TCE::Major::K, Element, typename TiledMmaQK::Atom::MMA_Op, TileShapeQKD>());
+  using SmemAtomLayoutK =
+      decltype(mutlass::gemm::collective::detail::
+                   ss_smem_selector_B<TCE::Major::K, Element, typename TiledMmaQK::Atom::MMA_Op, TileShapeQKD>());
+
+  using SmemAtomLayoutP =
+      decltype(mutlass::gemm::collective::detail::
+                   ss_smem_selector_A<TCE::Major::K, Element, typename TiledMmaPV::Atom::MMA_Op, TileShapePDV>());
+  using SmemAtomLayoutV =
+      decltype(mutlass::gemm::collective::detail::
+                   ss_smem_selector_B<TCE::Major::MN, Element, typename TiledMmaPV::Atom::MMA_Op, TileShapePDV>());
+
+  using SmemLayoutQ = decltype(tile_to_shape(SmemAtomLayoutQ{}, select<0, 2>(TileShapeQKD{})));
+  using SmemLayoutK = decltype(tile_to_shape(
+      SmemAtomLayoutK{}, make_shape(shape<1>(TileShapeQKD{}), shape<2>(TileShapeQKD{}), Int<StagesK>{})));
+  using SmemLayoutP = decltype(tile_to_shape(SmemAtomLayoutP{}, select<0, 2>(TileShapePDV{})));
+  using SmemLayoutV = decltype(tile_to_shape(
+      SmemAtomLayoutV{}, make_shape(shape<1>(TileShapePDV{}), shape<2>(TileShapePDV{}), Int<StagesV>{})));
+
+  static constexpr TME::CacheHint TmeQInnerHint = TME::CacheHint::CACHE_NORMAL;
+  static constexpr TME::CacheHint TmeQOuterHint = TME::CacheHint::CACHE_NORMAL;
+  static constexpr TME::CacheHint TmeKInnerHint = TME::CacheHint::CACHE_NORMAL;
+  static constexpr TME::CacheHint TmeKOuterHint = TME::CacheHint::CACHE_NORMAL;
+  static constexpr TME::CacheHint TmeVInnerHint = TME::CacheHint::CACHE_NORMAL;
+  static constexpr TME::CacheHint TmeVOuterHint = TME::CacheHint::CACHE_NORMAL;
+
+  using TmeLoadKeyBuilder = Mp31FmhaTmeLoadKeyBuilder<Element, SmemLayoutK, StrideQKV, TmeKInnerHint, TmeKOuterHint>;
+
+  static constexpr int FragmentSize = TmeLoadKeyBuilder::Fragment;
+
+  using FragmentType = typename TmeLoadKeyBuilder::FragmentType;
+  using PermuteTile  = Tile<Underscore, typename TmeLoadKeyBuilder::PermuteTileN, Underscore>;
+
+  using PermutedShapeK = decltype(TmeLoadKeyBuilder::get_permuted_shape(make_tensor(
+      make_gmem_ptr(static_cast<Element const*>(nullptr)), repeat_like(StrideQKV{}, int32_t(0)), StrideQKV{})));
+
+  using TmeKTileShape = typename TmeLoadKeyBuilder::TmeKTileShape;
+
+  using BarrierQ = mutlass::arch::AsyncTransactionBarrier;
+
+  using TME_Q = decltype(make_tme_copy<TmeQInnerHint, TmeQOuterHint>(
+      MP31_TME_LOAD{},
+      make_tensor(
+          make_gmem_ptr(static_cast<Element const*>(nullptr)), repeat_like(StrideQKV{}, int32_t(0)), StrideQKV{}),
+      SmemLayoutQ{}));
+  using TME_K = typename TmeLoadKeyBuilder::TME_K;
+  using TME_V = decltype(make_tme_copy<TmeVInnerHint, TmeVOuterHint>(
+      MP31_TME_LOAD{},
+      make_tensor(make_gmem_ptr(static_cast<Element const*>(nullptr)),
+                  repeat_like(StrideQKV{}, int32_t(0)),
+                  select<1, 0, 2, 3>(StrideQKV{})),
+      take<0, 2>(SmemLayoutV{})));
+
+  using R2SCopyAtom  = Copy_Atom<UniversalCopy<FragmentType>, Element>;
+  using R2STiledCopy = decltype(make_tiled_copy_C(R2SCopyAtom{}, convert_to_permuted_mma(TiledMmaQK{}, PermuteTile{})));
+
+  using MainloopPipelineK = mutlass::Mp31PipelineTmeAsync<StagesK>;
+  using MainloopPipelineV = mutlass::Mp31PipelineTmeAsync<StagesV>;
+
+  using PipelineKState = typename MainloopPipelineK::PipelineState;
+  using PipelineVState = typename MainloopPipelineV::PipelineState;
+
+  struct SharedStorage {
+    mute::array_aligned<Element, cosize_v<SmemLayoutQ>> smem_q;
+    mute::array_aligned<Element, cosize_v<SmemLayoutK>> smem_k;
+    mute::array_aligned<Element, cosize_v<SmemLayoutP>> smem_p;
+    mute::array_aligned<Element, cosize_v<SmemLayoutV>> smem_v;
+  };
+
+  static constexpr int TmeTransactionBytesQ = mutlass::bits_to_bytes(size(SmemLayoutQ{}) * sizeof_bits_v<Element>);
+  static constexpr int TmeTransactionBytesK =
+      mutlass::bits_to_bytes(size(take<0, 2>(SmemLayoutK{})) * sizeof_bits_v<Element>);
+  static constexpr int TmeTransactionBytesV =
+      mutlass::bits_to_bytes(size(take<0, 2>(SmemLayoutV{})) * sizeof_bits_v<Element>);
+
+  struct Arguments {
+    Element const* const ptr_Q;
+    ShapeQKV const       shape_Q;
+    StrideQKV const      stride_Q;
+    Element* const       ptr_K;
+    ShapeQKV const       shape_K;
+    StrideQKV const      stride_K;
+    Element* const       ptr_V;
+    int32_t const        headdim_V;
+    StrideQKV const      stride_V;
+
+    // AppendKV
+    Element const* const ptr_K_new;
+    ShapeQKV const       shape_K_new;
+    StrideQKV const      stride_K_new;
+    Element const* const ptr_V_new;
+    StrideQKV const      stride_V_new;
+
+    // Rotary
+    Element const* const ptr_rotary_cos;
+    ShapeRotary const    shape_rotary;
+    StrideRotary const   stride_rotary_cos;
+    Element const* const ptr_rotary_sin;
+    StrideRotary const   stride_rotary_sin;
+
+    // PageTable
+    int const* const      ptr_pagetable;
+    ShapePageTable const  shape_pagetable;
+    StridePageTable const stride_pagetable;
+
+    // Scale
+    float const         softmax_scale;
+    float const*        ptr_q_descale;
+    StrideDescale const stride_q_descale;
+    float const*        ptr_k_descale;
+    StrideDescale const stride_k_descale;
+    float const*        ptr_v_descale;
+    StrideDescale const stride_v_descale;
+
+    // Local
+    int const window_size_left  = -1;
+    int const window_size_right = -1;
+
+    // Softcap
+    float const softcap_val;
+
+    int const num_splits;
+
+    // Aux tensors
+    uint32_t const* const kv_batch_idx     = nullptr;
+    uint32_t const* const cu_seqlens_q     = nullptr;
+    uint32_t const* const cu_seqlens_k     = nullptr;
+    uint32_t const* const cu_seqlens_k_new = nullptr;
+    uint32_t const* const seqused_q        = nullptr;
+    uint32_t const* const seqused_k        = nullptr;
+    uint32_t const* const seqlens_rotary   = nullptr;
+  };
+
+  struct Params {
+    Element const* const ptr_Q;
+    ShapeQKV const       shape_Q;
+    StrideQKV const      stride_Q;
+    ShapeQPacked const   shape_Q_packed;
+    StrideQPacked const  stride_Q_packed;
+    Element* const       ptr_K;
+    ShapeQKV const       shape_K;
+    PermutedShapeK const permuted_shape_K;
+    StrideQKV const      stride_K;
+    Element* const       ptr_V;
+    ShapeQKV const       shape_V;
+    int32_t const        headdim_V;
+    StrideQKV const      stride_V;
+
+    // AppendKV
+    Element const* const ptr_K_new;
+    ShapeQKV const       shape_K_new;
+    StrideQKV const      stride_K_new;
+    Element const* const ptr_V_new;
+    StrideQKV const      stride_V_new;
+
+    // Rotary
+    Element const* const ptr_rotary_cos;
+    ShapeRotary const    shape_rotary;
+    StrideRotary const   stride_rotary_cos;
+    Element const* const ptr_rotary_sin;
+    StrideRotary const   stride_rotary_sin;
+
+    // PageTable
+    int const* const      ptr_pagetable;
+    ShapePageTable const  shape_pagetable;
+    StridePageTable const stride_pagetable;
+
+    // TiledCopy
+    TME_Q tme_load_Q;
+    TME_K tme_load_K;
+    TME_V tme_load_V;
+
+    // Scale
+    float const         softmax_scale;
+    float const         softmax_scale_log2;
+    float const*        ptr_q_descale;
+    StrideDescale const stride_q_descale;
+    float const*        ptr_k_descale;
+    StrideDescale const stride_k_descale;
+    float const*        ptr_v_descale;
+    StrideDescale const stride_v_descale;
+
+    // Local
+    int const window_size_left  = -1;
+    int const window_size_right = -1;
+
+    // Aux tensors
+    uint32_t const* const kv_batch_idx     = nullptr;
+    uint32_t const* const cu_seqlens_q     = nullptr;
+    uint32_t const* const cu_seqlens_k     = nullptr;
+    uint32_t const* const cu_seqlens_k_new = nullptr;
+    uint32_t const* const seqused_q        = nullptr;
+    uint32_t const* const seqused_k        = nullptr;
+    uint32_t const* const seqlens_rotary   = nullptr;
+  };
+
+  static Params to_underlying_arguments(Arguments const& args) {
+    Tensor mQ         = make_tensor(make_gmem_ptr(args.ptr_Q), args.shape_Q, args.stride_Q);
+    TME_Q  tme_load_Q = make_tme_copy<TmeQInnerHint, TmeQOuterHint>(MP31_TME_LOAD{}, mQ, SmemLayoutQ{});
+
+    print("TME_Q:");
+    print(tme_load_Q);
+    print("\n");
+
+    Tensor         mK               = make_tensor(make_gmem_ptr(args.ptr_K), args.shape_K, args.stride_K);
+    TME_K          tme_load_K       = TmeLoadKeyBuilder::make_tme_copy(mK);
+    PermutedShapeK permuted_shape_K = TmeLoadKeyBuilder::get_permuted_shape(mK);
+
+    print("TME_K:");
+    print(tme_load_K);
+    print("\n");
+
+    auto   shape_V    = make_shape(args.headdim_V, get<0>(args.shape_K), get<2>(args.shape_K), get<3>(args.shape_K));
+    Tensor mV         = make_tensor(make_gmem_ptr(args.ptr_V), shape_V, select<1, 0, 2, 3>(args.stride_V));
+    TME_V  tme_load_V = make_tme_copy<TmeVInnerHint, TmeVOuterHint>(MP31_TME_LOAD{}, mV, take<0, 2>(SmemLayoutV{}));
+
+    print("TME_V:");
+    print(tme_load_V);
+    print("\n");
+
+    // If PackGQA, reshape Q to be ((head_ratio, seqlen_q), head_size, num_head_kv, batch_size)
+    int const  qhead_per_k_head = !PackGQA ? 1 : HeadRatio;
+    auto const shape_Q_packed =
+        mute::conditional_return<!PackGQA>(args.shape_Q,
+                                           make_shape(make_shape(qhead_per_k_head, get<0>(args.shape_Q)),
+                                                      get<1>(args.shape_Q),
+                                                      get<2>(args.shape_K),
+                                                      get<3>(args.shape_Q)));
+
+    auto const stride_Q_packed =
+        mute::conditional_return<!PackGQA>(args.stride_Q,
+                                           make_stride(make_stride(get<2>(args.stride_Q), get<0>(args.stride_Q)),
+                                                       get<1>(args.stride_Q),
+                                                       get<2>(args.stride_Q) * qhead_per_k_head,
+                                                       get<3>(args.stride_Q)));
+
+    float const log2e = std::log2(std::exp(1.0f));
+
+    SHOW(shape_Q_packed);
+    SHOW(stride_Q_packed);
+
+    SHOW(TiledMmaQK{});
+    SHOW(TiledMmaPV{});
+
+    SHOW(SmemLayoutQ{});
+    SHOW(SmemLayoutK{});
+    SHOW(SmemLayoutP{});
+    SHOW(SmemLayoutV{});
+
+    SHOW(R2STiledCopy{});
+
+    return Params{
+        .ptr_Q            = args.ptr_Q,
+        .shape_Q          = args.shape_Q,
+        .stride_Q         = args.stride_Q,
+        .shape_Q_packed   = shape_Q_packed,
+        .stride_Q_packed  = stride_Q_packed,
+        .ptr_K            = args.ptr_K,
+        .shape_K          = args.shape_K,
+        .permuted_shape_K = permuted_shape_K,
+        .stride_K         = args.stride_K,
+        .ptr_V            = args.ptr_V,
+        .shape_V          = shape_V,
+        .headdim_V        = args.headdim_V,
+        .stride_V         = args.stride_V,
+
+        .ptr_pagetable    = args.ptr_pagetable,
+        .shape_pagetable  = args.shape_pagetable,
+        .stride_pagetable = args.stride_pagetable,
+
+        .tme_load_Q = tme_load_Q,
+        .tme_load_K = tme_load_K,
+        .tme_load_V = tme_load_V,
+
+        .softmax_scale      = args.softmax_scale,
+        .softmax_scale_log2 = args.softmax_scale * log2e,
+
+        .cu_seqlens_q = args.cu_seqlens_q,
+        .cu_seqlens_k = args.cu_seqlens_k,
+        .seqused_q    = args.seqused_q,
+        .seqused_k    = args.seqused_k,
+    };
+  }
+
+  template <class BarrierStorage, class BlockCoord>
+  MUTE_DEVICE void load(Params const&      params,
+                        MainloopPipelineK& pipeline_k,
+                        MainloopPipelineV& pipeline_v,
+                        PipelineKState&    smem_pipe_write_k,
+                        PipelineVState&    smem_pipe_write_v,
+                        SharedStorage&     shared_storage,
+                        BarrierStorage*    barrier_storage,
+                        SeqlenInfo const&  seqlen_info,
+                        BlockCoord         blk_coord,
+                        int&               work_idx) {
+    int const m_block   = get<0>(blk_coord);
+    int const bidh      = get<1>(blk_coord);
+    int const bidb      = get<2>(blk_coord);
+    int const split_idx = get<3>(blk_coord);
+
+    auto [n_block_min, n_block_max] = BlockInfo::get_n_block_min_max(
+        seqlen_info, m_block, split_idx, /*splits*/ 1, params.window_size_left, params.window_size_right);
+
+    Tensor sQ = make_tensor(make_smem_ptr(shared_storage.smem_q.data()), SmemLayoutQ{});
+    Tensor sK = make_tensor(make_smem_ptr(shared_storage.smem_k.data()), SmemLayoutK{});
+    Tensor sV = make_tensor(make_smem_ptr(shared_storage.smem_v.data()), SmemLayoutV{});
+
+    int const thread_idx             = threadIdx.x % NumProducerThreads;
+    int const bidh_kv                = !PackGQA ? bidh / HeadRatio : bidh;
+    int const bidb_kv                = bidb;
+    int const warp_idx               = mutlass::canonical_warp_idx();
+    int const warp_idx_in_warp_squad = warp_idx % mutlass::NumWarpsPerWarpSquad;
+
+    Tensor mQ = params.tme_load_Q.get_tme_tensor(params.shape_Q)(_, _, bidh, HasCuseqlensQ ? 0 : bidb);
+    Tensor mK = params.tme_load_K.get_tme_tensor(params.permuted_shape_K)(_, _, bidh_kv, _);
+    Tensor mV = params.tme_load_V.get_tme_tensor(params.shape_V)(_, _, bidh_kv, _);
+
+    Tensor gQ = local_tile(domain_offset(make_coord(seqlen_info.offset_q, _0{}), mQ),
+                           select<0, 2>(TileShapeQKD{}),
+                           make_coord(m_block, _0{}));  // (TileM, TileK)
+    Tensor gK = local_tile(domain_offset(make_coord(seqlen_info.offset_k, _0{}, _0{}), mK),
+                           TmeKTileShape{},
+                           make_coord(_, _0{}, _));  // (TileN, TileK, n, k)
+    Tensor gV = local_tile(domain_offset(make_coord(_0{}, seqlen_info.offset_k, _0{}), mV),
+                           select<1, 2>(TileShapePDV{}),
+                           make_coord(_0{}, _, _));  // (TileK, TileN, n, k)
+
+    auto   cta_tme_Q = params.tme_load_Q.get_slice(0);
+    Tensor tQgQ      = group_modes<0, 3>(cta_tme_Q.partition_S(gQ));
+    Tensor tQsQ      = group_modes<0, 3>(cta_tme_Q.partition_D(sQ));
+
+    auto   cta_tme_K = params.tme_load_K.get_slice(0);
+    Tensor tKgK      = group_modes<0, 3>(cta_tme_K.partition_S(gK));  // (TME, n, l)
+    Tensor tKsK      = group_modes<0, 3>(cta_tme_K.partition_D(sK));  // (TME, pipe)
+
+    auto   cta_tme_V = params.tme_load_V.get_slice(0);
+    Tensor tVgV      = group_modes<0, 3>(cta_tme_V.partition_S(gV));  // (TME, n, l)
+    Tensor tVsV      = group_modes<0, 3>(cta_tme_V.partition_D(sV));  // (TME, pipe)
+
+    int const bidb_kv_idx = !HasCuseqlensK && !IsPagedKV ? bidb_kv : 0;
+
+    using KVManager = PagedKVManager<IsPagedKV, !IntraWarpSquadOverlap>;
+
+    KVManager paged_kv_manager{
+        params.ptr_pagetable, params.shape_pagetable, params.stride_pagetable, bidb_kv, bidb_kv_idx};
+
+    auto load_K = [&](int const n_block, auto& smem_pipe_write) {
+      pipeline_k.producer_acquire(smem_pipe_write);
+      uint32_t bar_id = pipeline_k.producer_get_barrier_id(smem_pipe_write);
+
+      auto [n_block_idx, bidb_kv_idx] = paged_kv_manager.get_indices_for_tme_k();
+
+      // if (threadIdx.x == 0) {
+      //   printf("K: n_block_idx:%d bidb_kv_idx:%d\n", n_block_idx, bidb_kv_idx);
+      // }
+
+      copy(params.tme_load_K.with(bar_id), tKgK(_, n_block_idx, bidb_kv_idx), tKsK(_, smem_pipe_write.index()));
+      ++smem_pipe_write;
+    };
+
+    auto load_V = [&](int const n_block, auto& smem_pipe_write) {
+      pipeline_v.producer_acquire(smem_pipe_write);
+      uint32_t bar_id = pipeline_v.producer_get_barrier_id(smem_pipe_write);
+
+      auto [n_block_idx, bidb_kv_idx] = paged_kv_manager.get_indices_for_tme_v();
+
+      // if (threadIdx.x == 0) {
+      //   printf("V: n_block_idx:%d bidb_kv_idx:%d\n", n_block_idx, bidb_kv_idx);
+      // }
+
+      copy(params.tme_load_V.with(bar_id), tVgV(_, n_block_idx, bidb_kv_idx), tVsV(_, smem_pipe_write.index()));
+      ++smem_pipe_write;
+    };
+
+    // Now tme load kv
+    bool should_load_KV = (SingleProducerWarp || warp_idx_in_warp_squad == 0);
+
+    int n_block = n_block_max - 1;
+
+    BarrierQ barrier_q{static_cast<uint32_t>(reinterpret_cast<uint64_t>(&barrier_storage->BarrierQ))};
+
+    // TME load Q
+    if constexpr (true) {
+      if (SingleProducerWarp || warp_idx_in_warp_squad == 0) {
+        barrier_q.arrive_and_expect_tx(TmeTransactionBytesQ);
+        uint32_t bar_id = barrier_q.get_barrier_id();
+
+        copy(params.tme_load_Q.with(bar_id), tQgQ, tQsQ);
+      }
+    }
+
+    // Tme load K
+    if (should_load_KV) {
+      paged_kv_manager.template load_page_table_for_tme</* FirstIter */ true>(n_block);
+
+      load_K(n_block, smem_pipe_write_k);
+    }
+
+    if (!IntraWarpSquadOverlap) {
+      if (should_load_KV) {
+        load_V(n_block, smem_pipe_write_v);
+      }
+    }
+
+    int n_block_prev = n_block;
+    --n_block;
+
+    for (; n_block >= n_block_min; --n_block) {
+      if (should_load_KV) {
+        paged_kv_manager.template load_page_table_for_tme</* FirstIter */ false>(n_block);
+        load_K(n_block, smem_pipe_write_k);
+        if constexpr (IntraWarpSquadOverlap) {
+          load_V(n_block_prev, smem_pipe_write_v);
+        } else {
+          load_V(n_block, smem_pipe_write_v);
+        }
+      }
+      n_block_prev = n_block;
+    }
+
+    if constexpr (IntraWarpSquadOverlap) {
+      if (should_load_KV) {
+        load_V(n_block_prev, smem_pipe_write_v);
+      }
+    }
+
+    if (threadIdx.x == 0) {
+      // printf("bar_q_id:%d\n", barrier_q.get_barrier_id());
+      // printf("block_coord:%d %d %d\n", m_block, bidh, bidb);
+      // SHOW(tVgV);
+      // SHOW(tVsV);
+    }
+  }
+
+  template <class BarrierStorage, class BlockCoord>
+  MUTE_DEVICE auto mma(Params const&      params,
+                       MainloopPipelineK& pipeline_k,
+                       MainloopPipelineV& pipeline_v,
+                       PipelineKState&    smem_pipe_read_k,
+                       PipelineVState&    smem_pipe_read_v,
+                       SharedStorage&     shared_storage,
+                       BarrierStorage*    barrier_storage,
+                       SeqlenInfo const&  seqlen_info,
+                       BlockCoord         blk_coord,
+                       int const          thread_idx,
+                       int&               work_idx) {
+    int const m_block   = get<0>(blk_coord);
+    int const bidh      = get<1>(blk_coord);
+    int const bidb      = get<2>(blk_coord);
+    int const split_idx = get<3>(blk_coord);
+
+    auto [n_block_min, n_block_max] = BlockInfo::get_n_block_min_max(
+        seqlen_info, m_block, split_idx, /*splits*/ 1, params.window_size_left, params.window_size_right);
+
+    int const thread_idx_in_warpgroup = thread_idx % mutlass::NumThreadsPerWarpSquad;
+    int const warpgroup_idx           = thread_idx / mutlass::NumThreadsPerWarpSquad;
+
+    BarrierQ barrier_q{static_cast<uint32_t>(reinterpret_cast<uint64_t>(&barrier_storage->BarrierQ))};
+
+    Tensor sQ = make_tensor(make_smem_ptr(shared_storage.smem_q.data()), SmemLayoutQ{});
+    Tensor sK = make_tensor(make_smem_ptr(shared_storage.smem_k.data()), SmemLayoutK{});
+    Tensor sP = make_tensor(make_smem_ptr(shared_storage.smem_p.data()), SmemLayoutP{});
+    Tensor sV = make_tensor(make_smem_ptr(shared_storage.smem_v.data()), SmemLayoutV{});
+
+    TiledMmaQK tiled_mma_qk;
+    TiledMmaPV tiled_mma_pv;
+
+    ThrMMA thr_mma_qk = tiled_mma_qk.get_thread_slice(thread_idx);
+    ThrMMA thr_mma_pv = tiled_mma_pv.get_thread_slice(thread_idx);
+
+    Tensor tSrQ = thr_mma_qk.partition_fragment_A(sQ);
+    Tensor tSrK = thr_mma_qk.partition_fragment_B(sK);
+    Tensor tOrP = thr_mma_pv.partition_fragment_A(sP);
+    Tensor tOrV = thr_mma_pv.partition_fragment_B(sV);
+
+    if (thread_idx_in_warpgroup == 0) {
+      // print("tSrQ:"); print(mute::MP31::SQMMA::raw_pointer_cast(tSrQ.data())); print("\n");
+      // print("tOrP:"); print(mute::MP31::SQMMA::raw_pointer_cast(tOrP.data())); print("\n");
+
+      // SHOW(tSrQ);
+      // SHOW(tOrP);
+    }
+
+    R2STiledCopy tiled_copy_r2s;
+    ThrCopy      thr_copy_r2s = tiled_copy_r2s.get_thread_slice(thread_idx);
+    Tensor       tPsP         = thr_copy_r2s.partition_D(mute::as_position_independent_swizzle_tensor(sP));
+
+    auto write_P_to_smem = [&](auto& accum_cvt) {
+      Tensor tPrP = thr_copy_r2s.retile_S(accum_cvt);
+      copy(tiled_copy_r2s, tPrP, tPsP);
+      // TODO: remote sync
+    };
+
+    auto arrive_on_P_write_barrier = [&] {
+      __syncwarp();
+      // TODO: remote sync
+    };
+
+    // Q is ready
+    barrier_q.wait(work_idx % 2);
+
+    Tensor acc_pv = partition_fragment_C(tiled_mma_pv, take<0, 2>(TileShapePDV{}));
+
+    clear(acc_pv);
+
+    // if (thread_idx == 0) {
+    //   SHOW(tPsP);
+    // }
+
+    Softmax<size<0>(layout_acc_mn(tiled_mma_pv, acc_pv.layout()))> softmax{params.softmax_scale,
+                                                                           params.softmax_scale_log2};
+
+    int const seqlen_q = seqlen_info.seqlen_q;
+    int const seqlen_k = seqlen_info.seqlen_k;
+    int       n_block  = n_block_max - 1;
+
+    Mask<TileM, TileN, PackGQA, TiledMmaQK> mask{
+        thread_idx, seqlen_q, seqlen_k, params.window_size_left, params.window_size_right, 0};
+
+    if constexpr (IntraWarpSquadOverlap) {
+      Tensor acc_qk = partition_fragment_C(tiled_mma_qk, take<0, 2>(TileShapeQKD{}));
+      // trigger zero init sqmma
+      clear(acc_qk);
+
+      pipeline_k.consumer_wait(smem_pipe_read_k);
+
+      // MMA QK
+      mute::gemm(tiled_mma_qk, tSrQ, tSrK(_, _, _, smem_pipe_read_k.index()), acc_qk);
+
+      warpsquad_wait();
+      pipeline_k.consumer_release(smem_pipe_read_k);
+      ++smem_pipe_read_k;
+
+      // Mask Mode
+      // mask.template apply</*SeqlenMask*/true, IsCausal, IsLocal>(acc_qk, m_block, n_block);
+
+      // Softmax
+      Tensor correction_scales = softmax.template online_softmax<true, true>(acc_qk, tiled_mma_qk);
+
+      Tensor accum_cvt = make_fragment_like<Element>(acc_qk);
+      convert_type<FragmentSize>(acc_qk, accum_cvt);
+
+      if constexpr (!IsMmaPvRS) {
+        write_P_to_smem(accum_cvt);
+      }
+      if constexpr (!IsMmaPvRS) {
+        arrive_on_P_write_barrier();
+      }
+
+      --n_block;
+
+      // Each step does gemm0 for iter n_block, gemm1 for iter n_block+1, and softmax for iter n_block
+      auto fwd_step = [&](int const n_block, auto mask_fn, auto check_inf_type) {
+        static constexpr bool CheckInf = decltype(check_inf_type)::value;
+
+        Tensor acc_qk = partition_fragment_C(tiled_mma_qk, take<0, 2>(TileShapeQKD{}));
+        // trigger zero init sqmma
+        clear(acc_qk);
+
+        pipeline_k.consumer_wait(smem_pipe_read_k);
+        mute::gemm(tiled_mma_qk, tSrQ, tSrK(_, _, _, smem_pipe_read_k.index()), acc_qk);
+
+        __commit_group();
+
+        pipeline_v.consumer_wait(smem_pipe_read_v);
+        mute::gemm(tiled_mma_pv, tOrP, tOrV(_, _, _, smem_pipe_read_v.index()), acc_pv);
+
+        __commit_group();
+
+        // wait QK done
+        // warpsquad_wait();
+        __wait_group<1>();
+
+        pipeline_k.consumer_release(smem_pipe_read_k);
+        ++smem_pipe_read_k;
+
+        // Mask Mode
+        // mask_fn(acc_qk, m_block, n_block);
+
+        // Softmax
+        mute::copy(softmax.template online_softmax<false, CheckInf>(acc_qk, tiled_mma_qk), correction_scales);
+
+        // wait PV done
+        // warpsquad_wait();
+        __wait_group<0>();
+        pipeline_v.consumer_release(smem_pipe_read_v);
+        ++smem_pipe_read_v;
+
+        convert_type<FragmentSize>(acc_qk, accum_cvt);
+
+        if constexpr (!IsMmaPvRS) {
+          write_P_to_smem(accum_cvt);
+        }
+        softmax.rescale_o(acc_pv, tiled_mma_pv, correction_scales);
+        if constexpr (!IsMmaPvRS) {
+          arrive_on_P_write_barrier();
+        }
+      };
+
+      // Causal/Local Masking
+      if constexpr (IsCausal || IsLocal) {
+        auto mask_fn = [&](auto& tSrS, int n_block) {
+          mask.template apply</*SeqlenKMask*/ false, IsCausal, IsLocal>(tSrS, m_block, n_block);
+        };
+        int const n_block_min_causal_local_mask =
+            BlockInfo::get_n_block_min_causal_local_mask(seqlen_info, m_block, n_block_min, params.window_size_right);
+
+        for (; n_block >= n_block_min_causal_local_mask; --n_block) {
+          fwd_step(n_block, mask_fn, /* CheckInf */ mute::true_type{});
+        }
+      }
+      // No mask iterations
+      int const n_block_min_before_local_mask =
+          BlockInfo::get_n_block_min_before_local_mask(seqlen_info, m_block, n_block_min, params.window_size_left);
+      auto no_mask_fn = [](auto& tSrS, int n_block) {};
+      for (; n_block >= n_block_min_before_local_mask; --n_block) {
+        fwd_step(n_block, no_mask_fn, /* CheckInf */ mute::false_type{});
+      }
+
+      // Local mask iterations
+      if constexpr (IsLocal) {
+        auto local_mask_fn = [&](auto& tSrS, int n_block) {
+          mask.template apply</*SeqlenKMask*/ false, /*CausalMask*/ false, IsLocal>(tSrS, m_block, n_block);
+        };
+        for (; n_block >= n_block_min; --n_block) {
+          fwd_step(n_block, local_mask_fn, /* CheckInf */ mute::true_type{});
+        }
+      }
+
+      // Last PV MMA
+      pipeline_v.consumer_wait(smem_pipe_read_v);
+      mute::gemm(tiled_mma_pv, tOrP, tOrV(_, _, _, smem_pipe_read_v.index()), acc_pv);
+
+      warpsquad_wait();
+      pipeline_v.consumer_release(smem_pipe_read_v);
+      ++smem_pipe_read_v;
+    } else {
+      auto fwd_step = [&](int const n_block, auto mask_fn, auto is_first_iter_type, auto check_inf_type) {
+        static constexpr bool IsFirstIter = decltype(is_first_iter_type)::value;
+        static constexpr bool CheckInf    = decltype(check_inf_type)::value;
+
+        Tensor acc_qk = partition_fragment_C(tiled_mma_qk, take<0, 2>(TileShapeQKD{}));
+        // trigger zero init sqmma
+        clear(acc_qk);
+
+        pipeline_k.consumer_wait(smem_pipe_read_k);
+
+        // MMA QK
+        mute::gemm(tiled_mma_qk, tSrQ, tSrK(_, _, _, smem_pipe_read_k.index()), acc_qk);
+
+        warpsquad_wait();
+        pipeline_k.consumer_release(smem_pipe_read_k);
+        ++smem_pipe_read_k;
+
+        // Mask Mode
+        // mask_fn(acc_qk, n_block);
+
+        // Softmax
+        Tensor correction_scales = softmax.template online_softmax<IsFirstIter, CheckInf>(acc_qk, tiled_mma_qk);
+
+        Tensor accum_cvt = make_fragment_like<Element>(acc_qk);
+        convert_type<FragmentSize>(acc_qk, accum_cvt);
+        if constexpr (!IsMmaPvRS) {
+          write_P_to_smem(accum_cvt);
+        }
+        if constexpr (!IsFirstIter) {
+          softmax.rescale_o(acc_pv, tiled_mma_pv, correction_scales);
+        }
+        if constexpr (!IsMmaPvRS) {
+          arrive_on_P_write_barrier();
+        }
+
+        pipeline_v.consumer_wait(smem_pipe_read_v);
+
+        // MMA PV
+        mute::gemm(tiled_mma_pv, tOrP, tOrV(_, _, _, smem_pipe_read_v.index()), acc_pv);
+
+        warpsquad_wait();
+        pipeline_v.consumer_release(smem_pipe_read_v);
+        ++smem_pipe_read_v;
+      };
+
+      auto first_iter_mask_fn = [&](auto& tSrS, int n_block) {
+        mask.template apply</*SeqlenKMask*/ true, IsCausal, IsLocal>(tSrS, m_block, n_block);
+      };
+      fwd_step(n_block, first_iter_mask_fn, /*IsFirstIter*/ mute::true_type{}, /*CheckInf*/ mute::true_type{});
+      --n_block;
+
+      // Causal/Local Masking
+      if constexpr (IsCausal || IsLocal) {
+        auto mask_fn = [&](auto& tSrS, int n_block) {
+          mask.template apply</*SeqlenKMask*/ false, IsCausal, IsLocal>(tSrS, m_block, n_block);
+        };
+
+        int const n_block_min_causal_local_mask =
+            BlockInfo::get_n_block_min_causal_local_mask(seqlen_info, m_block, n_block_min, params.window_size_right);
+
+        for (; n_block >= n_block_min_causal_local_mask; --n_block) {
+          fwd_step(n_block, mask_fn, /* IsFirstIter */ mute::false_type{}, /* CheckInf */ mute::true_type{});
+        }
+      }
+
+      // No mask iterations
+      int const n_block_min_before_local_mask =
+          BlockInfo::get_n_block_min_before_local_mask(seqlen_info, m_block, n_block_min, params.window_size_left);
+      auto no_mask_fn = [](auto& tSrS, int n_block) {};
+      for (; n_block >= n_block_min_before_local_mask; --n_block) {
+        fwd_step(n_block, no_mask_fn, /* IsFirstIter */ mute::false_type{}, /* CheckInf */ mute::false_type{});
+      }
+
+      // Local mask iterations
+      if constexpr (IsLocal) {
+        auto local_mask_fn = [&](auto& tSrS, int n_block) {
+          mask.template apply</*SeqlenKMask*/ false, /*CausalMask*/ false, IsLocal>(tSrS, m_block, n_block);
+        };
+        for (; n_block >= n_block_min; --n_block) {
+          fwd_step(n_block, local_mask_fn, /*IsFirstIter*/ mute::false_type{}, /* CheckInf */ mute::true_type{});
+        }
+      }
+    }
+    ++work_idx;
+
+    Tensor lse = softmax.tail(acc_pv, tiled_mma_pv);
+
+    return mute::make_tuple(acc_pv, lse);
+  }
+};
+
+}  // namespace mate::attention::fmha
