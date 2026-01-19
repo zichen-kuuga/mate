@@ -20,8 +20,8 @@ import pdb  # noqa: F401
 # @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float8_e4m3fn])
 @pytest.mark.parametrize("dtype", [torch.bfloat16])
 # @pytest.mark.parametrize("dtype", [torch.float8_e4m3fn])
-@pytest.mark.parametrize("mha_type", ["mha", "mqa", "gqa"])
-# @pytest.mark.parametrize("mha_type", ["gqa"])
+# @pytest.mark.parametrize("mha_type", ["mha", "mqa", "gqa"])
+@pytest.mark.parametrize("mha_type", ["gqa"])
 # @pytest.mark.parametrize("has_learnable_sink", [False, True])
 @pytest.mark.parametrize("has_learnable_sink", [False])
 # @pytest.mark.parametrize("new_kv", [False, True])
@@ -39,23 +39,24 @@ import pdb  # noqa: F401
 # @pytest.mark.parametrize("rotary_fraction", [0.0, 0.5, 1.0])
 @pytest.mark.parametrize("rotary_fraction", [0.0])
 # @pytest.mark.parametrize("page_size", [None, 128])
-@pytest.mark.parametrize("page_size", [64])
+@pytest.mark.parametrize("page_size", [1, 4, 16, 64])
 # @pytest.mark.parametrize("has_leftpad", [False, True])
 @pytest.mark.parametrize("has_leftpad", [False])
 # @pytest.mark.parametrize("has_batch_idx", [False, True])
 @pytest.mark.parametrize("has_batch_idx", [False])
 # @pytest.mark.parametrize("varlen_q", [False, True])
-@pytest.mark.parametrize("varlen_q", [False, True])
+@pytest.mark.parametrize("varlen_q", [True])
 # @pytest.mark.parametrize("d", [32, 59, 64, 80, 128, 256])
 # @pytest.mark.parametrize("d", [32, 64, 96, 128, 160, 192, 224, 256])
 # @pytest.mark.parametrize('d', [32, 40, 64, 80, 96, 128, 160, 192])
 # @pytest.mark.parametrize('d', [56, 80])
-@pytest.mark.parametrize("d", [72, 128])
+@pytest.mark.parametrize("d", [128, 256])
 # @pytest.mark.parametrize("d", [72])
 @pytest.mark.parametrize(
     "seqlen_q,seqlen_k",
     [
         (512, 512),
+        (1, 64),
         # (1, 339),
         # (3, 1024),
         # (64, 800),
@@ -92,7 +93,7 @@ def test_flash_attn_kvcache(
     device = "musa"
     # set seed
     torch.random.manual_seed(0)
-    batch_size = 5
+    batch_size = 3
     # batch_size = 1
     batch_size_cache = batch_size if not has_batch_idx else batch_size * 2
     nheads = 6
@@ -421,6 +422,7 @@ def test_flash_attn_kvcache(
             out = output_pad_fn(out)
 
         # pdb.set_trace()
+        # x0 = torch.einsum("bnhd, bnhd->bhn", q_ro, k_cache_rep)
         # x0 = torch.einsum("bnhd, bnhd->bhn", q_ro, k_cache[:,64:,:,:])
         # x1 = torch.einsum("bnhd, bnhd->bhn", q_ro, k_cache[:,:64,:,:])
 

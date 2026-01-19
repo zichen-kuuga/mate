@@ -32,6 +32,8 @@ struct FmhaFwdKernelWarpSpecialized {
 
   static constexpr bool SingleProducerWarp = CollectiveMainloop::NumProducerThreads == mutlass::NumThreadsPerWarp;
 
+  static constexpr bool UseLsuKV = CollectiveMainloop::UseLsuKV;
+
   using MainloopPipelineK       = typename CollectiveMainloop::MainloopPipelineK;
   using MainloopPipelineV       = typename CollectiveMainloop::MainloopPipelineV;
   using MainloopPipelineKState  = typename CollectiveMainloop::PipelineKState;
@@ -113,15 +115,25 @@ struct FmhaFwdKernelWarpSpecialized {
     BarrierStorage* barrier_storage = reinterpret_cast<BarrierStorage*>(0);
 
     MainloopPipelineKParams pipeline_params_k;
-    pipeline_params_k.transaction_bytes = CollectiveMainloop::TmeTransactionBytesK;
-    pipeline_params_k.num_consumers     = NumQKMmaWarps;
+    if constexpr (UseLsuKV) {
+      pipeline_params_k.producer_arv_count = CollectiveMainloop::NumProducerThreads / mutlass::NumThreadsPerWarp;
+      pipeline_params_k.consumer_arv_count = NumQKMmaWarps;
+    } else {
+      pipeline_params_k.transaction_bytes = CollectiveMainloop::TmeTransactionBytesK;
+      pipeline_params_k.num_consumers     = NumQKMmaWarps;
+    }
     MainloopPipelineK      pipeline_k(pipeline_params_k, reinterpret_cast<uint64_t>(&barrier_storage->PipelineK));
     MainloopPipelineKState mainloop_pipe_k_producer_state = mutlass::make_producer_start_state<MainloopPipelineK>();
     MainloopPipelineKState mainloop_pipe_k_consumer_state;
 
     MainloopPipelineVParams pipeline_params_v;
-    pipeline_params_v.transaction_bytes = CollectiveMainloop::TmeTransactionBytesV;
-    pipeline_params_v.num_consumers     = NumPVMmaWarps;
+    if constexpr (UseLsuKV) {
+      pipeline_params_v.producer_arv_count = CollectiveMainloop::NumProducerThreads / mutlass::NumThreadsPerWarp;
+      pipeline_params_v.consumer_arv_count = NumPVMmaWarps;
+    } else {
+      pipeline_params_v.transaction_bytes = CollectiveMainloop::TmeTransactionBytesV;
+      pipeline_params_v.num_consumers     = NumPVMmaWarps;
+    }
     MainloopPipelineV      pipeline_v(pipeline_params_v, reinterpret_cast<uint64_t>(&barrier_storage->PipelineV));
     MainloopPipelineVState mainloop_pipe_v_producer_state = mutlass::make_producer_start_state<MainloopPipelineV>();
     MainloopPipelineVState mainloop_pipe_v_consumer_state;

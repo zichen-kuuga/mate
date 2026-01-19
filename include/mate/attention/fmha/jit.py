@@ -57,7 +57,7 @@ void {{ func_name }} (
   constexpr bool IsCausal = {{ 'true' if is_causal else 'false' }};
   constexpr bool IsLocal = {{ 'true' if is_local else 'false' }};
   constexpr int HeadRatio = {{ head_ratio }};
-  constexpr int PageSize = {{ page_size }};
+  constexpr bool UseLsuKV = {{ 'true' if use_lsu_kv else 'false' }};
 
   constexpr int TileM = {{ tile_m }};
   constexpr int TileN = {{ tile_n }};
@@ -90,12 +90,12 @@ void {{ func_name }} (
                                                          HasSequsedQ,
                                                          HasSequsedK,
                                                          PagedKV,
+                                                         UseLsuKV,
                                                          IsCausal,
                                                          IsLocal,
                                                          HasLearnableSink,
                                                          HasSoftcap,
                                                          HeadRatio,
-                                                         PageSize,
                                                          PackGQA,
                                                          NumPVConsumers>;
   using CollectiveEpilogue =
@@ -127,8 +127,10 @@ void {{ func_name }} (
   int const num_head_kv = static_cast<int>(k.size(-2));
   int const batch_size = static_cast<int>(HasCuseqlensQ ? cu_seqlens_q.value().size(0) - 1 : q.size(0));
   int const seqlen_q = static_cast<int>(HasCuseqlensQ ? max_seqlen_q.value() : q.size(1));
+  int const max_num_pages_per_seq = PagedKV ? page_table.value().size(1) : 1;
   int const num_pages = PagedKV ? static_cast<int>(k.size(0)) : 0;
-  int const seqlen_k = PagedKV ? num_pages * PageSize : static_cast<int>(k.size(1));
+  int const page_size = PagedKV ? static_cast<int>(k.size(1)) : 1;
+  int const seqlen_k = PagedKV ? max_num_pages_per_seq * page_size : static_cast<int>(k.size(1));
   int const total_q = static_cast<int>(HasCuseqlensQ ? q.size(0) : batch_size * q.size(1));
   int const total_k = static_cast<int>(HasCuseqlensK ? k.size(0) : batch_size * k.size(1));
   int const headdim = static_cast<int>(q.size(-1));
@@ -191,7 +193,7 @@ void {{ func_name }} (
     // Paged parms
     .page_table = PagedKV ? static_cast<int*>(page_table.value().data_ptr()) : nullptr,
     .page_table_batch_stride = page_table.value().stride(0),
-    .page_size = PageSize,
+    .page_size = page_size,
     .num_pages = num_pages,
 
     .num_splits = 1,
@@ -219,7 +221,7 @@ void {{ func_name }} (
 
     // PageTable Args
     .ptr_pagetable = params.page_table,
-    .shape_pagetable = {params.b, params.page_size},
+    .shape_pagetable = {params.b, PagedKV ? params.seqlen_k / params.page_size : 0},
     .stride_pagetable = {params.page_table_batch_stride, _1{}},
 
     .softmax_scale = params.scale_softmax,
@@ -271,8 +273,9 @@ void {{ func_name }} (
 
   int mp_count = mutlass::KernelHardwareInfo::query_device_multiprocessor_count();
 
+  musaStream_t stream = static_cast<musaStream_t>(TVMFFIEnvGetStream(q.device().device_type, q.device().device_id));
   dim3 grid_dim = TileScheduler::get_grid_shape(kernel_params.scheduler, mp_count);
-  mutlass::device_kernel<Kernel><<<grid_dim, Kernel::MaxThreadsPerBlock, Kernel::SharedStorageSize>>>(kernel_params);
+  mutlass::device_kernel<Kernel><<<grid_dim, Kernel::MaxThreadsPerBlock, Kernel::SharedStorageSize, stream>>>(kernel_params);
 }
 
 """)
@@ -293,6 +296,8 @@ def _get_kernel_config(headdim: int, headdim_v: int):
         headdim = 192
     elif headdim <= 256:
         headdim = 256
+    elif headdim <= 384:
+        headdim = 384
     else:
         headdim = 512
 
@@ -304,6 +309,8 @@ def _get_kernel_config(headdim: int, headdim_v: int):
         headdim_v = 192
     elif headdim_v <= 256:
         headdim_v = 256
+    elif headdim_v <= 384:
+        headdim_v = 384
     else:
         headdim_v = 512
 
@@ -313,6 +320,20 @@ def _get_kernel_config(headdim: int, headdim_v: int):
         stages_k = 2
         stages_v = 2
         consumers_qk = 4
+        consumers_pv = consumers_qk
+    elif headdim == 256 and headdim_v == 256:
+        tile_m = 192
+        tile_n = 64
+        stages_k = 1
+        stages_v = 1
+        consumers_qk = 3
+        consumers_pv = consumers_qk
+    elif headdim == 384 and headdim_v == 384:
+        tile_m = 64
+        tile_n = 64
+        stages_k = 1
+        stages_v = 1
+        consumers_qk = 1
         consumers_pv = consumers_qk
     else:
         assert False
@@ -352,7 +373,6 @@ def _fmha_fwd(
     q, k, v = [maybe_contiguous(t) for t in (q, k, v)]
     num_head, head_dim = q.shape[-2:]
 
-    # assert cu_seqlens_q is not None
     if cu_seqlens_q is None:
         batch_size, seqlen_q = q.shape[:2]
         total_q = batch_size * seqlen_q
@@ -369,7 +389,7 @@ def _fmha_fwd(
         max_num_pages_per_seq = page_table.shape[1]
         assert page_table.shape == (batch_size, max_num_pages_per_seq)
         num_pages, page_size = k.shape[:2]
-        assert page_size == 64, "page_size must be 64"
+        assert page_size <= 64, "page size must be <= 64"
         seqlen_k = num_pages * page_size
     else:
         seqlen_k = k.shape[-3]
@@ -509,7 +529,7 @@ def _fmha_fwd(
         "is_causal": causal,
         "head_ratio": qhead_per_kvhead,
         "element": dtype_torch2mutlass_map[q.dtype],
-        "page_size": page_size,
+        "use_lsu_kv": page_table is not None and page_size < 64,
         "tile_m": tile_m,
         "tile_n": tile_n,
         "stages_k": stages_k,
@@ -542,6 +562,10 @@ def _fmha_fwd(
             "-mtgpu-load-cluster-mutation=1",
             "-mllvm",
             "--num-dwords-of-load-in-mutation=64",
+            # "-mllvm",
+            # "--mtgpu-enable-extend-live-range=1",
+            # "-mllvm",
+            # "--mtgpu-extend-liverange-sl=1",
         ],
     )
 
