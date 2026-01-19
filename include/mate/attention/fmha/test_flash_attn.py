@@ -28,8 +28,8 @@ import pdb  # noqa: F401
 @pytest.mark.parametrize("new_kv", [False])
 # @pytest.mark.parametrize("local", [False, True])
 @pytest.mark.parametrize("local", [False])
-# @pytest.mark.parametrize("causal", [False, True])
-@pytest.mark.parametrize("causal", [False])
+@pytest.mark.parametrize("causal", [False, True])
+# @pytest.mark.parametrize("causal", [False])
 # @pytest.mark.parametrize("seqlen_new_eq_seqlen_q", [True, False])
 @pytest.mark.parametrize("seqlen_new_eq_seqlen_q", [False])
 # @pytest.mark.parametrize("has_rotary_seqlens", [False, True])
@@ -39,6 +39,7 @@ import pdb  # noqa: F401
 # @pytest.mark.parametrize("rotary_fraction", [0.0, 0.5, 1.0])
 @pytest.mark.parametrize("rotary_fraction", [0.0])
 # @pytest.mark.parametrize("page_size", [None, 128])
+# @pytest.mark.parametrize("page_size", [64])
 @pytest.mark.parametrize("page_size", [1, 4, 16, 64])
 # @pytest.mark.parametrize("has_leftpad", [False, True])
 @pytest.mark.parametrize("has_leftpad", [False])
@@ -50,13 +51,13 @@ import pdb  # noqa: F401
 # @pytest.mark.parametrize("d", [32, 64, 96, 128, 160, 192, 224, 256])
 # @pytest.mark.parametrize('d', [32, 40, 64, 80, 96, 128, 160, 192])
 # @pytest.mark.parametrize('d', [56, 80])
-@pytest.mark.parametrize("d", [128, 256])
-# @pytest.mark.parametrize("d", [72])
+@pytest.mark.parametrize("d", [72, 128, 256])
+# @pytest.mark.parametrize("d", [256])
 @pytest.mark.parametrize(
     "seqlen_q,seqlen_k",
     [
-        (512, 512),
-        (1, 64),
+        (333, 444),
+        # (1, 64),
         # (1, 339),
         # (3, 1024),
         # (64, 800),
@@ -96,11 +97,11 @@ def test_flash_attn_kvcache(
     batch_size = 3
     # batch_size = 1
     batch_size_cache = batch_size if not has_batch_idx else batch_size * 2
-    nheads = 6
+    nheads = 8
     # nheads = 1
     # rotary_dim must be a multiple of 16, and must be <= d
     rotary_dim = math.floor(int(rotary_fraction * d) / 16) * 16
-    nheads_k = nheads if mha_type == "mha" else (1 if mha_type == "mqa" else 3)
+    nheads_k = nheads if mha_type == "mha" else (1 if mha_type == "mqa" else 2)
     assert nheads % nheads_k == 0
     dtype_ref = torch.bfloat16 if dtype == torch.float8_e4m3fn else dtype
     # dv_vals = [128, d] if d > 128 and d <= 192 else ([256, 512, d] if d <= 64 else [d])
@@ -356,7 +357,7 @@ def test_flash_attn_kvcache(
         v_cache_rep = repeat(
             v_cache_ref, "b s h d -> b s (h g) d", g=nheads // nheads_k
         )
-        out_ref, _ = attention_ref(
+        out_ref, _, score_ref = attention_ref(
             q_ro,
             k_cache_rep,
             v_cache_rep,
@@ -369,7 +370,7 @@ def test_flash_attn_kvcache(
             attention_chunk=attention_chunk,
             key_leftpad=cache_leftpad,
         )
-        out_pt, _ = attention_ref(
+        out_pt, _, _ = attention_ref(
             q_ro,
             k_cache_rep,
             v_cache_rep,
@@ -415,21 +416,45 @@ def test_flash_attn_kvcache(
             seqused_k=cache_seqlens,
             page_table=page_table,
             max_seqlen_q=seqlen_q,
+            causal=causal,
+            window_size_left=window_size[0],
+            window_size_right=window_size[1],
+            packgqa=True,
             return_lse=True,
         )
 
         if varlen_q:
             out = output_pad_fn(out)
 
+        # TODO: temp solution
+        if varlen_q:
+            lse_refs = []
+            for b in range(batch_size):
+                s = (
+                    score_ref[b, :, : cu_seqlens_q[b + 1] - cu_seqlens_q[b], :]
+                    if varlen_q
+                    else score_ref[b]
+                )
+                lse_ref = torch.logsumexp(s, dim=-1)
+                lse_ref = torch.nan_to_num(lse_ref)
+                lse_refs.append(lse_ref)
+
+            lse_ref = torch.cat(lse_refs, dim=1)
+        else:
+            lse_ref = torch.logsumexp(score_ref, dim=-1)
+
+        atol, rtol = 1.5e-2, 1e-2
         # pdb.set_trace()
+        torch.testing.assert_close(out, out_ref, atol=atol, rtol=rtol)
+        torch.testing.assert_close(lse, lse_ref, atol=atol, rtol=rtol)
         # x0 = torch.einsum("bnhd, bnhd->bhn", q_ro, k_cache_rep)
         # x0 = torch.einsum("bnhd, bnhd->bhn", q_ro, k_cache[:,64:,:,:])
         # x1 = torch.einsum("bnhd, bnhd->bhn", q_ro, k_cache[:,:64,:,:])
 
-        print(f"Output max diff: {(out - out_ref).abs().max().item()}")
-        print(f"Output mean diff: {(out - out_ref).abs().mean().item()}")
-        print(f"Pytorch max diff: {(out_pt - out_ref).abs().max().item()}")
-        print(f"Pytorch mean diff: {(out_pt - out_ref).abs().mean().item()}")
+        # print(f"Output max diff: {(out - out_ref).abs().max().item()}")
+        # print(f"Output mean diff: {(out - out_ref).abs().mean().item()}")
+        # print(f"Pytorch max diff: {(out_pt - out_ref).abs().max().item()}")
+        # print(f"Pytorch mean diff: {(out_pt - out_ref).abs().mean().item()}")
 
         mult = 4 if dtype == torch.float8_e4m3fn else 2
         assert (out - out_ref).abs().max().item() <= mult * (

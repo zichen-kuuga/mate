@@ -67,10 +67,9 @@ void {{ func_name }} (
   constexpr int StagesV = {{ stages_v }};
   constexpr int NumQKConsumers = {{ consumers_qk }};
   constexpr int NumPVConsumers = {{ consumers_pv }};
-  constexpr bool PackGQA = false;
+  constexpr bool IsPackGQA = {{ 'true' if is_packgqa else 'false' }};
   constexpr bool IsSplit = false;
   constexpr bool IsEvenHeadDim = {{ 'true' if is_even_headdim else 'false' }};
-
 
   using Element = {{ element }};
   using ElementAccumulator = float;
@@ -96,14 +95,14 @@ void {{ func_name }} (
                                                          HasLearnableSink,
                                                          HasSoftcap,
                                                          HeadRatio,
-                                                         PackGQA,
+                                                         IsPackGQA,
                                                          NumPVConsumers>;
   using CollectiveEpilogue =
     mate::attention::fmha::CollectiveEpilogueFwd<Element,
                                                  CollectiveMainloop::TileShapePDV,
                                                  HasCuseqlensQ,
                                                  HasSequsedQ,
-                                                 PackGQA,
+                                                 IsPackGQA,
                                                  CollectiveMainloop::NumMmaThreads,
                                                  IsEvenHeadDim,
                                                  HeadRatio>;
@@ -114,7 +113,7 @@ void {{ func_name }} (
 
   using TileScheduler = mate::attention::fmha::SingleTileScheduler<HasCuseqlensQ,
                                                                    HasSequsedQ,
-                                                                   PackGQA,
+                                                                   IsPackGQA,
                                                                    TileM,
                                                                    IsSplit>;
 
@@ -199,7 +198,7 @@ void {{ func_name }} (
     .num_splits = 1,
   };
 
-  std::cout << params << std::endl;
+  // std::cout << params << std::endl;
 
 
   // Set Mainloop Args
@@ -249,8 +248,8 @@ void {{ func_name }} (
   };
 
   typename TileScheduler::Arguments scheduler_args {
-    .num_blocks = mutlass::ceil_div(params.seqlen_q * (PackGQA ? HeadRatio : 1), TileM),
-    .num_head = PackGQA ? params.h_k : params.h,
+    .num_blocks = mutlass::ceil_div(params.seqlen_q * (IsPackGQA ? HeadRatio : 1), TileM),
+    .num_head = IsPackGQA ? params.h_k : params.h,
     .num_batch = params.b,
     .num_splits = 1,
     .qhead_per_khead = HeadRatio,
@@ -366,6 +365,7 @@ def _fmha_fwd(
     window_size_left: Optional[int] = None,
     window_size_right: Optional[int] = None,
     learnable_sink: Optional[torch.Tensor] = None,
+    packgqa: bool = False,
     return_lse: bool = False,
     out: Optional[torch.Tensor] = None,
     lse: Optional[torch.Tensor] = None,
@@ -487,7 +487,7 @@ def _fmha_fwd(
     )
 
     if out is None:
-        out = torch.zeros(
+        out = torch.empty(
             *q_batch_seqlen_shape,
             num_head,
             head_dim_v,
@@ -527,6 +527,7 @@ def _fmha_fwd(
         "has_learnable_sink": learnable_sink is not None,
         "is_local": local,
         "is_causal": causal,
+        "is_packgqa": packgqa,
         "head_ratio": qhead_per_kvhead,
         "element": dtype_torch2mutlass_map[q.dtype],
         "use_lsu_kv": page_table is not None and page_size < 64,
@@ -547,6 +548,7 @@ def _fmha_fwd(
     dispatch_name = f"fmha_{uri}"
     constexpr_dict["func_name"] = dispatch_name
 
+    # print("start!!")
     mod: Module = tvm_ffi.cpp.load_inline(
         name="fmha_fwd",
         musa_sources=kern.render(constexpr_dict),
@@ -570,6 +572,7 @@ def _fmha_fwd(
     )
 
     fmha_fwd_impl = mod.get_function(dispatch_name)
+    # print("Done!!!")
 
     fmha_fwd_impl(
         q,

@@ -9,11 +9,11 @@ using namespace mute;
 template <class SeqlenInfo,
           int  TileM,
           int  TileN,
+          int  HeadRatio,
           bool IsCausal,
           bool IsLocal,
-          int  HeadRatio,
-          bool IsSplitKV = false,
-          bool PackGQA   = false>
+          bool IsPackGQA,
+          bool IsSplitKV = false>
 struct BlockInfo {
   static MUTLASS_DEVICE mute::tuple<int, int> get_n_block_min_max(SeqlenInfo const& seqlen_info,
                                                                   int const         m_block,
@@ -25,8 +25,7 @@ struct BlockInfo {
     if constexpr (IsCausal || IsLocal) {
       uint32_t m_idx_max = (m_block + 1) * TileM;
 
-      // TODO: check here
-      if constexpr (PackGQA) {
+      if constexpr (IsPackGQA) {
         m_idx_max = mute::ceil_div(m_idx_max, HeadRatio);
       }
       int32_t const n_idx       = m_idx_max + seqlen_info.seqlen_k - seqlen_info.seqlen_q;
@@ -39,7 +38,7 @@ struct BlockInfo {
     if constexpr (IsLocal) {
       uint32_t m_idx_min = m_block * TileM;
 
-      if constexpr (PackGQA) {
+      if constexpr (IsPackGQA) {
         m_idx_min = m_idx_min / HeadRatio;
       }
 
@@ -56,7 +55,7 @@ struct BlockInfo {
                                                               int const         n_block_min,
                                                               int const         window_size_right) {
     uint32_t m_idx_min = m_block * TileM;
-    if constexpr (PackGQA) {
+    if constexpr (IsPackGQA) {
       m_idx_min = m_idx_min / HeadRatio;
     }
 
@@ -71,7 +70,7 @@ struct BlockInfo {
                                                               int const         n_block_min,
                                                               int const         window_size_left) {
     uint32_t m_idx_max = (m_block + 1) * TileM;
-    if constexpr (PackGQA) {
+    if constexpr (IsPackGQA) {
       m_idx_max = mute::ceil_div(m_idx_max, HeadRatio);
     }
 

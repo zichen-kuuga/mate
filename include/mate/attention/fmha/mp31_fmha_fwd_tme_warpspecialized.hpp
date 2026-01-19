@@ -8,6 +8,7 @@
 #include "block_info.hpp"
 #include "load_primitive_builder.hpp"
 #include "mask.hpp"
+#include "pack_gqa.hpp"
 #include "paged_kv.hpp"
 #include "seqlen.hpp"
 #include "softmax.hpp"
@@ -34,13 +35,13 @@ template <class Element_,
           bool HasSequsedQ_,
           bool HasSequsedK_,
           bool IsPagedKV_,
-          bool UseLsuKV_,
+          bool UseLSULoadKV_,
           bool IsCausal_,
           bool IsLocal_,
           bool HasLearableSink_,
           bool HasSoftcap_,
           int  HeadRatio_,
-          bool PackGQA_,
+          bool IsPackGQA_,
           int  NumPVConsumers_ = NumQKConsumers_>
 struct Mp31FmhaFwdTmeWarpSpecialized {
   using Element            = Element_;
@@ -51,6 +52,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
   static constexpr int TileN     = get<1>(TileShape{});
   static constexpr int HeadDimQK = get<2>(TileShape{});
   static constexpr int HeadDimVO = HeadDimV_;
+  static constexpr int HeadRatio = HeadRatio_;
 
   static constexpr int NumLoadWarpSquads = 1;
   static constexpr int NumQKConsumers    = NumQKConsumers_;
@@ -58,6 +60,10 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
   // For Pinghu, the consumer granularity is WarpSquad
   static constexpr int NumMmaWarpSquads = std::max(NumQKConsumers_, NumPVConsumers_);
   static constexpr int NumMmaThreads    = NumMmaWarpSquads * mutlass::NumThreadsPerWarpSquad;
+
+  static constexpr int TileHeadRatio = std::min(HeadRatio, TileM);
+  static constexpr int UsePackGQATMELoad =
+      IsPackGQA_ && mutlass::is_pow2<TileHeadRatio>::value && TileM % HeadRatio == 0;
 
   static_assert(TileM % NumQKConsumers == 0);
   static_assert(TileM % NumPVConsumers == 0);
@@ -67,6 +73,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
   static constexpr bool HasSequsedQ   = HasSequsedQ_;
   static constexpr bool HasSequsedK   = HasSequsedK_;
 
+  static constexpr bool IsPackGQA = IsPackGQA_;
   static constexpr bool IsPagedKV = IsPagedKV_;
   static constexpr bool IsCausal  = IsCausal_;
   static constexpr bool IsLocal   = IsLocal_;
@@ -74,14 +81,13 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
   static constexpr bool HasLearableSink = HasLearableSink_;
   static constexpr bool HasSoftcap      = HasSoftcap_;
 
-  static constexpr int HeadRatio = HeadRatio_;
+  static constexpr bool UseTMELoadQ  = !IsPackGQA_ || UsePackGQATMELoad;
+  static constexpr bool UseLSULoadQ  = !UseTMELoadQ;
+  static constexpr bool UseLSULoadKV = UseLSULoadKV_;
 
-  static constexpr bool UseLsuKV = UseLsuKV_;
-
-  static constexpr int  NumProducerThreads = UseLsuKV ? mutlass::NumThreadsPerWarpSquad : mutlass::NumThreadsPerWarp;
+  static constexpr int NumProducerThreads =
+      UseLSULoadQ || UseLSULoadKV ? mutlass::NumThreadsPerWarpSquad : mutlass::NumThreadsPerWarp;
   static constexpr bool SingleProducerWarp = NumProducerThreads == mutlass::NumThreadsPerWarp;
-
-  static constexpr bool PackGQA = PackGQA_;
 
   static constexpr bool IntraWarpSquadOverlap = false;
 
@@ -95,6 +101,13 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
   using ShapeQKV  = Shape<int32_t, int32_t, int32_t, int32_t>;  // (seqlen, d, head, batch)
   using StrideQKV = Stride<int64_t, _1, int64_t, int64_t>;
 
+  // ((head_ratio, seqlen_q), d, nheads_kv, batch)
+  using ShapeQPacked_  = Shape<Shape<int32_t, int32_t>, int32_t, int32_t, int32_t>;
+  using StrideQPacked_ = Stride<Stride<int64_t, int64_t>, _1, int64_t, int64_t>;
+
+  using ShapeQPacked  = std::conditional_t<!IsPackGQA, ShapeQKV, ShapeQPacked_>;
+  using StrideQPacked = std::conditional_t<!IsPackGQA, StrideQKV, StrideQPacked_>;
+
   using ShapePageTable  = Shape<int32_t, int32_t>;  // (batch, max_num_pages_per_seq)
   using StridePageTable = Stride<int64_t, _1>;
 
@@ -104,12 +117,12 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
   using StrideDescale = Stride<int64_t, int64_t>;
 
   using SeqlenInfo = SeqlenInfoQK<HasCuseqlensQ, HasSequsedQ, HasCuseqlensK, HasSequsedK>;
-  using BlockInfo  = BlockInfo<SeqlenInfo, TileM, TileN, IsCausal, IsLocal, HeadRatio>;
+  using BlockInfo  = BlockInfo<SeqlenInfo, TileM, TileN, HeadRatio, IsCausal, IsLocal, IsPackGQA>;
 
-  // ((head_ratio, seqlen_q), d, nheads_kv, batch)
-  using ShapeQPacked =
-      std::conditional_t<!PackGQA, ShapeQKV, Shape<Shape<int32_t, int32_t>, int32_t, int32_t, int32_t>>;
-  using StrideQPacked = std::conditional_t<!PackGQA, StrideQKV, Stride<Stride<int64_t, int64_t>, _1, int64_t, int64_t>>;
+  using PackGQAManager   = PackGQAManager<Element, HeadRatio, TileM, HeadDimQK, NumProducerThreads>;
+  using TileMPack        = Shape<Int<TileHeadRatio>, Int<TileM / TileHeadRatio>>;
+  using LayoutMPack      = decltype(make_layout(TileMPack{}));
+  using PackGQATileShape = Shape<TileMPack, Int<HeadDimQK>>;
 
   // Tile View
   using TileShapeQKD = Shape<Int<TileM>, Int<TileN>, Int<HeadDimQK>>;
@@ -152,11 +165,13 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       decltype(mutlass::gemm::collective::detail::
                    ss_smem_selector_B<TCE::Major::MN, Element, typename TiledMmaPV::Atom::MMA_Op, TileShapePDV>());
 
-  using SmemLayoutQ = decltype(tile_to_shape(SmemAtomLayoutQ{}, select<0, 2>(TileShapeQKD{})));
-  using SmemLayoutK = decltype(tile_to_shape(
+  using SmemLayoutQ        = decltype(tile_to_shape(SmemAtomLayoutQ{}, select<0, 2>(TileShapeQKD{})));
+  using SmemLayoutQPack_   = decltype(composition(SmemLayoutQ{}, make_tile(LayoutMPack{}, Underscore{})));
+  using SmemLayoutTMELoadQ = std::conditional_t<!IsPackGQA, SmemLayoutQ, SmemLayoutQPack_>;
+  using SmemLayoutK        = decltype(tile_to_shape(
       SmemAtomLayoutK{}, make_shape(shape<1>(TileShapeQKD{}), shape<2>(TileShapeQKD{}), Int<StagesK>{})));
-  using SmemLayoutP = decltype(tile_to_shape(SmemAtomLayoutP{}, select<0, 2>(TileShapePDV{})));
-  using SmemLayoutV = decltype(tile_to_shape(
+  using SmemLayoutP        = decltype(tile_to_shape(SmemAtomLayoutP{}, select<0, 2>(TileShapePDV{})));
+  using SmemLayoutV        = decltype(tile_to_shape(
       SmemAtomLayoutV{}, make_shape(shape<1>(TileShapePDV{}), shape<2>(TileShapePDV{}), Int<StagesV>{})));
 
   using SmemAtomLayoutVLsu =
@@ -188,27 +203,34 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
   using BarrierQ = mutlass::arch::AsyncTransactionBarrier;
 
-  using TME_Q = decltype(make_tme_copy<TmeQInnerHint, TmeQOuterHint>(
+  using TileShapeQ = std::conditional_t<!IsPackGQA, Shape<Int<TileM>, Int<HeadDimQK>>, PackGQATileShape>;
+  using TME_Q      = decltype(make_tme_copy<TmeQInnerHint, TmeQOuterHint>(
       MP31_TME_LOAD{},
-      make_tensor(
-          make_gmem_ptr(static_cast<Element const*>(nullptr)), repeat_like(StrideQKV{}, int32_t(0)), StrideQKV{}),
-      SmemLayoutQ{}));
-  using TME_K = typename TmeLoadKeyBuilder::TME_K;
-  using TME_V = decltype(make_tme_copy<TmeVInnerHint, TmeVOuterHint>(
+      make_tensor(make_gmem_ptr(static_cast<Element const*>(nullptr)),
+                  repeat_like(StrideQPacked{}, int32_t(0)),
+                  StrideQPacked{}),
+      SmemLayoutTMELoadQ{},
+      TileShapeQ{}));
+  using TME_K      = typename TmeLoadKeyBuilder::TME_K;
+  using TME_V      = decltype(make_tme_copy<TmeVInnerHint, TmeVOuterHint>(
       MP31_TME_LOAD{},
       make_tensor(make_gmem_ptr(static_cast<Element const*>(nullptr)),
                   repeat_like(StrideQKV{}, int32_t(0)),
                   select<1, 0, 2, 3>(StrideQKV{})),
       take<0, 2>(SmemLayoutV{})));
 
-  using R2SCopyAtom  = Copy_Atom<UniversalCopy<FragmentType>, Element>;
-  using R2STiledCopy = decltype(make_tiled_copy_C(R2SCopyAtom{}, convert_to_permuted_mma(TiledMmaQK{}, PermuteTile{})));
+  using PermuteTiledMmaQK = decltype(convert_to_permuted_mma(TiledMmaQK{}, PermuteTile{}));
+  using R2SCopyAtom       = Copy_Atom<UniversalCopy<FragmentType>, Element>;
+  using R2STiledCopy      = decltype(make_tiled_copy_C(R2SCopyAtom{}, PermuteTiledMmaQK{}));
 
+  using MainloopPipelineQ =
+      std::conditional_t<!UseTMELoadQ, mutlass::Mp31PipelineAsync<1>, mutlass::Mp31PipelineTmeAsync<1>>;
   using MainloopPipelineK =
-      std::conditional_t<UseLsuKV, mutlass::Mp31PipelineAsync<StagesK>, mutlass::Mp31PipelineTmeAsync<StagesK>>;
+      std::conditional_t<UseLSULoadKV, mutlass::Mp31PipelineAsync<StagesK>, mutlass::Mp31PipelineTmeAsync<StagesK>>;
   using MainloopPipelineV =
-      std::conditional_t<UseLsuKV, mutlass::Mp31PipelineAsync<StagesV>, mutlass::Mp31PipelineTmeAsync<StagesV>>;
+      std::conditional_t<UseLSULoadKV, mutlass::Mp31PipelineAsync<StagesV>, mutlass::Mp31PipelineTmeAsync<StagesV>>;
 
+  using PipelineQState = typename MainloopPipelineQ::PipelineState;
   using PipelineKState = typename MainloopPipelineK::PipelineState;
   using PipelineVState = typename MainloopPipelineV::PipelineState;
 
@@ -325,6 +347,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     TME_V tme_load_V;
 
     // Robust Desc
+    RobustDescriptor const desc_Q;
     RobustDescriptor const desc_K;
     RobustDescriptor const desc_V;
     RobustDescriptor const desc_page_table;
@@ -354,8 +377,24 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
   };
 
   static Params to_underlying_arguments(Arguments const& args) {
-    Tensor mQ         = make_tensor(make_gmem_ptr(args.ptr_Q), args.shape_Q, args.stride_Q);
-    TME_Q  tme_load_Q = make_tme_copy<TmeQInnerHint, TmeQOuterHint>(MP31_TME_LOAD{}, mQ, SmemLayoutQ{});
+    // If IsPackGQA, reshape Q to be ((head_ratio, seqlen_q), head_size, num_head_kv, batch_size)
+    int const  qhead_per_k_head = !IsPackGQA ? 1 : HeadRatio;
+    auto const shape_Q_packed_  = make_shape(make_shape(qhead_per_k_head, get<0>(args.shape_Q)),
+                                            get<1>(args.shape_Q),
+                                            get<2>(args.shape_K),
+                                            get<3>(args.shape_Q));
+    auto const shape_Q_packed   = mute::conditional_return<!IsPackGQA>(args.shape_Q, shape_Q_packed_);
+
+    auto const stride_Q_packed_ = make_stride(make_stride(get<2>(args.stride_Q), get<0>(args.stride_Q)),
+                                              get<1>(args.stride_Q),
+                                              get<2>(args.stride_Q) * qhead_per_k_head,
+                                              get<3>(args.stride_Q));
+    auto const stride_Q_packed  = mute::conditional_return<!IsPackGQA>(args.stride_Q, stride_Q_packed_);
+
+    Tensor mQ = make_tensor(make_gmem_ptr(args.ptr_Q), shape_Q_packed, stride_Q_packed);
+    TME_Q  tme_load_Q =
+        make_tme_copy<TmeQInnerHint, TmeQOuterHint>(MP31_TME_LOAD{}, mQ, SmemLayoutTMELoadQ{}, TileShapeQ{});
+    auto desc_Q = make_robust_desc(args.ptr_Q, cosize(make_layout(shape_Q_packed, stride_Q_packed)));
 
     // print("TME_Q:");
     // print(tme_load_Q);
@@ -381,44 +420,31 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     // print(tme_load_V);
     // print("\n");
 
-    // If PackGQA, reshape Q to be ((head_ratio, seqlen_q), head_size, num_head_kv, batch_size)
-    int const  qhead_per_k_head = !PackGQA ? 1 : HeadRatio;
-    auto const shape_Q_packed =
-        mute::conditional_return<!PackGQA>(args.shape_Q,
-                                           make_shape(make_shape(qhead_per_k_head, get<0>(args.shape_Q)),
-                                                      get<1>(args.shape_Q),
-                                                      get<2>(args.shape_K),
-                                                      get<3>(args.shape_Q)));
-
-    auto const stride_Q_packed =
-        mute::conditional_return<!PackGQA>(args.stride_Q,
-                                           make_stride(make_stride(get<2>(args.stride_Q), get<0>(args.stride_Q)),
-                                                       get<1>(args.stride_Q),
-                                                       get<2>(args.stride_Q) * qhead_per_k_head,
-                                                       get<3>(args.stride_Q)));
-
     float const log2e = std::log2(std::exp(1.0f));
 
     int const page_size = IsPagedKV ? get<0>(args.shape_K) : 1;
 
     RobustDescriptor desc_page_table = make_robust_desc(args.ptr_pagetable, cosize(make_layout(args.shape_pagetable)));
 
-    SHOW(shape_Q_packed);
-    SHOW(stride_Q_packed);
+    // SHOW(shape_Q_packed);
+    // SHOW(stride_Q_packed);
 
-    SHOW(TiledMmaQK{});
-    SHOW(TiledMmaPV{});
+    // SHOW(shape_Q_packed);
+    // SHOW(stride_Q_packed);
 
-    SHOW(SmemLayoutQ{});
-    SHOW(SmemLayoutK{});
-    SHOW(SmemLayoutP{});
-    SHOW(SmemLayoutV{});
+    // SHOW(TiledMmaQK{});
+    // SHOW(TiledMmaPV{});
 
-    SHOW(R2STiledCopy{});
+    // SHOW(SmemLayoutQ{});
+    // SHOW(SmemLayoutK{});
+    // SHOW(SmemLayoutP{});
+    // SHOW(SmemLayoutV{});
 
-    SHOW(SmemAtomLayoutV{});
-    SHOW(SmemAtomLayoutVLsu{});
-    SHOW(SmemLayoutVLsu{});
+    // SHOW(R2STiledCopy{});
+
+    // SHOW(SmemAtomLayoutV{});
+    // SHOW(SmemAtomLayoutVLsu{});
+    // SHOW(SmemLayoutVLsu{});
 
     return Params{
         .ptr_Q            = args.ptr_Q,
@@ -444,6 +470,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
         .tme_load_K = tme_load_K,
         .tme_load_V = tme_load_V,
 
+        .desc_Q          = desc_Q,
         .desc_K          = desc_K,
         .desc_V          = desc_V,
         .desc_page_table = desc_page_table,
@@ -460,8 +487,10 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
   template <class BarrierStorage, class BlockCoord>
   MUTE_DEVICE void load(Params const&      params,
+                        MainloopPipelineQ& pipeline_q,
                         MainloopPipelineK& pipeline_k,
                         MainloopPipelineV& pipeline_v,
+                        PipelineQState&    smem_pipe_write_q,
                         PipelineKState&    smem_pipe_write_k,
                         PipelineVState&    smem_pipe_write_v,
                         SharedStorage&     shared_storage,
@@ -477,7 +506,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     auto [n_block_min, n_block_max] = BlockInfo::get_n_block_min_max(
         seqlen_info, m_block, split_idx, /*splits*/ 1, params.window_size_left, params.window_size_right);
 
-    Tensor sQ = make_tensor(make_smem_ptr(shared_storage.smem_q.data()), SmemLayoutQ{});
+    Tensor sQ = make_tensor(make_smem_ptr(shared_storage.smem_q.data()), SmemLayoutTMELoadQ{});
     Tensor sK = make_tensor(make_smem_ptr(shared_storage.smem_k.data()), SmemLayoutK{});
     Tensor sV = make_tensor(make_smem_ptr(shared_storage.smem_v.data()), SmemLayoutV{});
 
@@ -487,18 +516,24 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
         make_tensor(make_smem_ptr(shared_storage.smem_v.data()), SmemLayoutVLsu{}));
 
     int const thread_idx             = threadIdx.x % NumProducerThreads;
-    int const bidh_kv                = !PackGQA ? bidh / HeadRatio : bidh;
+    int const bidh_kv                = !IsPackGQA ? bidh / HeadRatio : bidh;
     int const bidb_kv                = bidb;
     int const warp_idx               = mutlass::canonical_warp_idx();
     int const warp_idx_in_warp_squad = warp_idx % mutlass::NumWarpsPerWarpSquad;
 
-    Tensor mQ = params.tme_load_Q.get_tme_tensor(params.shape_Q)(_, _, bidh, HasCuseqlensQ ? 0 : bidb);
+    auto offset_coord_q = [&]() {
+      if constexpr (!IsPackGQA) {
+        return make_coord(seqlen_info.offset_q, _0{});
+      } else {
+        return make_coord(make_coord(_0{}, seqlen_info.offset_q), _0{});
+      }
+    }();
+    Tensor mQ = params.tme_load_Q.get_tme_tensor(params.shape_Q_packed)(_, _, bidh, HasCuseqlensQ ? 0 : bidb);
     Tensor mK = params.tme_load_K.get_tme_tensor(params.permuted_shape_K)(_, _, bidh_kv, _);
     Tensor mV = params.tme_load_V.get_tme_tensor(params.shape_V)(_, _, bidh_kv, _);
 
-    Tensor gQ = local_tile(domain_offset(make_coord(seqlen_info.offset_q, _0{}), mQ),
-                           select<0, 2>(TileShapeQKD{}),
-                           make_coord(m_block, _0{}));  // (TileM, TileK)
+    Tensor gQ =
+        local_tile(domain_offset(offset_coord_q, mQ), TileShapeQ{}, make_coord(m_block, _0{}));  // (TileM, TileK)
     Tensor gK = local_tile(domain_offset(make_coord(seqlen_info.offset_k, _0{}, _0{}), mK),
                            TmeKTileShape{},
                            make_coord(_, _0{}, _));  // (TileN, TileK, n, k)
@@ -543,7 +578,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
     auto load_K = [&](int const n_block, auto& smem_pipe_write) {
       pipeline_k.producer_acquire(smem_pipe_write);
-      if constexpr (!UseLsuKV) {
+      if constexpr (!UseLSULoadKV) {
         uint32_t bar_id = pipeline_k.producer_get_barrier_id(smem_pipe_write);
 
         auto [n_block_idx, bidb_kv_idx] = paged_kv_manager.get_indices_for_tme_k();
@@ -564,7 +599,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
     auto load_V = [&](int const n_block, auto& smem_pipe_write) {
       pipeline_v.producer_acquire(smem_pipe_write);
-      if constexpr (!UseLsuKV) {
+      if constexpr (!UseLSULoadKV) {
         uint32_t bar_id = pipeline_v.producer_get_barrier_id(smem_pipe_write);
 
         auto [n_block_idx, bidb_kv_idx] = paged_kv_manager.get_indices_for_tme_v();
@@ -584,31 +619,44 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     };
 
     // Now tme load kv
-    bool should_load_KV = UseLsuKV || (SingleProducerWarp || warp_idx_in_warp_squad == 0);
+    bool should_load_KV = UseLSULoadKV || (SingleProducerWarp || warp_idx_in_warp_squad == 0);
 
     int n_block = n_block_max - 1;
 
-    BarrierQ barrier_q{static_cast<uint32_t>(reinterpret_cast<uint64_t>(&barrier_storage->BarrierQ))};
-
-    // TME load Q
-    if constexpr (true) {
+    if constexpr (UseTMELoadQ) {
+      // TME load Q
       if (SingleProducerWarp || warp_idx_in_warp_squad == 0) {
-        barrier_q.arrive_and_expect_tx(TmeTransactionBytesQ);
-        uint32_t bar_id = barrier_q.get_barrier_id();
+        pipeline_q.producer_acquire(smem_pipe_write_q);
+        uint32_t bar_id = pipeline_q.producer_get_barrier_id(smem_pipe_write_q);
 
         copy(params.tme_load_Q.with(bar_id), tQgQ, tQsQ);
+        ++smem_pipe_write_q;
       }
+    } else {
+      // PackGQA LSU Load Q
+      pipeline_q.producer_acquire(smem_pipe_write_q);
+      Tensor mQPack =
+          make_tensor(params.ptr_Q + seqlen_info.offset_q * get<0>(params.stride_Q),
+                      make_layout(params.shape_Q_packed, params.stride_Q_packed))(_, _, bidh, HasCuseqlensQ ? 0 : bidb);
+      Tensor sQPack = make_tensor(make_smem_ptr(shared_storage.smem_q.data()), SmemLayoutQ{});
+      PackGQAManager::load_Q(params, mQPack, sQPack, thread_idx, m_block);
     }
 
     // Tme load K
     if (should_load_KV) {
-      if constexpr (UseLsuKV) {
+      if constexpr (UseLSULoadKV) {
         paged_kv_manager.template load_page_table_for_lsu</* FirstIter */ true>(n_block);
       } else {
         paged_kv_manager.template load_page_table_for_tme</* FirstIter */ true>(n_block);
       }
 
       load_K(n_block, smem_pipe_write_k);
+    }
+
+    if constexpr (IsPackGQA && UseLSULoadQ) {
+      mute::ldgsts_wait();
+      pipeline_q.producer_commit(smem_pipe_write_q);
+      ++smem_pipe_write_q;
     }
 
     if (!IntraWarpSquadOverlap) {
@@ -621,7 +669,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     --n_block;
     for (; n_block >= n_block_min; --n_block) {
       if (should_load_KV) {
-        if constexpr (UseLsuKV) {
+        if constexpr (UseLSULoadKV) {
           paged_kv_manager.template load_page_table_for_lsu</* FirstIter */ false>(n_block);
         } else {
           paged_kv_manager.template load_page_table_for_tme</* FirstIter */ false>(n_block);
@@ -642,7 +690,6 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       }
     }
     if (threadIdx.x == 0) {
-      // printf("bar_q_id:%d\n", barrier_q.get_barrier_id());
       // printf("block_coord:%d %d %d\n", m_block, bidh, bidb);
       // SHOW(tVgV);
       // SHOW(tVsV);
@@ -651,8 +698,10 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
   template <class BarrierStorage, class BlockCoord>
   MUTE_DEVICE auto mma(Params const&      params,
+                       MainloopPipelineQ& pipeline_q,
                        MainloopPipelineK& pipeline_k,
                        MainloopPipelineV& pipeline_v,
+                       PipelineQState&    smem_pipe_read_q,
                        PipelineKState&    smem_pipe_read_k,
                        PipelineVState&    smem_pipe_read_v,
                        SharedStorage&     shared_storage,
@@ -671,8 +720,6 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
     int const thread_idx_in_warpgroup = thread_idx % mutlass::NumThreadsPerWarpSquad;
     int const warpgroup_idx           = thread_idx / mutlass::NumThreadsPerWarpSquad;
-
-    BarrierQ barrier_q{static_cast<uint32_t>(reinterpret_cast<uint64_t>(&barrier_storage->BarrierQ))};
 
     Tensor sQ = make_tensor(make_smem_ptr(shared_storage.smem_q.data()), SmemLayoutQ{});
     Tensor sK = make_tensor(make_smem_ptr(shared_storage.smem_k.data()), SmemLayoutK{});
@@ -714,7 +761,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     };
 
     // Q is ready
-    barrier_q.wait(work_idx % 2);
+    pipeline_q.consumer_wait(smem_pipe_read_q);
 
     Tensor acc_pv = partition_fragment_C(tiled_mma_pv, take<0, 2>(TileShapePDV{}));
 
@@ -724,15 +771,14 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     //   SHOW(tPsP);
     // }
 
+    Mask<PermuteTiledMmaQK, SeqlenInfo, TileM, TileN, TileHeadRatio, IsPackGQA, IsCausal, IsLocal> mask(
+        thread_idx, seqlen_info, params.window_size_left, params.window_size_right);
     Softmax<size<0>(layout_acc_mn(tiled_mma_pv, acc_pv.layout()))> softmax{params.softmax_scale,
                                                                            params.softmax_scale_log2};
 
     int const seqlen_q = seqlen_info.seqlen_q;
     int const seqlen_k = seqlen_info.seqlen_k;
     int       n_block  = n_block_max - 1;
-
-    Mask<TileM, TileN, PackGQA, TiledMmaQK> mask{
-        thread_idx, seqlen_q, seqlen_k, params.window_size_left, params.window_size_right, 0};
 
     if constexpr (IntraWarpSquadOverlap) {
       Tensor acc_qk = partition_fragment_C(tiled_mma_qk, take<0, 2>(TileShapeQKD{}));
@@ -749,7 +795,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       ++smem_pipe_read_k;
 
       // Mask Mode
-      // mask.template apply</*SeqlenMask*/true, IsCausal, IsLocal>(acc_qk, m_block, n_block);
+      mask.template apply</*SeqlenMask*/ true>(acc_qk, m_block, n_block);
 
       // Softmax
       Tensor correction_scales = softmax.template online_softmax<true, true>(acc_qk, tiled_mma_qk);
@@ -817,7 +863,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       // Causal/Local Masking
       if constexpr (IsCausal || IsLocal) {
         auto mask_fn = [&](auto& tSrS, int n_block) {
-          mask.template apply</*SeqlenKMask*/ false, IsCausal, IsLocal>(tSrS, m_block, n_block);
+          mask.template apply</*seqlenk mask*/ false>(tSrS, m_block, n_block);
         };
         int const n_block_min_causal_local_mask =
             BlockInfo::get_n_block_min_causal_local_mask(seqlen_info, m_block, n_block_min, params.window_size_right);
@@ -837,12 +883,15 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       // Local mask iterations
       if constexpr (IsLocal) {
         auto local_mask_fn = [&](auto& tSrS, int n_block) {
-          mask.template apply</*SeqlenKMask*/ false, /*CausalMask*/ false, IsLocal>(tSrS, m_block, n_block);
+          mask.template apply</*SeqlenKMask*/ false>(tSrS, m_block, n_block);
         };
         for (; n_block >= n_block_min; --n_block) {
           fwd_step(n_block, local_mask_fn, /* CheckInf */ mute::true_type{});
         }
       }
+
+      pipeline_q.consumer_release(smem_pipe_read_q);
+      ++smem_pipe_read_q;
 
       // Last PV MMA
       pipeline_v.consumer_wait(smem_pipe_read_v);
@@ -870,7 +919,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
         ++smem_pipe_read_k;
 
         // Mask Mode
-        // mask_fn(acc_qk, n_block);
+        mask_fn(acc_qk, n_block);
 
         // Softmax
         Tensor correction_scales = softmax.template online_softmax<IsFirstIter, CheckInf>(acc_qk, tiled_mma_qk);
@@ -898,7 +947,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       };
 
       auto first_iter_mask_fn = [&](auto& tSrS, int n_block) {
-        mask.template apply</*SeqlenKMask*/ true, IsCausal, IsLocal>(tSrS, m_block, n_block);
+        mask.template apply</*seqlenk mask*/ true>(tSrS, m_block, n_block);
       };
       fwd_step(n_block, first_iter_mask_fn, /*IsFirstIter*/ mute::true_type{}, /*CheckInf*/ mute::true_type{});
       --n_block;
@@ -906,7 +955,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       // Causal/Local Masking
       if constexpr (IsCausal || IsLocal) {
         auto mask_fn = [&](auto& tSrS, int n_block) {
-          mask.template apply</*SeqlenKMask*/ false, IsCausal, IsLocal>(tSrS, m_block, n_block);
+          mask.template apply</*seqlenk mask*/ false>(tSrS, m_block, n_block);
         };
 
         int const n_block_min_causal_local_mask =
@@ -928,12 +977,16 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       // Local mask iterations
       if constexpr (IsLocal) {
         auto local_mask_fn = [&](auto& tSrS, int n_block) {
-          mask.template apply</*SeqlenKMask*/ false, /*CausalMask*/ false, IsLocal>(tSrS, m_block, n_block);
+          mask.template apply</*SeqlenKMask*/ false>(tSrS, m_block, n_block);
         };
         for (; n_block >= n_block_min; --n_block) {
           fwd_step(n_block, local_mask_fn, /*IsFirstIter*/ mute::false_type{}, /* CheckInf */ mute::true_type{});
         }
       }
+
+      // release q
+      pipeline_q.consumer_release(smem_pipe_read_q);
+      ++smem_pipe_read_q;
     }
     ++work_idx;
 

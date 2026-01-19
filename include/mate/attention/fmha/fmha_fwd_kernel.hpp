@@ -30,25 +30,28 @@ struct FmhaFwdKernelWarpSpecialized {
   using SharedStorage                    = typename CollectiveMainloop::SharedStorage;
   static constexpr int SharedStorageSize = sizeof(SharedStorage);
 
+  static constexpr bool UseLSULoadQ        = CollectiveMainloop::UseLSULoadQ;
   static constexpr bool SingleProducerWarp = CollectiveMainloop::NumProducerThreads == mutlass::NumThreadsPerWarp;
 
-  static constexpr bool UseLsuKV = CollectiveMainloop::UseLsuKV;
+  static constexpr bool UseLSULoadKV = CollectiveMainloop::UseLSULoadKV;
 
+  using MainloopPipelineQ       = typename CollectiveMainloop::MainloopPipelineQ;
   using MainloopPipelineK       = typename CollectiveMainloop::MainloopPipelineK;
   using MainloopPipelineV       = typename CollectiveMainloop::MainloopPipelineV;
+  using MainloopPipelineQState  = typename CollectiveMainloop::PipelineQState;
   using MainloopPipelineKState  = typename CollectiveMainloop::PipelineKState;
   using MainloopPipelineVState  = typename CollectiveMainloop::PipelineVState;
+  using MainloopPipelineQParams = typename MainloopPipelineQ::Params;
   using MainloopPipelineKParams = typename MainloopPipelineK::Params;
   using MainloopPipelineVParams = typename MainloopPipelineV::Params;
 
   using SeqlenInfo = typename CollectiveMainloop::SeqlenInfo;
 
-  using BarrierQ     = mutlass::arch::AsyncTransactionBarrier;
   using NamedBarrier = mutlass::arch::AsyncBarrier;
 
   struct MUTE_ALIGNAS(1) BarrierStorage {
     uint8_t NamedBarriers[static_cast<int32_t>(FwdNamedBarriers::NumFwdNamedBarriers)];
-    uint8_t BarrierQ;
+    uint8_t PipelineQ[MainloopPipelineQ::NumBarriers];
     uint8_t PipelineK[MainloopPipelineK::NumBarriers];
     uint8_t PipelineV[MainloopPipelineV::NumBarriers];
   };
@@ -114,8 +117,20 @@ struct FmhaFwdKernelWarpSpecialized {
     mutlass::arch::allocate_async_barriers(sizeof(BarrierStorage));
     BarrierStorage* barrier_storage = reinterpret_cast<BarrierStorage*>(0);
 
+    MainloopPipelineQParams pipeline_params_q;
+    if constexpr (UseLSULoadQ) {
+      pipeline_params_q.producer_arv_count = CollectiveMainloop::NumProducerThreads / mutlass::NumThreadsPerWarp;
+      pipeline_params_q.consumer_arv_count = NumQKMmaWarps;
+    } else {
+      pipeline_params_q.transaction_bytes = CollectiveMainloop::TmeTransactionBytesQ;
+      pipeline_params_q.num_consumers     = NumQKMmaWarps;
+    }
+    MainloopPipelineQ      pipeline_q(pipeline_params_q, reinterpret_cast<uint64_t>(&barrier_storage->PipelineQ));
+    MainloopPipelineQState mainloop_pipe_q_producer_state = mutlass::make_producer_start_state<MainloopPipelineQ>();
+    MainloopPipelineQState mainloop_pipe_q_consumer_state;
+
     MainloopPipelineKParams pipeline_params_k;
-    if constexpr (UseLsuKV) {
+    if constexpr (UseLSULoadKV) {
       pipeline_params_k.producer_arv_count = CollectiveMainloop::NumProducerThreads / mutlass::NumThreadsPerWarp;
       pipeline_params_k.consumer_arv_count = NumQKMmaWarps;
     } else {
@@ -127,7 +142,7 @@ struct FmhaFwdKernelWarpSpecialized {
     MainloopPipelineKState mainloop_pipe_k_consumer_state;
 
     MainloopPipelineVParams pipeline_params_v;
-    if constexpr (UseLsuKV) {
+    if constexpr (UseLSULoadKV) {
       pipeline_params_v.producer_arv_count = CollectiveMainloop::NumProducerThreads / mutlass::NumThreadsPerWarp;
       pipeline_params_v.consumer_arv_count = NumPVMmaWarps;
     } else {
@@ -137,12 +152,6 @@ struct FmhaFwdKernelWarpSpecialized {
     MainloopPipelineV      pipeline_v(pipeline_params_v, reinterpret_cast<uint64_t>(&barrier_storage->PipelineV));
     MainloopPipelineVState mainloop_pipe_v_producer_state = mutlass::make_producer_start_state<MainloopPipelineV>();
     MainloopPipelineVState mainloop_pipe_v_consumer_state;
-
-    BarrierQ barrier_q{static_cast<uint32_t>(reinterpret_cast<uint64_t>(&barrier_storage->BarrierQ))};
-
-    if (warp_idx == 0) {
-      barrier_q.init(1);
-    }
 
     CollectiveMainloop mainloop;
     CollectiveEpilogue epilogue;
@@ -176,8 +185,10 @@ struct FmhaFwdKernelWarpSpecialized {
             params.mainloop.seqused_k};
 
         mainloop.load(params.mainloop,
+                      pipeline_q,
                       pipeline_k,
                       pipeline_v,
+                      mainloop_pipe_q_producer_state,
                       mainloop_pipe_k_producer_state,
                       mainloop_pipe_v_producer_state,
                       shared_storage,
@@ -205,8 +216,10 @@ struct FmhaFwdKernelWarpSpecialized {
             params.mainloop.seqused_k};
 
         auto results = mainloop.mma(params.mainloop,
+                                    pipeline_q,
                                     pipeline_k,
                                     pipeline_v,
+                                    mainloop_pipe_q_consumer_state,
                                     mainloop_pipe_k_consumer_state,
                                     mainloop_pipe_v_consumer_state,
                                     shared_storage,
@@ -216,10 +229,10 @@ struct FmhaFwdKernelWarpSpecialized {
                                     threadIdx.x - MmaThreadOffset,
                                     work_idx);
 
-        Tensor acc = get<0>(results);
+        auto [acc, lse] = results;
         epilogue.store(params.epilogue,
                        acc,
-                       acc,
+                       lse,
                        typename CollectiveMainloop::TiledMmaPV{},
                        threadIdx.x - MmaThreadOffset,
                        seqlen_info,

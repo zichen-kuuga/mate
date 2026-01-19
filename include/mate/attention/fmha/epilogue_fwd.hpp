@@ -10,7 +10,7 @@ template <class Element_,
           class TileShapePDV_,
           bool HasCuseqlensQ_,
           bool HasSequsedQ_,
-          bool PackGQA_,
+          bool IsPackGQA_,
           int  NumEpilogueThreads_,
           bool IsEvenHeadDim_,
           int  HeadRatio_>
@@ -20,10 +20,13 @@ struct CollectiveEpilogueFwd {
 
   using TileShapePDV = TileShapePDV_;
 
+  static constexpr int TileM     = get<0>(TileShapePDV{});
+  static constexpr int HeadDimVO = get<1>(TileShapePDV{});
+
   static constexpr int  NumEpilogueThreads = NumEpilogueThreads_;
   static constexpr bool HasCuseqlensQ      = HasCuseqlensQ_;
   static constexpr bool HasSequsedQ        = HasSequsedQ_;
-  static constexpr bool PackGQA            = PackGQA_;
+  static constexpr bool IsPackGQA          = IsPackGQA_;
   static constexpr bool IsEvenHeadDim      = IsEvenHeadDim_;
   static constexpr int  HeadRatio          = HeadRatio_;
 
@@ -35,21 +38,25 @@ struct CollectiveEpilogueFwd {
   using ShapeO  = Shape<int32_t, int32_t, int32_t, int32_t, int32_t>;
   using StrideO = Stride<int64_t, _1, int64_t, int64_t, int64_t>;
 
+  // ((qhead_per_khead, seqlen_q), d, nheads_k, batch, num_splits)
+  using ShapeOPacked_  = Shape<Shape<int32_t, int32_t>, int32_t, int32_t, int32_t, int32_t>;
+  using StrideOPacked_ = Stride<Stride<int64_t, int64_t>, _1, int64_t, int64_t, int64_t>;
+
+  using ShapeOPacked  = std::conditional_t<!IsPackGQA, ShapeO, ShapeOPacked_>;
+  using StrideOPacked = std::conditional_t<!IsPackGQA, StrideO, StrideOPacked_>;
+
   // (seqlen_q, head, batch, num_splits)
   using ShapeLSE  = Shape<int32_t, int32_t, int32_t, int32_t>;
   using StrideLSE = Stride<_1, int64_t, int64_t, int64_t>;
 
-  // ((qhead_per_khead, seqlen_q), d, nheads_k, batch, num_splits)
-  using ShapeOPacked =
-      std::conditional_t<!PackGQA, ShapeO, Shape<Shape<int32_t, int32_t>, int32_t, int32_t, int32_t, int32_t>>;
-  using StrideOPacked =
-      std::conditional_t<!PackGQA, StrideO, Stride<Stride<int64_t, int64_t>, _1, int64_t, int64_t, int64_t>>;
-
   // ((qhead_per_khead, seqlen_q), nheads_k, batch, num_splits)
-  using ShapeLSEPacked =
-      std::conditional_t<!PackGQA, ShapeLSE, Shape<Shape<int32_t, int32_t>, int32_t, int32_t, int32_t>>;
-  using StrideLSEPacked =
-      std::conditional_t<!PackGQA, StrideLSE, Stride<Stride<int64_t, _1>, int64_t, int64_t, int64_t>>;
+  using ShapeLSEPacked_  = Shape<Shape<int32_t, int32_t>, int32_t, int32_t, int32_t>;
+  using StrideLSEPacked_ = Stride<Stride<int64_t, _1>, int64_t, int64_t, int64_t>;
+
+  using ShapeLSEPacked  = std::conditional_t<!IsPackGQA, ShapeLSE, ShapeLSEPacked_>;
+  using StrideLSEPacked = std::conditional_t<!IsPackGQA, StrideLSE, StrideLSEPacked_>;
+
+  using PackGQAManager = PackGQAManager<Element, HeadRatio, TileM, HeadDimVO, NumEpilogueThreads>;
 
   struct Arguments {
     Element*        ptr_O;
@@ -57,7 +64,6 @@ struct CollectiveEpilogueFwd {
     StrideO const   stride_O;
     ElementPartial* ptr_O_partial;
     StrideO const   stride_O_partial;
-
     float*          ptr_LSE;
     StrideLSE const stride_LSE;
     float*          ptr_LSE_partial;
@@ -91,50 +97,48 @@ struct CollectiveEpilogueFwd {
   };
 
   static Params to_underlying_arguments(Arguments const& args) {
-    int const qhead_per_khead = !PackGQA ? 1 : HeadRatio;
+    int const  qhead_per_khead = !IsPackGQA ? 1 : HeadRatio;
+    auto const shape_O_packed_ = make_shape(make_shape(qhead_per_khead, get<0>(args.shape_O)),
+                                            get<1>(args.shape_O),
+                                            args.nheads_kv,
+                                            get<3>(args.shape_O),
+                                            get<4>(args.shape_O));
+    auto const shape_O_packed  = mute::conditional_return<!IsPackGQA>(args.shape_O, shape_O_packed_);
 
-    auto const shape_O_packed = mute::conditional_return<!PackGQA>(args.shape_O,
-                                                                   make_shape(make_shape(qhead_per_khead,
-                                                                                         get<0>(args.shape_O),
-                                                                                         get<1>(args.shape_O),
-                                                                                         args.nheads_kv,
-                                                                                         get<3>(args.shape_O),
-                                                                                         get<4>(args.shape_O))));
+    auto const stride_O_packed_ = make_stride(make_stride(get<2>(args.stride_O), get<0>(args.stride_O)),
+                                              get<1>(args.stride_O),
+                                              get<2>(args.stride_O) * qhead_per_khead,
+                                              get<3>(args.stride_O),
+                                              get<4>(args.stride_O));
+    auto const stride_O_packed  = mute::conditional_return<!IsPackGQA>(args.stride_O, stride_O_packed_);
 
-    auto const stride_O_packed =
-        mute::conditional_return<!PackGQA>(args.stride_O,
-                                           make_stride(make_stride(get<2>(args.stride_O), get<0>(args.stride_O)),
-                                                       get<1>(args.stride_O),
-                                                       get<2>(args.stride_O) * qhead_per_khead,
-                                                       get<3>(args.stride_O),
-                                                       get<4>(args.stride_O)));
-
-    auto const stride_O_partial_packed = mute::conditional_return<!PackGQA>(
-        args.stride_O_partial,
+    auto const stride_O_partial_packed_ =
         make_stride(make_stride(get<2>(args.stride_O_partial), get<0>(args.stride_O_partial)),
                     get<1>(args.stride_O_partial),
                     get<2>(args.stride_O_partial) * qhead_per_khead,
                     get<3>(args.stride_O_partial),
-                    get<4>(args.stride_O_partial)));
+                    get<4>(args.stride_O_partial));
+    auto const stride_O_partial_packed =
+        mute::conditional_return<!IsPackGQA>(args.stride_O_partial, stride_O_partial_packed_);
 
+    auto const shape_LSE_packed_ = make_shape(
+        make_shape(qhead_per_khead, get<0>(args.shape_O)), args.nheads_kv, get<3>(args.shape_O), get<4>(args.shape_O));
     auto const shape_LSE_packed =
-        mute::conditional_return<!PackGQA>(select<0, 2, 3, 4>(args.shape_O),
-                                           make_shape(make_shape(qhead_per_khead, get<0>(args.shape_O)),
-                                                      args.nheads_kv,
-                                                      get<3>(args.shape_O),
-                                                      get<4>(args.shape_O)));
-    auto const stride_LSE_packed =
-        mute::conditional_return<!PackGQA>(args.stride_LSE,
-                                           make_stride(make_stride(get<1>(args.stride_LSE), get<0>(args.stride_LSE)),
-                                                       get<1>(args.stride_LSE) * qhead_per_khead,
-                                                       get<2>(args.stride_LSE),
-                                                       get<3>(args.stride_LSE)));
-    auto const stride_LSE_partial_packed = mute::conditional_return<!PackGQA>(
-        args.stride_LSE_partial,
+        mute::conditional_return<!IsPackGQA>(select<0, 2, 3, 4>(args.shape_O), shape_LSE_packed_);
+
+    auto const stride_LSE_packed_ = make_stride(make_stride(get<1>(args.stride_LSE), get<0>(args.stride_LSE)),
+                                                get<1>(args.stride_LSE) * qhead_per_khead,
+                                                get<2>(args.stride_LSE),
+                                                get<3>(args.stride_LSE));
+    auto const stride_LSE_packed  = mute::conditional_return<!IsPackGQA>(args.stride_LSE, stride_LSE_packed_);
+
+    auto const stride_LSE_partial_packed_ =
         make_stride(make_stride(get<1>(args.stride_LSE_partial), get<0>(args.stride_LSE_partial)),
                     get<1>(args.stride_LSE_partial) * qhead_per_khead,
                     get<2>(args.stride_LSE_partial),
-                    get<3>(args.stride_LSE_partial)));
+                    get<3>(args.stride_LSE_partial));
+    auto const stride_LSE_partial_packed =
+        mute::conditional_return<!IsPackGQA>(args.stride_LSE_partial, stride_LSE_partial_packed_);
 
     return Params{.ptr_O                   = args.ptr_O,
                   .shape_O                 = args.shape_O,
@@ -186,37 +190,56 @@ struct CollectiveEpilogueFwd {
                     !is_split ? params.stride_LSE_packed : params.stride_LSE_partial_packed)(
             _, bidh, HasCuseqlensQ ? 0 : bidb, is_split ? split_idx : 0);
 
+    Tensor cO      = make_identity_tensor(take<0, 2>(TileShapePDV{}));
+    Tensor tOcO    = thr_mma.partition_C(cO);
+    Tensor tOcO_mn = make_tensor(tOcO.data(), layout_acc_mn(tiled_mma, tOcO.layout()));
+
+    // Write LSE from rmem -> gmem
+    if constexpr (!IsPackGQA) {
+      MUTLASS_PRAGMA_UNROLL
+      for (int mi = 0; mi < size(lse); ++mi) {
+        int const row = m_block * TileM + get<0>(tOcO_mn(mi, _0{}));
+        if (get<1>(tOcO_mn(_0{}, _0{})) == 0 && row < seqlen_o) {
+          mLSE(row) = lse(mi);
+        }
+      }
+    } else {
+      PackGQAManager::store_LSE(tiled_mma, lse, mLSE, thread_idx, m_block, seqlen_o);
+    }
+
     if (!is_split) {
       Tensor mO = make_tensor(make_gmem_ptr(params.ptr_O + offset_o * get<0>(params.stride_O)),
                               params.shape_O_packed,
                               params.stride_O_packed)(_, _, bidh, HasCuseqlensQ ? 0 : bidb, _0{});
-      Tensor gO = local_tile(mO, take<0, 2>(TileShapePDV{}), make_coord(m_block, _0{}));
-      Tensor cO = make_identity_tensor(take<0, 2>(TileShapePDV{}));
 
-      Tensor tOcO = thr_mma.partition_C(cO);
-      Tensor tOgO = thr_mma.partition_C(gO);
-
-      Tensor tOcO_mn = make_tensor(tOcO.data(), layout_acc_mn(tiled_mma, tOcO.layout()));
-      Tensor tOgO_mn = make_tensor(tOgO.data(), layout_acc_mn(tiled_mma, tOgO.layout()));
       Tensor tOrO_mn = make_tensor(acc_pv.data(), layout_acc_mn(tiled_mma, acc_pv.layout()));
 
-      MUTLASS_PRAGMA_UNROLL
-      for (int i = 0; i < size<0>(tOgO_mn); ++i) {
-        if (m_block * get<0>(TileShapePDV{}) + get<0>(tOcO_mn(i, _0{})) < seqlen_o) {
-          if constexpr (IsEvenHeadDim) {
-            MUTLASS_PRAGMA_UNROLL
-            for (int j = 0; j < size<1>(tOgO_mn); ++j) {
-              tOgO_mn(i, j) = Element(tOrO_mn(i, j));
-            }
-          } else {
-            MUTLASS_PRAGMA_UNROLL
-            for (int j = 0; j < size<1>(tOgO_mn); ++j) {
-              if (get<1>(tOcO_mn(_0{}, j)) < get<1>(params.shape_O)) {
+      // Write O from rmem -> gmem
+      if constexpr (!IsPackGQA) {
+        Tensor gO      = local_tile(mO, take<0, 2>(TileShapePDV{}), make_coord(m_block, _0{}));
+        Tensor tOgO    = thr_mma.partition_C(gO);
+        Tensor tOgO_mn = make_tensor(tOgO.data(), layout_acc_mn(tiled_mma, tOgO.layout()));
+
+        MUTLASS_PRAGMA_UNROLL
+        for (int i = 0; i < size<0>(tOgO_mn); ++i) {
+          if (m_block * get<0>(TileShapePDV{}) + get<0>(tOcO_mn(i, _0{})) < seqlen_o) {
+            if constexpr (IsEvenHeadDim) {
+              MUTLASS_PRAGMA_UNROLL
+              for (int j = 0; j < size<1>(tOgO_mn); ++j) {
                 tOgO_mn(i, j) = Element(tOrO_mn(i, j));
+              }
+            } else {
+              MUTLASS_PRAGMA_UNROLL
+              for (int j = 0; j < size<1>(tOgO_mn); ++j) {
+                if (get<1>(tOcO_mn(_0{}, j)) < get<1>(params.shape_O)) {
+                  tOgO_mn(i, j) = Element(tOrO_mn(i, j));
+                }
               }
             }
           }
         }
+      } else {
+        PackGQAManager::store_O(tiled_mma, tOrO_mn, mO, thread_idx, m_block, seqlen_o);
       }
     }
   }
