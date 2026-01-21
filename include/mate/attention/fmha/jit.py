@@ -548,7 +548,6 @@ def _fmha_fwd(
     dispatch_name = f"fmha_{uri}"
     constexpr_dict["func_name"] = dispatch_name
 
-    # print("start!!")
     mod: Module = tvm_ffi.cpp.load_inline(
         name="fmha_fwd",
         musa_sources=kern.render(constexpr_dict),
@@ -572,7 +571,6 @@ def _fmha_fwd(
     )
 
     fmha_fwd_impl = mod.get_function(dispatch_name)
-    # print("Done!!!")
 
     fmha_fwd_impl(
         q,
@@ -588,23 +586,6 @@ def _fmha_fwd(
         out,
         lse,
     )
-
-    # import pdb
-
-    # pdb.set_trace()
-    # attn = torch.einsum("qhd, khd -> hqk", q * softmax_scale, k[0])
-
-    # # sm_scale_log2 = softmax_scale * math.log2(math.exp(1))
-    # # row_max = torch.max(attn, dim=-1, keepdim=True)[0]
-    # # scale_max = row_max * sm_scale_log2
-    # # attn = attn * sm_scale_log2 - scale_max
-    # # attn = torch.exp2(attn)
-    # # row_sum = torch.sum(attn, dim=-1,keepdim=True)
-
-    # attn = torch.softmax(attn, dim=-1)
-    # ref_out = torch.einsum("hqk, khd -> qhd", attn.to(v.dtype), v[0])  # noqa F841
-
-    # out == ref_out
 
     return (out, lse) if return_lse else out
 

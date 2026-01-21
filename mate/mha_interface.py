@@ -2,6 +2,8 @@ import torch
 import mate._C  # noqa: F401
 from typing import Optional, Union, Tuple
 
+from .jit import jit_fmha_fwd  # noqa: F401
+
 
 def _check_valid_asm_input(
     q, k, v, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k
@@ -170,6 +172,7 @@ def flash_attn_varlen_func(
     deterministic: bool = False,
     sm_margin=0,
     return_attn_probs: bool = False,
+    return_softmax_lse: bool = False,
     backend: str = "auto",  # "auto", "mutlass", "mubin"
 ):
     r"""
@@ -218,6 +221,11 @@ def flash_attn_varlen_func(
         *Only 0.0 is supported now.*
     return_attn_probs: bool
         Whether to return the logsumexp of the attention scores.
+    return_softmax_lse: bool
+        Whether to return the logsumexp of the attention scores.
+        Same as :attr:`return_attn_probs`.
+        Some frameworks (e.g. SGLang) use this name
+
     backend: str
         The backend to use. It's recommend to use the default ``auto``.
 
@@ -346,7 +354,9 @@ def flash_attn_varlen_func(
             f"Only support backend 'mutlass', 'mubin' and 'auto'! Get unknown backend {select_backend}!"
         )
 
-    return (out, softmax_lse) if return_attn_probs else out
+    should_return_lse = return_attn_probs or return_softmax_lse
+
+    return (out, softmax_lse) if should_return_lse else out
 
 
 def flash_attn_with_kvcache(
@@ -507,6 +517,16 @@ def flash_attn_with_kvcache(
             scheduler_metadata[1] if scheduler_metadata is not None else False,
         )
     else:
+        # out, softmax_lse, *rest = jit_fmha_fwd(
+        #    q,
+        #    k_cache,
+        #    v_cache,
+        #    cu_seqlens_q=cu_seqlens_q,
+        #    seqused_k=cache_seqlens,
+        #    page_table=page_table,
+        #    max_seqlen_q=max_seqlen_q,
+        #    return_lse=True,
+        # )
         out, softmax_lse, *rest = _flash_attn_forward(
             q,
             k_cache,

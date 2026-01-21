@@ -1,5 +1,6 @@
 from importlib.metadata import version
 
+from . import jit as jit
 import mate.deep_gemm  # noqa: F401
 import mate.flashinfer  # noqa: F401
 import mate.flashmla  # noqa: F401

@@ -1,6 +1,6 @@
 [project]
 name = "mate"
-description = "MATE: MUSA AI Tensor Engine - A centralized library for Large Language Models"
+description = "MATE: MUSA AI Tensor Engine - A centralized library for Generative AI"
 readme = "README.md"
 requires-python = ">=3.9,<4.0"
 authors = [
@@ -17,12 +17,21 @@ requires = [
     "setuptools_scm>=8",
     "packaging>=24",
     "ninja",
+    "torch",
 ]
-build-backend = "setuptools.build_meta"
+build-backend = "build_backend"
+backend-path = ["."]
 
 [tool.setuptools_scm]
 version_scheme = "release-branch-semver"
-local_scheme = "node-and-date"
+local_scheme = "build_utils:get_torch_version"
+write_to = "mate/_version.py"
+write_to_template = '__version__ = "{version}"'
+
+[tool.setuptools]
+include-package-data = false
+py-modules = ["build_backend", "build_utils", "_version"]
+
 
 [tool.mypy]
 files = ["mate"]
@@ -44,3 +53,8 @@ ignore = [
 [tool.setuptools.packages.find]
 where=["."]
 include=["mate*"]
+
+[tool.setuptools.package-data]
+"mate" = ["_version.py"]
+"mate.data" = ["csrc/**", "include/**"]
+"mate.data.mutlass" = ["include/**"]
