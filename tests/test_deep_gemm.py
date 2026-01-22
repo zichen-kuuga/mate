@@ -281,14 +281,51 @@ def test_m_grouped_fp8_gemm_nt_contiguous(
     torch.testing.assert_close(d.to(torch.float), ref_d, rtol=5e-3, atol=5e-3)
 
 
-def get_m_grouped_fp8_gemm_nt_masked_cases():
+@pytest.mark.parametrize("ms_per_group", get_deepgemm_group_gemm_contig_cases())
+@pytest.mark.parametrize("n", [4096])
+@pytest.mark.parametrize("k", [2048])
+@pytest.mark.parametrize("data_type", [torch.bfloat16])
+def test_m_grouped_bf16_gemm_nt_contiguous(ms_per_group, n, k, data_type):
+    alignment_m = 128
+
+    num_expert = len(ms_per_group)
+    aligned_ms = [align(m, alignment_m) for m in ms_per_group]
+    m = sum(aligned_ms)
+
+    a = torch.rand((m, k), device="musa", dtype=data_type)
+    b = torch.rand((num_expert, n, k), device="musa", dtype=data_type)
+    m_indices = torch.full((m,), -1, device="musa", dtype=torch.int32)
+
+    d = torch.empty((m, n), device="musa", dtype=data_type)
+    ref_d = torch.zeros((m, n), device="musa", dtype=data_type)
+
+    # calc ref
+    m_base = 0
+    for i in range(num_expert):
+        r = slice(m_base, m_base + ms_per_group[i])
+        m_indices[r] = i
+        ref_d[r] = torch.matmul(a[r], b[i].t())
+        m_base += aligned_ms[i]
+
+    mate.deep_gemm.m_grouped_bf16_gemm_nt_contiguous(
+        a,
+        b,
+        d,
+        m_indices,
+    )
+
+    d = torch.where((m_indices == -1).unsqueeze(1), torch.zeros_like(d), d)
+    torch.testing.assert_close(d, ref_d, rtol=5e-3, atol=5e-3)
+
+
+def get_m_grouped_gemm_nt_masked_cases():
     return [
         [256, 256, 256, 256],
         [333, 444, 555, 666],
     ]
 
 
-@pytest.mark.parametrize("ms_per_group", get_m_grouped_fp8_gemm_nt_masked_cases())
+@pytest.mark.parametrize("ms_per_group", get_m_grouped_gemm_nt_masked_cases())
 @pytest.mark.parametrize("n", [4096])
 @pytest.mark.parametrize("k", [4096])
 @pytest.mark.parametrize("expected_m", [None, 8192])
@@ -351,6 +388,61 @@ def test_m_grouped_fp8_gemm_nt_masked(
     )
 
     d = d.to(torch.float)
+    for i in range(num_expert):
+        torch.testing.assert_close(
+            d[i, : ms_per_group[i], :],
+            ref_d[i, : ms_per_group[i], :],
+            rtol=5e-3,
+            atol=5e-3,
+        )
+
+    if enable_overlap:
+        block_m = res[0]
+        threshold = res[1]
+        check_gemm_sbo_signal(num_expert, max_m, block_m, threshold, signal, masked_m)
+
+
+@pytest.mark.parametrize("ms_per_group", get_m_grouped_gemm_nt_masked_cases())
+@pytest.mark.parametrize("n", [4096])
+@pytest.mark.parametrize("k", [4096])
+@pytest.mark.parametrize("expected_m", [None, 8192])
+@pytest.mark.parametrize("data_type", [torch.bfloat16])
+@pytest.mark.parametrize("enable_overlap", [True])
+def test_m_grouped_bf16_gemm_nt_masked(
+    ms_per_group,
+    n,
+    k,
+    expected_m,
+    data_type,
+    enable_overlap,
+):
+    tile_signal = 64
+
+    max_m = max(ms_per_group)
+    expected_m = expected_m if expected_m is not None else max_m
+
+    num_expert = len(ms_per_group)
+
+    a = torch.rand((num_expert, max_m, k), device="musa", dtype=data_type)
+    b = torch.rand((num_expert, n, k), device="musa", dtype=data_type)
+    masked_m = torch.tensor(ms_per_group, device="musa", dtype=torch.int32)
+
+    d = torch.empty((num_expert, max_m, n), device="musa", dtype=data_type)
+    signal = torch.zeros(
+        num_expert * ceil_div(max_m, tile_signal), dtype=torch.int32, device=a.device
+    )
+
+    ref_d = torch.einsum("bmk,bnk->bmn", a, b)
+    res = mate.deep_gemm.m_grouped_bf16_gemm_nt_masked(
+        a,
+        b,
+        d,
+        masked_m,
+        expected_m,
+        enable_overlap=enable_overlap,
+        signal=signal,
+    )
+
     for i in range(num_expert):
         torch.testing.assert_close(
             d[i, : ms_per_group[i], :],

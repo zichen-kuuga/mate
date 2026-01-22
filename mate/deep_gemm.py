@@ -1,7 +1,49 @@
 import torch
 import mate._C  # noqa: F401
-from mate.gemm import ragged_moe_gemm_8bit, masked_moe_gemm_8bit
 from typing import Tuple, Optional
+from mate.gemm import (
+    ragged_moe_gemm_16bit,
+    masked_moe_gemm_16bit,
+    ragged_moe_gemm_8bit,
+    masked_moe_gemm_8bit,
+)
+
+
+def m_grouped_bf16_gemm_nt_contiguous(
+    a: torch.Tensor, b: torch.Tensor, d: torch.Tensor, m_indices: torch.Tensor
+):
+    ragged_moe_gemm_16bit(
+        a,
+        b,
+        m_indices,
+        d,
+        use_psum_layout=False,
+        expected_m_for_psum_layout=None,
+        alignment_m=128,
+    )
+
+
+def m_grouped_bf16_gemm_nt_masked(
+    a: torch.Tensor,
+    b: torch.Tensor,
+    d: torch.Tensor,
+    masked_m: torch.Tensor,
+    expected_m: int,
+    compiled_dims: str = "nk",
+    enable_overlap: bool = False,
+    signal: torch.Tensor = None,
+):
+    res = masked_moe_gemm_16bit(
+        a,
+        b,
+        masked_m,
+        d,
+        expect_tokens=expected_m,
+        enable_overlap=enable_overlap,
+        signal=signal,
+    )
+
+    return res[2:] if enable_overlap else None
 
 
 def m_grouped_fp8_gemm_nt_contiguous(

@@ -4,6 +4,140 @@ from mate.testing.utils import ceil_div
 from typing import Tuple, Optional, Literal
 
 
+def ragged_moe_gemm_16bit(
+    a: torch.Tensor,
+    b: torch.Tensor,
+    ragged_tokens_info: torch.Tensor,
+    out: torch.Tensor,
+    use_psum_layout: bool,
+    expected_m_for_psum_layout: Optional[int] = None,
+    alignment_m: Optional[int] = None,
+):
+    """
+    Perform 16-bit GEMM operation for MoE (Mixture of Experts) with ragged tensor inputs.
+
+    This function computes matrix multiplication between 16-bit quantized tensors for MoE models
+    where different experts may have variable numbers of tokens assigned to them.
+
+    Parameters
+    ----------
+    a : Tensor
+        Input tensor A with shape ``(total_tokens, hidden_size)`` in fp16/bf16 format.
+    b : Tensor
+        Input tensor B with shape ``(num_expert, out_hidden_size, hidden_size)`` in fp16/bf16 format.
+    ragged_tokens_info : Tensor
+        Tensor indicating which expert each token belongs to, with shape ``(total_tokens,)``.
+        Values represent expert indices, with -1 for unused positions.
+    out : Tensor
+        Output tensor with shape ``(total_tokens, out_hidden_size)``.
+        Should be of fp16 or bf16 type.
+    use_psum_layout : bool
+        Whether to use ??? layout.
+    expected_m_for_psum_layout : Optional[int]
+        Expected M dimension size when using ??? layout. Default is None.
+    alignment_m : Optional[int]
+        Alignment requirement for total_tokens (m) dimension. Must be 128 or 256.
+        Default is 128.
+
+    Returns
+    -------
+    Tensor
+        Result tensor with shape ``(total_tokens, out_hidden_size)`` containing the GEMM output in fp16 or bf16 data type.
+
+    """
+
+    if alignment_m is None:
+        alignment_m = 128
+
+    torch.ops.mate.ragged_moe_gemm_16bit(
+        a,
+        b,
+        ragged_tokens_info,
+        out,
+        use_psum_layout,
+        expected_m_for_psum_layout,
+        alignment_m,
+    )
+
+    return out
+
+
+def masked_moe_gemm_16bit(
+    a: torch.Tensor,
+    b: torch.Tensor,
+    masked_tokens_info: torch.Tensor,
+    out: torch.Tensor,
+    expect_tokens: Optional[int] = None,
+    enable_overlap: bool = False,
+    signal: Optional[torch.Tensor] = None,
+):
+    """
+    Perform 16-bit GEMM operation for MoE (Mixture of Experts) with masked tensor inputs.
+
+    This function computes matrix multiplication between 16-bit quantized tensors for MoE models
+    where different experts may have variable numbers of tokens, using a mask to indicate
+    the actual number of tokens per expert.
+
+    Parameters
+    ----------
+    a : Tensor
+        Input tensor A with shape ``(num_expert, max_tokens, hidden_size)`` in fp16/bf16 format.
+    b : Tensor
+        Input tensor B with shape ``(num_expert, out_hidden_size, hidden_size)`` in fp16/bf16 format.
+    masked_tokens_info : Tensor
+        Tensor indicating the actual number of tokens for each expert, with shape ``(num_expert,)``.
+        Values represent token counts for each expert.
+    out : Tensor
+        Output tensor with shape ``(num_expert, max_tokens, out_hidden_size)``.
+        Should be of fp16 or bf16 type. If None, a new tensor will be created.
+    expect_tokens : Optional[int]
+        Expected number of tokens. If None, defaults to 0.
+    enable_overlap : Optional[bool]
+        Whether to enable Single-Batch Overlap (SBO). Default is False.
+    signal : Optional[Tensor]
+        Signal tensor with shape ``(num_expert * ceil_div(max_m, 64))``for SBO. Required if enable_overlap is True. If None, a new tensor will be created if needed.
+
+    Returns
+    -------
+    Union[Tensor, Tuple[Tensor, Tensor, int, int]]
+        If ``enable_overlap`` is ``False``, returns result tensor with shape ``(num_expert, max_tokens, out_hidden_size)``.
+        If ``enable_overlap`` is ``True``, returns a tuple containing:
+
+            - result tensor with shape ``(num_expert, max_tokens, out_hidden_size)``
+            - signal tensor
+            - block_m int
+            - threshold int
+
+    """
+
+    if expect_tokens is None:
+        expect_tokens = 0
+
+    if not enable_overlap:
+        signal = None
+
+    if enable_overlap and signal is None:
+        tile_signal = 64
+        expert_sz = a.size(0)
+        max_m = a.size(1)
+
+        # zero init is required
+        signal = torch.zeros(
+            expert_sz * ceil_div(max_m, tile_signal), dtype=torch.int32, device=a.device
+        )
+
+    res = torch.ops.mate.masked_moe_gemm_16bit(
+        a,
+        b,
+        masked_tokens_info,
+        out,
+        expect_tokens,
+        signal,
+    )
+
+    return (out, signal, res[0], res[1]) if enable_overlap else out
+
+
 def ragged_moe_gemm_8bit(
     input_a: Tuple[torch.Tensor, torch.Tensor],
     input_b: Tuple[torch.Tensor, torch.Tensor],

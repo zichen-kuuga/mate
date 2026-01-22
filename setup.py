@@ -54,7 +54,7 @@ mate_sources.extend(
     [
         "csrc/batch_gemm_fp8.mu",
         "csrc/gemm_fp8_groupwise.mu",
-        "csrc/moe_gemm_8bit.mu",
+        "csrc/moe_gemm_asm.mu",
         "csrc/deepgemm_attention.mu",
     ]
 )
