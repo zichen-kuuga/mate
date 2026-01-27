@@ -131,7 +131,7 @@ def bench_batch_deepgemm_fp8_nt_groupwise(
 
     if verbose:
         print(
-            f"group_deepgemm_fp8_nt_groupwise nr_group={nr_group} max_m={max_m_per_group} expected_m = {expected_m_per_group} valid_m = {valid_m} n={n} k={k} select_tile_m={select_tile_m}\n"
+            f"batch_deepgemm_fp8_nt_groupwise nr_group={nr_group} max_m={max_m_per_group} expected_m = {expected_m_per_group} valid_m = {valid_m} n={n} k={k} select_tile_m={select_tile_m}\n"
             f"in_dtype={in_dtype} out_dtype={out_dtype}: \n"
             f"===> {tflops_per_second:.4f} TFLOPs/s\n"
             f"===> {memory_bandwidth_per_second:.4f} GB/s"
@@ -145,20 +145,20 @@ def get_group_deepgemm_fp8_nt_groupwise_cases():
     # [nr_group, m_per_group, n, k, select_tile_m]
     # valid select_tile_m: 128(default), 256
     return [
-        (4, 8192, 7168, 4096, 128),
-        (4, 8192, 7168, 4096, 256),
-        (4, 8192, 2048, 7168, 128),
-        (4, 8192, 2048, 7168, 256),
-        (8, 4096, 7168, 4096, 128),
-        (8, 4096, 7168, 4096, 256),
-        (8, 4096, 2048, 7168, 128),
-        (8, 4096, 2048, 7168, 256),
-        (32, 256, 7168, 4096, 128),
-        (32, 256, 7168, 4096, 256),
-        (32, 256, 2048, 7168, 128),
-        (32, 256, 2048, 7168, 256),
-        (256, 128, 7168, 512, 128),
+        (4, 8192, 4096, 7168, 128),
+        (4, 8192, 4096, 7168, 256),
+        (4, 8192, 7168, 2048, 128),
+        (4, 8192, 7168, 2048, 256),
+        (8, 4096, 4096, 7168, 128),
+        (8, 4096, 4096, 7168, 256),
+        (8, 4096, 7168, 2048, 128),
+        (8, 4096, 7168, 2048, 256),
+        (32, 256, 4096, 7168, 128),
+        (32, 256, 4096, 7168, 256),
+        (32, 256, 7168, 2048, 128),
+        (32, 256, 7168, 2048, 256),
         (256, 128, 512, 7168, 128),
+        (256, 128, 7168, 512, 128),
     ]
 
 
@@ -192,6 +192,17 @@ if __name__ == "__main__":
 
     for (
         nr_group,
+        m,
+        n,
+        k,
+        select_tile_m,
+    ) in get_group_deepgemm_fp8_nt_groupwise_cases():
+        bench_group_deepgemm_fp8_nt_groupwise(
+            nr_group, m, n, k, select_tile_m, torch.float8_e4m3fn, torch.bfloat16
+        )
+
+    for (
+        nr_group,
         max_m_per_group,
         expect_m_per_group,
         n,
@@ -207,15 +218,4 @@ if __name__ == "__main__":
             select_tile_m,
             torch.float8_e4m3fn,
             torch.bfloat16,
-        )
-
-    for (
-        nr_group,
-        m,
-        n,
-        k,
-        select_tile_m,
-    ) in get_group_deepgemm_fp8_nt_groupwise_cases():
-        bench_group_deepgemm_fp8_nt_groupwise(
-            nr_group, m, n, k, select_tile_m, torch.float8_e4m3fn, torch.bfloat16
         )

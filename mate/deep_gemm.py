@@ -10,7 +10,11 @@ from mate.gemm import (
 
 
 def m_grouped_bf16_gemm_nt_contiguous(
-    a: torch.Tensor, b: torch.Tensor, d: torch.Tensor, m_indices: torch.Tensor
+    a: torch.Tensor,
+    b: torch.Tensor,
+    d: torch.Tensor,
+    m_indices: torch.Tensor,
+    alignment_m: int = 128,
 ):
     ragged_moe_gemm_16bit(
         a,
@@ -19,7 +23,7 @@ def m_grouped_bf16_gemm_nt_contiguous(
         d,
         use_psum_layout=False,
         expected_m_for_psum_layout=None,
-        alignment_m=128,
+        alignment_m=alignment_m,
     )
 
 
@@ -54,11 +58,12 @@ def m_grouped_fp8_gemm_nt_contiguous(
     recipe: Optional[Tuple[int, int, int]] = None,
     compiled_dims: str = "nk",
     disable_ue8m0_cast: bool = True,
+    alignment_m: int = 128,
 ):
     if not disable_ue8m0_cast:
         raise Exception("m_grouped_fp8_gemm_nt_contiguous UE8M0 cast is not supported!")
 
-    ragged_moe_gemm_8bit(a, b, m_indices, d, recipe, alignment_m=128)
+    ragged_moe_gemm_8bit(a, b, m_indices, d, recipe, alignment_m=alignment_m)
 
 
 def m_grouped_fp8_gemm_nt_masked(
@@ -88,6 +93,11 @@ def m_grouped_fp8_gemm_nt_masked(
     )
 
     return res[2:] if enable_overlap else None
+
+
+# legacy deepgemm api
+fp8_m_grouped_gemm_nt_masked = m_grouped_fp8_gemm_nt_masked
+bf16_m_grouped_gemm_nt_masked = m_grouped_bf16_gemm_nt_masked
 
 
 def get_paged_mqa_logits_metadata(

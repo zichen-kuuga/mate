@@ -229,10 +229,10 @@ def get_deepgemm_group_gemm_contig_cases():
 @pytest.mark.parametrize("a_fp8_type", [torch.float8_e4m3fn])
 @pytest.mark.parametrize("b_fp8_type", [torch.float8_e4m3fn])
 @pytest.mark.parametrize("out_dtype", [torch.bfloat16])
+@pytest.mark.parametrize("alignment_m", [128, 256])
 def test_m_grouped_fp8_gemm_nt_contiguous(
-    ms_per_group, n, k, a_fp8_type, b_fp8_type, out_dtype
+    ms_per_group, n, k, a_fp8_type, b_fp8_type, out_dtype, alignment_m
 ):
-    alignment_m = 128
     quant_tile = 128
     scale_granularity_mnk = (1, quant_tile, quant_tile)
 
@@ -275,6 +275,7 @@ def test_m_grouped_fp8_gemm_nt_contiguous(
         d,
         m_indices,
         scale_granularity_mnk,
+        alignment_m=alignment_m,
     )
 
     d = torch.where((m_indices == -1).unsqueeze(1), torch.zeros_like(d), d)
@@ -285,9 +286,8 @@ def test_m_grouped_fp8_gemm_nt_contiguous(
 @pytest.mark.parametrize("n", [4096])
 @pytest.mark.parametrize("k", [2048])
 @pytest.mark.parametrize("data_type", [torch.bfloat16])
-def test_m_grouped_bf16_gemm_nt_contiguous(ms_per_group, n, k, data_type):
-    alignment_m = 128
-
+@pytest.mark.parametrize("alignment_m", [128, 256])
+def test_m_grouped_bf16_gemm_nt_contiguous(ms_per_group, n, k, data_type, alignment_m):
     num_expert = len(ms_per_group)
     aligned_ms = [align(m, alignment_m) for m in ms_per_group]
     m = sum(aligned_ms)
@@ -312,6 +312,7 @@ def test_m_grouped_bf16_gemm_nt_contiguous(ms_per_group, n, k, data_type):
         b,
         d,
         m_indices,
+        alignment_m=alignment_m,
     )
 
     d = torch.where((m_indices == -1).unsqueeze(1), torch.zeros_like(d), d)
@@ -376,7 +377,7 @@ def test_m_grouped_fp8_gemm_nt_masked(
     dequant_b = group_dequantize_fp8(fp8_b, scale_b, "K")
     ref_d = torch.einsum("bmk,bnk->bmn", dequant_a, dequant_b).to(torch.float)
 
-    res = mate.deep_gemm.m_grouped_fp8_gemm_nt_masked(
+    res = mate.deep_gemm.fp8_m_grouped_gemm_nt_masked(
         (fp8_a, scale_a),
         (fp8_b, scale_b),
         d,
@@ -433,7 +434,7 @@ def test_m_grouped_bf16_gemm_nt_masked(
     )
 
     ref_d = torch.einsum("bmk,bnk->bmn", a, b)
-    res = mate.deep_gemm.m_grouped_bf16_gemm_nt_masked(
+    res = mate.deep_gemm.bf16_m_grouped_gemm_nt_masked(
         a,
         b,
         d,
