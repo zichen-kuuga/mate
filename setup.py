@@ -67,6 +67,7 @@ mate_sources.extend(
     [
         "csrc/flash_atten_asm.mu",
         "csrc/fmha_pybind.mu",
+        "csrc/flash_atten_bwd.mu",
     ]
 )
 # flash atten mubin source
