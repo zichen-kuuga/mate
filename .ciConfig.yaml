@@ -12,7 +12,12 @@ builds:
         muThrustPackageUrl: "https://sh-moss.mthreads.com/sw-build/computeQA/cuda_compatible/newest/master/muThrust.tar"
         torchMusaPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/ai_framework/s5000/torch_musa_PH1.tar.gz"
         condaPackageUrl: "https://sh-moss.mthreads.com/dependency/musa/miniforge/mudnn_py310.tar.gz"
-        compileCmd: "python setup.py bdist_wheel"
+        exports: |
+          PATH=/usr/local/musa/bin:$PATH
+          LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:/usr/local/musa/lib:/usr/local/musa/lib/stubs:$LD_LIBRARY_PATH
+          TORCH_MUSA_ARCH_LIST=31
+          TVM_FFI_MUSA_ARCH_LIST=3.1
+        compileCmd: "python -m build --wheel --no-isolation"
         packageName: "mate.tar.gz"
         containerImage: "sh-harbor.mthreads.com/qa/ubuntu-22-04-mudnn-test-image:v2"
         cluster: "shfarm"
