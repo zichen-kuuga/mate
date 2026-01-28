@@ -803,6 +803,8 @@ bool dispatch_moe_fuse_gate_static(at::Tensor& output,
   bool               dispatched = false;
   float              last_val   = apply_routed_scaling_factor_on_output ? 1.f : 1.f / routed_scaling_factor;
 
+  TORCH_CHECK(num_experts % WARP_SIZE == 0, "num_experts must be a multiple of WARP_SIZE");
+
   constexpr int block_size = 256;
 #define DISPATCH_FOR_MAP_POLICY(MAP_POLICY)                        \
   switch (num_experts) {                                           \
@@ -822,6 +824,14 @@ bool dispatch_moe_fuse_gate_static(at::Tensor& output,
           LAUNCH_MOE_GATE_CONFIG(float16_t, 384, 16, MAP_POLICY);  \
         } else if (input.scalar_type() == at::kFloat) {            \
           LAUNCH_MOE_GATE_CONFIG(float32_t, 384, 16, MAP_POLICY);  \
+        }                                                          \
+      } else if (num_expert_group == 1) {                          \
+        if (input.scalar_type() == at::kBFloat16) {                \
+          LAUNCH_MOE_GATE_CONFIG(bfloat16_t, 384, 1, MAP_POLICY);  \
+        } else if (input.scalar_type() == at::kHalf) {             \
+          LAUNCH_MOE_GATE_CONFIG(float16_t, 384, 1, MAP_POLICY);   \
+        } else if (input.scalar_type() == at::kFloat) {            \
+          LAUNCH_MOE_GATE_CONFIG(float32_t, 384, 1, MAP_POLICY);   \
         }                                                          \
       }                                                            \
       break;                                                       \
@@ -860,6 +870,25 @@ bool dispatch_moe_fuse_gate_static(at::Tensor& output,
           LAUNCH_MOE_GATE_CONFIG(float16_t, 128, 8, MAP_POLICY);   \
         } else if (input.scalar_type() == at::kFloat) {            \
           LAUNCH_MOE_GATE_CONFIG(float32_t, 128, 8, MAP_POLICY);   \
+        }                                                          \
+      }                                                            \
+      break;                                                       \
+    case 160:                                                      \
+      if (num_expert_group == 1) {                                 \
+        if (input.scalar_type() == at::kBFloat16) {                \
+          LAUNCH_MOE_GATE_CONFIG(bfloat16_t, 160, 1, MAP_POLICY);  \
+        } else if (input.scalar_type() == at::kHalf) {             \
+          LAUNCH_MOE_GATE_CONFIG(float16_t, 160, 1, MAP_POLICY);   \
+        } else if (input.scalar_type() == at::kFloat) {            \
+          LAUNCH_MOE_GATE_CONFIG(float32_t, 160, 1, MAP_POLICY);   \
+        }                                                          \
+      } else if (num_expert_group == 8) {                          \
+        if (input.scalar_type() == at::kBFloat16) {                \
+          LAUNCH_MOE_GATE_CONFIG(bfloat16_t, 160, 8, MAP_POLICY);  \
+        } else if (input.scalar_type() == at::kHalf) {             \
+          LAUNCH_MOE_GATE_CONFIG(float16_t, 160, 8, MAP_POLICY);   \
+        } else if (input.scalar_type() == at::kFloat) {            \
+          LAUNCH_MOE_GATE_CONFIG(float32_t, 160, 8, MAP_POLICY);   \
         }                                                          \
       }                                                            \
       break;                                                       \
@@ -922,28 +951,6 @@ std::vector<at::Tensor> moe_fused_gate(at::Tensor&                      input,
       dynamic_index_map_valid.has_value() ? dynamic_index_map_valid.value().data_ptr<int32_t>() : nullptr;
   int32_t* random_index_ptr = random_index.has_value() ? random_index.value().data_ptr<int32_t>() : nullptr;
 
-  // Check 1: Ensure that num_experts is a power of 2.
-  TORCH_CHECK(
-      (num_expert_group & (num_expert_group - 1)) == 0, "num_experts must be a power of 2, but got ", num_experts);
-
-  // Check 2: Ensure that num_experts is divisible by num_expert_group. (this
-  // also means num_expert_group is power of 2)
-  TORCH_CHECK(num_experts % num_expert_group == 0,
-              "num_experts must be divisible by num_expert_group, but got ",
-              num_experts,
-              " / ",
-              num_expert_group);
-
-  int computed_vpt = num_experts / num_expert_group;
-  // Check 3: Ensure that num_experts/num_expert_group does not exceed
-  // MAX_VPT=32. Maximum VPT indicate max value per threads we can process.
-  TORCH_CHECK(computed_vpt <= MAX_VPT,
-              "Per group experts: num_experts / num_expert_group = (",
-              computed_vpt,
-              ") exceeds the maximum supported (",
-              MAX_VPT,
-              ")");
-
   bool static_dispatched = dispatch_moe_fuse_gate_static(output,
                                                          indices,
                                                          input,
@@ -966,6 +973,13 @@ std::vector<at::Tensor> moe_fused_gate(at::Tensor&                      input,
                                                          static_cast<int>(map_policy));
 
   if (!static_dispatched) {
+    int computed_vpt = num_experts / num_expert_group;
+    TORCH_CHECK(computed_vpt <= MAX_VPT,
+                "Per group experts: num_experts / num_expert_group = (",
+                computed_vpt,
+                ") exceeds the maximum supported (",
+                MAX_VPT,
+                ")");
     dispatch_moe_fuse_gate_dynamic(output,
                                    indices,
                                    input,

@@ -1,5 +1,5 @@
 import torch
-from mate.moe import moe_fused_gate
+from mate.moe_fused_gate import moe_fused_gate
 from triton.testing import do_bench
 
 
@@ -78,6 +78,8 @@ if __name__ == "__main__":
     expert_configs = [
         (256, 8, 4, 8),
         (384, 8, 4, 8),
+        (160, 1, 2, 8),
+        (384, 1, 2, 8),
     ]
     print(
         "num_experts, num_expert_group, topk_group, topk, seq_length, p50_ms, bandwidth_GB_s"
