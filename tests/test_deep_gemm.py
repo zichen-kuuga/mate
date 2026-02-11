@@ -1,5 +1,6 @@
 import torch
 import mate
+import math
 import pytest
 import random
 from mate.testing.utils import (
@@ -102,7 +103,7 @@ def test_paged_mqa_logits(batch_size, next_n, avg_kv):
     random.seed(0)
     print("Testing FP8 Paged MQA Logits:")
     max_model_len = 111 * 1000
-    for heads, index_dim in [(64, 128)]:
+    for heads, index_dim in [(32, 128)]:
         num_blocks, blocksize = max_model_len * 3, 64
 
         q = torch.randn(
@@ -403,6 +404,284 @@ def test_m_grouped_fp8_gemm_nt_masked(
         check_gemm_sbo_signal(num_expert, max_m, block_m, threshold, signal, masked_m)
 
 
+def kv_cache_cast_to_fp8_for_nonpaged(kv: torch.Tensor, block_size: int = 64):
+    assert kv.dim() == 2
+    seq_kv, head_dim = kv.shape
+    num_blocks = (seq_kv + block_size - 1) // block_size
+    padded = num_blocks * block_size
+
+    if padded != seq_kv:
+        kv_pad = torch.zeros((padded, head_dim), device=kv.device, dtype=kv.dtype)
+        kv_pad[:seq_kv].copy_(kv)
+    else:
+        kv_pad = kv
+
+    x = kv_pad.view(num_blocks, block_size, 1, head_dim)
+    _, x_scaled, sf = kv_cache_cast_to_fp8(x)
+
+    kv_fp8 = x_scaled.view(padded, head_dim)[:seq_kv]
+    kv_scale = sf.view(padded)[:seq_kv]
+    return kv_fp8, kv_scale
+
+
+def generate_cp_test_data(seq_len, seq_len_kv, device):
+    assert seq_len % 2 == 0
+    chunk_size = seq_len // 2
+
+    ks = torch.zeros(seq_len, dtype=torch.int32, device=device)
+    ke = torch.empty(seq_len, dtype=torch.int32, device=device)
+
+    base0 = seq_len_kv // 3
+    base1 = (seq_len_kv * 2) // 3
+
+    t = torch.arange(chunk_size, dtype=torch.int32, device=device)
+    ke0 = base0 + t
+    ke1 = base1 + t
+
+    ke0 = ke0.clamp(min=0, max=seq_len_kv)
+    ke1 = ke1.clamp(min=0, max=seq_len_kv)
+
+    ke[:chunk_size] = ke0
+    ke[chunk_size:] = ke1
+    return ks, ke
+
+
+def ref_fp8_mqa_logits(
+    q: torch.Tensor,
+    kv: torch.Tensor,
+    weights: torch.Tensor,
+    cu_seqlen_ks: torch.Tensor,
+    cu_seqlen_ke: torch.Tensor,
+    cost_only: bool = False,
+    kv_chunk_size: int = 4096,
+):
+    device = q.device
+    seq_len_q, num_heads, head_dim = q.shape
+    seq_len_kv = kv.shape[0]
+
+    ks = cu_seqlen_ks.clamp(min=0, max=seq_len_kv)
+    ke = cu_seqlen_ke.clamp(min=0, max=seq_len_kv)
+
+    if cost_only:
+        count_ones_per_row = (ke - ks).clamp(min=0)
+        return count_ones_per_row.sum()
+
+    q_f = q.to(torch.float32)
+    k_f = kv.to(torch.float32)
+    w_f = weights.to(torch.float32)
+
+    cost = (ke - ks).clamp(min=0).sum()
+    logits = torch.zeros(
+        (seq_len_q, seq_len_kv),
+        device=device,
+        dtype=torch.float32,
+    )
+
+    for kv_start in range(0, seq_len_kv, kv_chunk_size):
+        kv_end = min(seq_len_kv, kv_start + kv_chunk_size)
+        cur_kv_len = kv_end - kv_start
+        k_block = k_f[kv_start:kv_end, :]
+        logits_block = torch.zeros(
+            (seq_len_q, cur_kv_len),
+            device=device,
+            dtype=torch.float32,
+        )
+
+        for h in range(num_heads):
+            q_h = q_f[:, h, :]
+            w_h = w_f[:, h].unsqueeze(-1)
+            score_block = q_h @ k_block.t()
+            logits_block += torch.relu(score_block) * w_h
+
+        positions_block = torch.arange(
+            kv_start,
+            kv_end,
+            device=device,
+        ).unsqueeze(0)
+
+        mask_lo = positions_block >= ks.unsqueeze(1)
+        mask_hi = positions_block < ke.unsqueeze(1)
+        mask_block = mask_lo & mask_hi
+
+        logits_block = logits_block.masked_fill(
+            ~mask_block,
+            float("-inf"),
+        )
+
+        logits[:, kv_start:kv_end] = logits_block
+
+    return logits, cost
+
+
+@pytest.mark.parametrize("seq_q", [2048, 4096])
+@pytest.mark.parametrize("compressed_logits", [True, False])
+@pytest.mark.parametrize(
+    "seq_kv",
+    [4000, 8192],
+)
+@pytest.mark.parametrize("disable_cp", [False, True])
+def test_mqa_logits(seq_q, seq_kv, compressed_logits, disable_cp):
+    torch.manual_seed(0)
+    random.seed(0)
+
+    device = torch.device("musa")
+    num_heads, head_dim = 32, 32
+    q = torch.randn(
+        (seq_q, num_heads, head_dim),
+        device=device,
+        dtype=torch.bfloat16,
+    )
+    kv = torch.randn(
+        (seq_kv, head_dim),
+        device=device,
+        dtype=torch.bfloat16,
+    )
+    weights = torch.randn(
+        (seq_q, num_heads),
+        device=device,
+        dtype=torch.float32,
+    )
+
+    if disable_cp:
+        ks = torch.zeros(seq_q, dtype=torch.int32, device=device)
+        ke = torch.arange(seq_q, dtype=torch.int32, device=device) + (seq_kv - seq_q)
+    else:
+        ks, ke = generate_cp_test_data(seq_q, seq_kv, device=device)
+
+    ks = ks.clamp(0, seq_kv)
+    ke = ke.clamp(0, seq_kv)
+    ke = torch.maximum(ke, ks)
+
+    q_fp8 = q.to(torch.float8_e4m3fn)
+    kv_fp8, kv_scale = kv_cache_cast_to_fp8_for_nonpaged(kv)
+    seq_kv_orig = seq_kv
+
+    if compressed_logits:
+        max_seqlen_k = (ke - ks).max().item()
+        logits_comp = mate.deep_gemm.fp8_mqa_logits(
+            q_fp8,
+            (kv_fp8, kv_scale),
+            weights,
+            ks,
+            ke,
+            clean_logits=False,
+            max_seqlen_k=max_seqlen_k,
+        )
+        assert logits_comp.shape == (seq_q, max_seqlen_k)
+
+        logits = torch.full(
+            (seq_q, seq_kv),
+            float("-inf"),
+            device=device,
+            dtype=torch.float32,
+        )
+        for i in range(seq_q):
+            start_i = int(ks[i].item())
+            end_i = int(ke[i].item())
+            length_i = max(0, end_i - start_i)
+            if length_i > 0:
+                logits[i, start_i:end_i] = logits_comp[i, :length_i]
+    else:
+        logits_pad = mate.deep_gemm.fp8_mqa_logits(
+            q_fp8,
+            (kv_fp8, kv_scale),
+            weights,
+            ks,
+            ke,
+            clean_logits=True,
+        )
+        logits = logits_pad[:, :seq_kv_orig]
+
+    torch.musa.synchronize()
+
+    do_check = seq_kv < 20000
+    if do_check:
+        ref_logits, ref_cost = ref_fp8_mqa_logits(
+            q=q,
+            kv=kv,
+            weights=weights,
+            cu_seqlen_ks=ks,
+            cu_seqlen_ke=ke,
+        )
+
+        ref_neginf_mask = ref_logits == float("-inf")
+        neginf_mask = logits == float("-inf")
+        assert torch.equal(neginf_mask, ref_neginf_mask)
+
+        logits_masked = logits.masked_fill(neginf_mask, 0)
+        ref_logits_masked = ref_logits.masked_fill(ref_neginf_mask, 0)
+
+        diff = calc_diff(logits_masked, ref_logits_masked)
+        assert diff < 1e-3, f"{diff=}"
+
+        ref_cost_val = float(ref_cost)
+    else:
+        ref_cost = ref_fp8_mqa_logits(
+            q=q,
+            kv=kv,
+            weights=weights,
+            cu_seqlen_ks=ks,
+            cu_seqlen_ke=ke,
+            cost_only=True,
+        )
+        ref_cost_val = float(ref_cost)
+
+    tflops_nominal = 2.0 * ref_cost_val * num_heads * head_dim / 1e12
+    arith_bytes = (
+        count_bytes(q_fp8, kv_fp8, weights, ks, ke, kv_scale) + ref_cost_val * 4
+    )
+    clean_bytes = (seq_q * seq_kv - ref_cost_val) * 4 + count_bytes(ks, ke)
+
+    if compressed_logits:
+
+        def run_main():
+            mate.deep_gemm.fp8_mqa_logits(
+                q_fp8,
+                (kv_fp8, kv_scale),
+                weights,
+                ks,
+                ke,
+                clean_logits=False,
+                max_seqlen_k=max_seqlen_k,
+            )
+
+        t = bench_kineto(
+            run_main,
+            "Fp8NonPagedMqaLogits",
+        )
+
+        print(
+            f"[fp8_mqa_logits] "
+            f"S={seq_q:4d}, SKV={seq_kv:6d}, "
+            f"H={num_heads:3d}, D={head_dim:3d}, "
+            f"CP={0 if disable_cp else 1}: "
+            f"(compressed logits)"
+        )
+    else:
+
+        def run_all():
+            mate.deep_gemm.fp8_mqa_logits(
+                q_fp8,
+                (kv_fp8, kv_scale),
+                weights,
+                ks,
+                ke,
+                clean_logits=True,
+            )
+
+        t, clean_t = bench_kineto(
+            run_all,
+            ("Fp8NonPagedMqaLogits", "mpxx_clean_logits"),
+        )
+
+        print(
+            f"[fp8_mqa_logits] "
+            f"S={seq_q:4d}, SKV={seq_kv:6d}, "
+            f"H={num_heads:3d}, D={head_dim:3d}, "
+            f"CP={0 if disable_cp else 1}: "
+        )
+
+
 @pytest.mark.parametrize("ms_per_group", get_m_grouped_gemm_nt_masked_cases())
 @pytest.mark.parametrize("n", [4096])
 @pytest.mark.parametrize("k", [4096])
@@ -460,3 +739,4 @@ def test_m_grouped_bf16_gemm_nt_masked(
 
 if __name__ == "__main__":
     test_paged_mqa_logits()
+    test_mqa_logits()

@@ -168,3 +168,67 @@ def fp8_paged_mqa_logits(
         max_context_len,
         clean_logits,
     )
+
+
+def fp8_mqa_logits(
+    q: torch.Tensor,
+    kv: tuple[torch.Tensor, torch.Tensor],
+    weights: torch.Tensor,
+    cu_seq_len_k_start: torch.Tensor,
+    cu_seq_len_k_end: torch.Tensor,
+    clean_logits: bool = False,
+    max_seqlen_k: int = 0,
+) -> torch.Tensor:
+    r"""FP8 MQA logits.
+
+    This operator computes MQA (multi-query attention) logits for a query sequence against
+    a *non-paged* KV tensor. It supports both full logits and "compressed logits" mode
+    (when ``max_seqlen_k > 0``), where the output width is limited to a window size.
+
+    Parameters
+    ----------
+    q : torch.Tensor
+        FP8 query tensor with shape ``(seq_len, heads, head_dim)`` and dtype
+        ``torch.float8_e4m3fn``.
+    kv : tuple[torch.Tensor, torch.Tensor]
+        A tuple ``(kv_fp8, kv_scale)``:
+        - ``kv_fp8``: FP8 KV tensor with shape ``(seq_len_kv, head_dim)`` and dtype
+          ``torch.float8_e4m3fn``. (MQA uses a single KV head.)
+        - ``kv_scale``: FP32 scale tensor with shape ``(seq_len_kv,)`` and dtype
+          ``torch.float32``.
+    weights : torch.Tensor
+        FP32 weight tensor with shape ``(seq_len, heads)`` and dtype ``torch.float32``.
+    cu_seq_len_k_start : torch.Tensor
+        Per-row valid KV start offsets (inclusive) for each query row, with shape
+        ``(seq_len,)`` and dtype ``torch.int32``.
+    cu_seq_len_k_end : torch.Tensor
+        Per-row valid KV end offsets (exclusive) for each query row, with shape
+        ``(seq_len,)`` and dtype ``torch.int32``.
+    clean_logits : bool, default=False
+        Whether to clean logits outside valid KV range. Must be ``False`` when
+        ``max_seqlen_k > 0``.
+    max_seqlen_k : int, default=0
+        If > 0, enables compressed logits mode. The output width becomes ``max_seqlen_k``
+        (a windowed logits range per row). In this mode, ``clean_logits`` must be ``False``.
+
+    Returns
+    -------
+    torch.Tensor
+        FP32 logits tensor with shape:
+        - ``(seq_len, seq_len_kv)`` if ``max_seqlen_k == 0``
+        - ``(seq_len, max_seqlen_k)`` if ``max_seqlen_k > 0``
+        and dtype ``torch.float32``.
+    """
+    kv_fp8, kv_scale = kv
+    if max_seqlen_k > 0 and clean_logits:
+        raise ValueError("max_seq_len_k is not supported with clean_logits")
+    return torch.ops.mate.fp8_mqa_logits(
+        q,
+        kv_fp8,
+        weights,
+        cu_seq_len_k_start,
+        cu_seq_len_k_end,
+        kv_scale,
+        clean_logits,
+        int(max_seqlen_k),
+    )
