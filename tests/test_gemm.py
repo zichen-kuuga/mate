@@ -14,8 +14,8 @@ from mate.testing.utils import (
 
 def get_ragged_moe_gemm_16bit_cases():
     return [
+        [111],
         [111, 222, 333, 444],
-        [111, 222, 333, 444, 555, 666],
         [4096 for _ in range(8)],
         [8192 for _ in range(4)],
     ]
@@ -104,7 +104,7 @@ def get_masked_moe_gemm_16bit_cases():
 @pytest.mark.parametrize("ms_per_group", get_masked_moe_gemm_16bit_cases())
 @pytest.mark.parametrize("n", [4096, 6144, 7168])
 @pytest.mark.parametrize("k", [2048, 3072, 7168])
-@pytest.mark.parametrize("expected_m", [None, 8192])
+@pytest.mark.parametrize("expected_m", [None, 128, 256])
 @pytest.mark.parametrize("data_type", [torch.bfloat16, torch.half])
 @pytest.mark.parametrize("enable_overlap", [False, True])
 @pytest.mark.parametrize("use_graph", [False, True])
@@ -179,8 +179,8 @@ def test_masked_moe_gemm_16bit(
 
 def get_ragged_moe_gemm_8bit_cases():
     return [
+        [111],
         [111, 222, 333, 444],
-        [111, 222, 333, 444, 555, 666],
         [4096 for _ in range(8)],
         [8192 for _ in range(4)],
     ]
@@ -301,7 +301,7 @@ def get_masked_moe_gemm_8bit_cases():
 @pytest.mark.parametrize("ms_per_group", get_masked_moe_gemm_8bit_cases())
 @pytest.mark.parametrize("n", [128, 4096, 7168])
 @pytest.mark.parametrize("k", [512, 4096, 7168])
-@pytest.mark.parametrize("expected_m", [None, 8192])
+@pytest.mark.parametrize("expected_m", [None, 128, 256])
 @pytest.mark.parametrize("a_fp8_type", [torch.float8_e4m3fn, torch.float8_e5m2])
 @pytest.mark.parametrize("b_fp8_type", [torch.float8_e4m3fn, torch.float8_e5m2])
 @pytest.mark.parametrize("out_dtype", [torch.bfloat16, torch.half])

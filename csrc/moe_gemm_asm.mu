@@ -193,6 +193,8 @@ struct MoeGemmMubinDispatcher {
     id.tile_n      = moe_gemm_asm_tile_n_to_id.at(config.block.tile_n);
     id.tile_k_byte = moe_gemm_asm_tile_k_to_id.at(config.block.tile_k);
 
+    id.b_tmenc = b_tmenc_mode;
+
     id.a_fsl = static_cast<int>(args.major_scale_a == TensorMajor::MN);
 
     // checking if we have this kernel
