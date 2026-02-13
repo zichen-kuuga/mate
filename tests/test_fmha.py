@@ -148,12 +148,12 @@ def ref_paged_attn(
 
 @pytest.mark.parametrize("seq_lens", [[(1024, 1024), (333, 888), (555, 222)]])
 @pytest.mark.parametrize("num_heads", [(4, 4), (8, 2), (16, 2), (16, 1)])
-@pytest.mark.parametrize("head_size", [(128, 128), (192, 128)])
+@pytest.mark.parametrize("head_size", [(64, 64), (72, 72), (80, 80), (128, 128), (192, 128)])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("is_causal", [True, False])
 @pytest.mark.parametrize("batch", [8])
 @pytest.mark.parametrize("is_varlen", [False, True])
-@pytest.mark.parametrize("backend", ["auto", "mubin"])
+@pytest.mark.parametrize("backend", ["auto"])
 @torch.inference_mode()
 def test_varlen_fast_attn(
     seq_lens: list[tuple[int, int]],

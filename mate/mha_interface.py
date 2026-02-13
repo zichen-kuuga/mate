@@ -25,10 +25,13 @@ def _check_valid_asm_input(
     enable_mubin &= q.dim() == k.dim() and q.dim() == v.dim()
 
     headdim_qk = q.shape[-1]
-    enable_mubin &= headdim_qk == 192 or headdim_qk == 128
-
     headdim_v = v.shape[-1]
-    enable_mubin &= headdim_v == 128
+
+    is_192_128 = headdim_qk == 192 and headdim_v == 128
+    is_128_128_or_less = headdim_qk == headdim_v and headdim_qk <= 128
+
+    enable_mubin &= is_192_128 or is_128_128_or_less
+
 
     if q.dim() == 3:
         total_seq_q, nr_heads, headdim_qk = q.shape
@@ -253,6 +256,7 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
             )
 
         if select_backend == "mutlass":
+            assert False, "We should always use mubin backend currently. Relax this when we have jit fmha suppport"
             # out, q, k, v, out_padded, softmax_lse = _flash_attn_varlen_forward(
             out, softmax_lse, *rest = _flash_attn_forward(
                 q,
@@ -312,7 +316,7 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
                 )
 
                 batch = cu_seqlens_q.shape[0] - 1
-                softmax_lse = torch.zeros(
+                softmax_lse = torch.empty(
                     (nr_heads, total_seqlen),
                     dtype=torch.float32,
                     device=q.device,

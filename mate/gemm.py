@@ -354,6 +354,25 @@ def bmm_fp8(
     )
 
 
+def bmm_fp16(
+    a: torch.Tensor,
+    b: torch.Tensor,
+    out_dtype: torch.dtype,
+    out: Optional[torch.Tensor] = None,
+    backend: Literal["mudnn", "auto"] = "auto",
+):
+    if out is None:
+        batch = a.size(0)
+        m = a.size(1)
+        n = b.size(2)
+
+        if out_dtype not in [torch.bfloat16, torch.float16]:
+            raise ValueError("Only bf16 and fp16 are supported for out_type!")
+
+        out = torch.empty((batch, m, n), dtype=out_dtype, device=a.device)
+    return torch.ops.mate.bmm_fp16(a, b, out, backend)
+
+
 def gemm_fp8_nt_groupwise(
     a: torch.Tensor,
     b: torch.Tensor,

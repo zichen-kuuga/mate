@@ -149,9 +149,9 @@ struct FlashAttenASMDispatcher {
 
     Config config;
 
-    const int headdim_qk = args.headdim_qk;
+    const int headdim_qk = args.headdim_qk <= 128 ? 128 : args.headdim_qk;
 
-    if (args.headdim_qk == 128) {
+    if (headdim_qk == 128) {
       config.nr_thr    = 512;
       config.tile_m    = 256;
       config.tile_n    = 128;
@@ -169,7 +169,7 @@ struct FlashAttenASMDispatcher {
     FlashAttenAsmID id;
     id.is_causal  = static_cast<int>(args.is_causal);
     id.is_varlen  = static_cast<int>(is_varlen);
-    id.headdim_qk = args.headdim_qk == 128 ? 0 : 1;
+    id.headdim_qk = headdim_qk == 128 ? 0 : 1;
     id.dtype      = args.data_type == at::kBFloat16 ? 0 : 1;
 
     // checking if we have this kernel
@@ -660,9 +660,9 @@ std::tuple<at::Tensor, at::Tensor> dispatch_flash_atten_asm(const at::Tensor& q,
 
   args.headdim_v = v.size(3);
 
-  TORCH_CHECK(args.headdim_qk == 128 || args.headdim_qk == 192,
-              "dispatch_flash_atten_asm() headdim_qk must be 128 or 192!");
-  TORCH_CHECK(args.headdim_v == 128, "dispatch_flash_atten_asm() headdim_v must be 128!");
+  bool is_192_128 = args.headdim_qk == 192 && args.headdim_v == 128;
+  bool is_128_128_or_less = args.headdim_qk == args.headdim_v && args.headdim_qk <= 128;
+  TORCH_CHECK(is_192_128 || is_128_128_or_less, "HeadDim unsupported!");
 
   CHECK_SHAPE(q, args.batch, args.seqlen_q, args.nr_heads, args.headdim_qk);
   CHECK_SHAPE(k, args.batch, args.seqlen_kv, args.nr_heads_kv, args.headdim_qk);
@@ -772,8 +772,9 @@ std::tuple<at::Tensor, at::Tensor> dispatch_flash_atten_varlen_asm(const at::Ten
 
   args.headdim_v = v.size(2);
 
-  TORCH_CHECK(args.headdim_qk == 128 || args.headdim_qk == 192,
-              "dispatch_flash_atten_varlen_asm() headdim_qk must be 128 or 192!");
+  bool is_192_128 = args.headdim_qk == 192 && args.headdim_v == 128;
+  bool is_128_128_or_less = args.headdim_qk == args.headdim_v && args.headdim_qk <= 128;
+  TORCH_CHECK(is_192_128 || is_128_128_or_less, "HeadDim unsupported!");
   TORCH_CHECK(args.nr_heads >= args.nr_heads_kv,
               "dispatch_flash_atten_varlen_asm() nr_heads must be greater than nr_heads_kv!")
   TORCH_CHECK(args.nr_heads % args.nr_heads_kv == 0,
