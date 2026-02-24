@@ -132,7 +132,7 @@ struct FmhaFwdParams {
   int num_splits;
 };
 
-std::ostream& operator<<(std::ostream& os, const FmhaFwdParams& p) {
+inline std::ostream& operator<<(std::ostream& os, const FmhaFwdParams& p) {
   auto field = [&os](const char* name, auto&& value) {
     os << std::setw(28) << std::left << (std::string(name) + ": ") << value << "\n";
   };

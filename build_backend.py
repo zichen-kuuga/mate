@@ -4,7 +4,10 @@ from pathlib import Path
 from setuptools import build_meta as orig
 
 _root = Path(__file__).parent.resolve()
+
+
 _data_dir = _root / "mate" / "data"
+_aot_package_dir = _data_dir / "aot"
 
 
 def write_if_different(path: Path, content: str) -> None:
@@ -12,6 +15,10 @@ def write_if_different(path: Path, content: str) -> None:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content)
+
+
+def _prepare_build():
+    pass
 
 
 def _create_data_dir(use_symlinks=True):
@@ -38,6 +45,7 @@ def _create_data_dir(use_symlinks=True):
     ln("3rdparty/mutlass", "mutlass")
     ln("csrc", "csrc")
     ln("include", "include")
+    ln("aot-lib", "aot")
 
 
 def _prepare_for_wheel():
@@ -45,6 +53,7 @@ def _prepare_for_wheel():
     if _data_dir.exists():
         shutil.rmtree(_data_dir)
     _create_data_dir(use_symlinks=False)
+    _prepare_build()
 
     # # Copy license files from licenses/ to root to avoid nested path in wheel
     # licenses_dir = _root / "licenses"
@@ -61,6 +70,7 @@ def _prepare_for_editable():
     if _data_dir.exists():
         shutil.rmtree(_data_dir)
     _create_data_dir(use_symlinks=True)
+    _prepare_build()
 
 
 def _prepare_for_sdist():
@@ -68,6 +78,7 @@ def _prepare_for_sdist():
     if _data_dir.exists():
         shutil.rmtree(_data_dir)
     _create_data_dir(use_symlinks=False)
+    _prepare_build()
 
 
 def get_requires_for_build_wheel(config_settings=None):

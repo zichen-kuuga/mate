@@ -8,7 +8,7 @@ authors = [
 ]
 dynamic = ["version"]
 dependencies = [
-    "torch>=2.0.0",
+    "torch>=2.7.0",
 ]
 
 [build-system]
@@ -17,7 +17,7 @@ requires = [
     "setuptools_scm>=8",
     "packaging>=24",
     "ninja",
-    "torch",
+    "torch>=2.7.0",
 ]
 build-backend = "build_backend"
 backend-path = ["."]
@@ -56,5 +56,5 @@ include=["mate*"]
 
 [tool.setuptools.package-data]
 "mate" = ["_version.py"]
-"mate.data" = ["csrc/**", "include/**"]
+"mate.data" = ["csrc/**", "include/**", "aot/*.so"]
 "mate.data.mutlass" = ["include/**"]

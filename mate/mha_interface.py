@@ -736,50 +736,55 @@ def flash_attn_with_kvcache(
             scheduler_metadata[1] if scheduler_metadata is not None else False,
         )
     else:
-        # out, softmax_lse, *rest = jit_fmha_fwd(
-        #    q,
-        #    k_cache,
-        #    v_cache,
-        #    cu_seqlens_q=cu_seqlens_q,
-        #    seqused_k=cache_seqlens,
-        #    page_table=page_table,
-        #    max_seqlen_q=max_seqlen_q,
-        #    return_lse=True,
-        # )
-        out, softmax_lse, *rest = _flash_attn_forward(
+        out, softmax_lse, *rest = jit_fmha_fwd(
             q,
             k_cache,
             v_cache,
-            k,
-            v,
-            qv,
-            None,  # out
-            cu_seqlens_q,
-            None,  # cu_seqlens_k
-            cu_seqlens_k_new,
-            None,  # seqused_q
-            cache_seqlens,
-            max_seqlen_q,
-            None,  # max_seqlen_k
-            page_table,
-            cache_batch_idx,
-            cache_leftpad,
-            rotary_cos,
-            rotary_sin,
-            rotary_seqlens,
-            q_descale,
-            k_descale,
-            v_descale,
-            softmax_scale,
+            cu_seqlens_q=cu_seqlens_q,
+            cu_seqlens_k=None,
+            seqused_q=None,
+            seqused_k=cache_seqlens,
+            page_table=page_table,
+            max_seqlen_q=max_seqlen_q,
+            softmax_scale=softmax_scale,
             causal=causal,
-            window_size=window_size,
-            attention_chunk=attention_chunk,
-            softcap=softcap,
-            rotary_interleaved=rotary_interleaved,
-            scheduler_metadata=scheduler_metadata,
-            num_splits=num_splits,
-            pack_gqa=pack_gqa,
-            sm_margin=sm_margin,
+            packgqa=pack_gqa,
+            return_lse=True,
         )
+        # out, softmax_lse, *rest = _flash_attn_forward(
+        #    q,
+        #    k_cache,
+        #    v_cache,
+        #    k,
+        #    v,
+        #    qv,
+        #    None,  # out
+        #    cu_seqlens_q,
+        #    None,  # cu_seqlens_k
+        #    cu_seqlens_k_new,
+        #    None,  # seqused_q
+        #    cache_seqlens,
+        #    max_seqlen_q,
+        #    None,  # max_seqlen_k
+        #    page_table,
+        #    cache_batch_idx,
+        #    cache_leftpad,
+        #    rotary_cos,
+        #    rotary_sin,
+        #    rotary_seqlens,
+        #    q_descale,
+        #    k_descale,
+        #    v_descale,
+        #    softmax_scale,
+        #    causal=causal,
+        #    window_size=window_size,
+        #    attention_chunk=attention_chunk,
+        #    softcap=softcap,
+        #    rotary_interleaved=rotary_interleaved,
+        #    scheduler_metadata=scheduler_metadata,
+        #    num_splits=num_splits,
+        #    pack_gqa=pack_gqa,
+        #    sm_margin=sm_margin,
+        # )
 
     return (out, softmax_lse, *rest) if return_softmax_lse else out

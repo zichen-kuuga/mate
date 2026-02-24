@@ -86,7 +86,7 @@ MUTE_DEVICE void convert_type(Tensor<EngineSrc, Layout> const& src, Tensor<Engin
   }
 }
 
-int round_up_headdim(int headdim) {
+MUTE_HOST_DEVICE int round_up_headdim(int headdim) {
   if (headdim <= 64) {
     return 64;
   }

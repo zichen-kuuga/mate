@@ -3,6 +3,7 @@ from typing import Optional, Tuple
 import math
 from jinja2 import Template
 from functools import lru_cache
+from itertools import product
 
 try:
     import tvm_ffi.cpp
@@ -17,8 +18,8 @@ from . import env as jit_env
 
 
 dtype_torch2mutlass_map = {
-    torch.float16: "mutlass::half_t",
-    torch.bfloat16: "mutlass::bfloat16_t",
+    torch.float16: "half_t",
+    torch.bfloat16: "bfloat16_t",
 }
 
 
@@ -37,6 +38,7 @@ kern = Template("""
 
 using namespace mute;
 using namespace tvm;
+using namespace mutlass;
 
 void {{ func_name }} (
   ffi::TensorView q,
@@ -291,7 +293,7 @@ def maybe_contiguous(x):
 
 
 @lru_cache
-def _get_kernel_config(headdim: int, headdim_v: int):
+def _roundup_headdim(headdim: int, headdim_v: int):
     # round up headdim
     if headdim <= 64:
         headdim = 64
@@ -319,19 +321,29 @@ def _get_kernel_config(headdim: int, headdim_v: int):
     else:
         headdim_v = 512
 
+    return (headdim, headdim_v)
+
+
+@lru_cache
+def _get_kernel_config(headdim: int, headdim_v: int, small_m: bool):
+    headdim, headdim_v = _roundup_headdim(headdim, headdim_v)
+
+    # Adhoc for decode case judgement (max_seqlen_q * head_ratio <= 32)
+    decode_phase = small_m
+
     if headdim == 128 and headdim_v == 128:
-        tile_m = 256
+        tile_m = 256 if not decode_phase else 32
         tile_n = 64
         stages_k = 2
         stages_v = 2
-        consumers_qk = 4
+        consumers_qk = 4 if not decode_phase else 1
         consumers_pv = consumers_qk
     elif headdim == 256 and headdim_v == 256:
-        tile_m = 192
+        tile_m = 192 if not decode_phase else 32
         tile_n = 64
-        stages_k = 1
-        stages_v = 1
-        consumers_qk = 3
+        stages_k = 1 if not decode_phase else 2
+        stages_v = 1 if not decode_phase else 2
+        consumers_qk = 3 if not decode_phase else 1
         consumers_pv = consumers_qk
     elif headdim == 384 and headdim_v == 384:
         tile_m = 64
@@ -341,7 +353,7 @@ def _get_kernel_config(headdim: int, headdim_v: int):
         consumers_qk = 1
         consumers_pv = consumers_qk
     else:
-        assert False
+        assert False, f"Add config for headdim {headdim}-{headdim_v}"
 
     return (
         tile_m,
@@ -353,6 +365,87 @@ def _get_kernel_config(headdim: int, headdim_v: int):
         consumers_qk,
         consumers_pv,
     )
+
+
+# AOT configs
+FMHA_AOT_SET = set()
+
+aot_config_options = {
+    "has_cu_seqlens_q": [False, True],
+    "has_cu_seqlens_k": [False],
+    "has_seqused_q": [False],
+    "has_seqused_k": [True],
+    "paged_kv": [True],
+    "has_softcap": [False],
+    "has_learnable_sink": [False],
+    "is_local": [False],
+    "is_causal": [True, False],
+    "is_packgqa": [False, True],
+    "head_ratio": [1, 2, 4, 5, 8, 12, 16],
+    "headdim": [(128, 128), (256, 256)],
+    "use_lsu_kv": [False, True],
+    "element": [dtype_torch2mutlass_map[x] for x in [torch.bfloat16]],
+    # aux info
+    "small_m": [False, True],
+}
+
+
+def _create_aot_set():
+    keys = list(aot_config_options.keys())
+    values = list(aot_config_options.values())
+    configs = list(product(*values))
+
+    for config_vals in configs:
+        current_config = dict(zip(keys, config_vals))
+
+        head_dim, head_dim_v = current_config["headdim"]
+
+        (
+            tile_m,
+            tile_n,
+            stages_k,
+            stages_v,
+            headdim_rounded,
+            headdim_v_rounded,
+            consumers_qk,
+            consumers_pv,
+        ) = _get_kernel_config(head_dim, head_dim_v, small_m=current_config["small_m"])
+
+        render_config = {
+            "has_cu_seqlens_q": current_config["has_cu_seqlens_q"],
+            "has_cu_seqlens_k": current_config["has_cu_seqlens_k"],
+            "has_seqused_q": current_config["has_seqused_q"],
+            "has_seqused_k": current_config["has_seqused_k"],
+            "paged_kv": current_config["paged_kv"],
+            "has_softcap": current_config["has_softcap"],
+            "has_learnable_sink": current_config["has_learnable_sink"],
+            "is_local": current_config["is_local"],
+            "is_causal": current_config["is_causal"],
+            "is_packgqa": current_config["is_packgqa"],
+            "head_ratio": current_config["head_ratio"],
+            "element": current_config["element"],
+            "use_lsu_kv": current_config["use_lsu_kv"],
+            "tile_m": tile_m,
+            "tile_n": tile_n,
+            "stages_k": stages_k,
+            "stages_v": stages_v,
+            "head_dim_qk": headdim_rounded,
+            "head_dim_vo": headdim_v_rounded,
+            "consumers_qk": consumers_qk,
+            "consumers_pv": consumers_pv,
+            "is_even_headdim": headdim_v_rounded == head_dim_v,
+        }
+
+        uri = hashlib.sha256(
+            json.dumps(render_config, sort_keys=True).encode()
+        ).hexdigest()
+
+        dispatch_name = f"fmha_fwd_{uri}"
+
+        FMHA_AOT_SET.add(dispatch_name)
+
+
+_create_aot_set()
 
 
 def _fmha_fwd(
@@ -371,7 +464,7 @@ def _fmha_fwd(
     window_size_left: Optional[int] = None,
     window_size_right: Optional[int] = None,
     learnable_sink: Optional[torch.Tensor] = None,
-    packgqa: Optional[bool] = False,
+    packgqa: Optional[bool] = None,
     return_lse: bool = False,
     out: Optional[torch.Tensor] = None,
     lse: Optional[torch.Tensor] = None,
@@ -395,7 +488,7 @@ def _fmha_fwd(
         max_num_pages_per_seq = page_table.shape[1]
         assert page_table.shape == (batch_size, max_num_pages_per_seq)
         num_pages, page_size = k.shape[:2]
-        assert page_size <= 64, "page size must be <= 64"
+        assert page_size <= 64, "page size must be <= 64 now"
         seqlen_k = num_pages * page_size
     else:
         seqlen_k = k.shape[-3]
@@ -512,6 +605,10 @@ def _fmha_fwd(
         assert lse.dtype == torch.float32
         assert lse.device == q.device
 
+    # adhoc judgement
+    max_q_per_hr = max_seqlen_q * qhead_per_kvhead
+    enable_packgqa = max_q_per_hr <= 32
+
     (
         tile_m,
         tile_n,
@@ -521,7 +618,9 @@ def _fmha_fwd(
         headdim_v_rounded,
         consumers_qk,
         consumers_pv,
-    ) = _get_kernel_config(head_dim, head_dim_v)
+    ) = _get_kernel_config(head_dim, head_dim_v, enable_packgqa)
+
+    packgqa = enable_packgqa if packgqa is None else packgqa
 
     constexpr_dict = {
         "has_cu_seqlens_q": cu_seqlens_q is not None,
@@ -551,33 +650,37 @@ def _fmha_fwd(
     uri = hashlib.sha256(
         json.dumps(constexpr_dict, sort_keys=True).encode()
     ).hexdigest()
-    dispatch_name = f"fmha_{uri}"
-    constexpr_dict["func_name"] = dispatch_name
 
-    mod: Module = tvm_ffi.cpp.load_inline(
-        name="fmha_fwd",
-        musa_sources=kern.render(constexpr_dict),
-        functions=[dispatch_name],
-        extra_include_paths=[
-            jit_env.MATE_INCLUDE_DIR.as_posix(),
-            jit_env.MUTLASS_INCLUDE_DIR.as_posix(),
-        ],
-        extra_ldflags=["-lmusa"],
-        extra_musa_cflags=[
-            "-Od3",
-            "-DNDEBUG",
-            "-fno-strict-aliasing",
-            "-ffast-math",
-            "-mllvm",
-            "-mtgpu-load-cluster-mutation=1",
-            "-mllvm",
-            "--num-dwords-of-load-in-mutation=64",
-            # "-mllvm",
-            # "--mtgpu-enable-extend-live-range=1",
-            # "-mllvm",
-            # "--mtgpu-extend-liverange-sl=1",
-        ],
-    )
+    dispatch_name = f"fmha_fwd_{uri}"
+
+    if dispatch_name in FMHA_AOT_SET:
+        mod: Module = tvm_ffi.load_module(jit_env.MATE_AOT_DIR / "fmha_fwd_aot.so")  # type: ignore[no-redef]
+    else:
+        constexpr_dict["func_name"] = dispatch_name
+        mod = tvm_ffi.cpp.load_inline(
+            name="fmha_fwd",
+            musa_sources=kern.render(constexpr_dict),
+            functions=[dispatch_name],
+            extra_include_paths=[
+                jit_env.MATE_INCLUDE_DIR.as_posix(),
+                jit_env.MUTLASS_INCLUDE_DIR.as_posix(),
+            ],
+            extra_ldflags=["-lmusa"],
+            extra_musa_cflags=[
+                "-Od3",
+                "-DNDEBUG",
+                "-fno-strict-aliasing",
+                "-fno-signed-zeros",
+                "-mllvm",
+                "-mtgpu-load-cluster-mutation=1",
+                "-mllvm",
+                "--num-dwords-of-load-in-mutation=64",
+                # "-mllvm",
+                # "--mtgpu-enable-extend-live-range=1",
+                # "-mllvm",
+                # "--mtgpu-extend-liverange-sl=1",
+            ],
+        )
 
     fmha_fwd_impl = mod.get_function(dispatch_name)
 

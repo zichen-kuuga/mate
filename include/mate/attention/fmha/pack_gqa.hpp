@@ -52,7 +52,7 @@ struct PackGQAManager {
                                     Tensor<SEngine, SLayout>       &sQ,  // (TileM, HeadDim)
                                     int const                       thread_idx,
                                     int const                       m_block_idx) {
-    auto robust_desc_Q = params.robust_desc_Q;
+    auto robust_desc_Q = params.desc_Q;
     // use lse load Q
     auto gmem_thr_copy_Q = GmemTiledCopyQ{}.get_thread_slice(thread_idx);
 

@@ -1,8 +1,21 @@
 import pathlib
+import os
+from packaging.version import Version
+# from version import __version__ as mate_version
+
+MATE_VERSION = Version("0.1.0")
+
+MATE_BASE_DIR: pathlib.Path = pathlib.Path(
+    os.getenv("MATE_WORKSPACE_BASE", pathlib.Path.home().as_posix())
+)
+
+MATE_CACHE_DIR: pathlib.Path = MATE_BASE_DIR / ".cache" / "mate"
 
 _package_root: pathlib.Path = pathlib.Path(__file__).resolve().parents[1]
 
-
+MATE_WORKSPACE_DIR: pathlib.Path = MATE_CACHE_DIR / MATE_VERSION.base_version
+MATE_GEN_SRC_DIR: pathlib.Path = MATE_WORKSPACE_DIR / "generated"
 MATE_DATA: pathlib.Path = _package_root / "data"
 MATE_INCLUDE_DIR: pathlib.Path = _package_root / "data" / "include"
 MUTLASS_INCLUDE_DIR: pathlib.Path = _package_root / "data" / "mutlass" / "include"
+MATE_AOT_DIR: pathlib.Path = _package_root / "data" / "aot"

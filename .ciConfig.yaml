@@ -18,12 +18,12 @@ builds:
           LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:/usr/local/musa/lib:/usr/local/musa/lib/stubs:$LD_LIBRARY_PATH
           TORCH_MUSA_ARCH_LIST=31
           TVM_FFI_MUSA_ARCH_LIST=3.1
-        compileCmd: "python -m build --wheel --no-isolation"
+        compileCmd: "bash build.sh"
         packageName: "mate.tar.gz"
         containerImage: "sh-harbor.mthreads.com/qa/ubuntu-22-04-mudnn-test-image:v2"
         cluster: "shfarm"
         podNodeSelector: "In=mt=buildserver;In=mtswqa=computebuild"
-        podResources: "requests=cpu=24;limits=cpu=24;requests=memory=80Gi;limits=memory=80Gi;"
+        podResources: "requests=cpu=24;limits=cpu=24;requests=memory=200Gi;limits=memory=200Gi;"
 
 tests:
   - job: "test.mate_cts"

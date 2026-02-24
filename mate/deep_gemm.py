@@ -6,6 +6,7 @@ from mate.gemm import (
     masked_moe_gemm_16bit,
     ragged_moe_gemm_8bit,
     masked_moe_gemm_8bit,
+    gemm_fp8_nt_groupwise,
 )
 
 
@@ -98,6 +99,21 @@ def m_grouped_fp8_gemm_nt_masked(
 # legacy deepgemm api
 fp8_m_grouped_gemm_nt_masked = m_grouped_fp8_gemm_nt_masked
 bf16_m_grouped_gemm_nt_masked = m_grouped_bf16_gemm_nt_masked
+
+def fp8_gemm_nt(
+    a: Tuple[torch.Tensor, torch.Tensor],
+    b: Tuple[torch.Tensor, torch.Tensor],
+    d: torch.Tensor,
+    c: Optional[torch.Tensor] = None,
+    recipe: Optional[Tuple[int, int, int]] = None,
+    compiled_dims: str = "nk",
+    disable_ue8m0_cast: bool = True,
+):
+    assert c is None, "Not support GEMM with C"
+
+    return gemm_fp8_nt_groupwise(
+        a[0], b[0], a[1], b[1], scale_granularity_mnk=recipe, out=d
+    )
 
 
 def get_paged_mqa_logits_metadata(
