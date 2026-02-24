@@ -366,6 +366,9 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     int const window_size_left  = -1;
     int const window_size_right = -1;
 
+    // Sink
+    int const sink_token_length = 0;
+
     // Aux tensors
     uint32_t const* const kv_batch_idx     = nullptr;
     uint32_t const* const cu_seqlens_q     = nullptr;
@@ -477,6 +480,9 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
         .softmax_scale      = args.softmax_scale,
         .softmax_scale_log2 = args.softmax_scale * log2e,
+
+        .window_size_left  = args.window_size_left,
+        .window_size_right = args.window_size_right,
 
         .cu_seqlens_q = args.cu_seqlens_q,
         .cu_seqlens_k = args.cu_seqlens_k,
@@ -772,7 +778,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     // }
 
     Mask<PermuteTiledMmaQK, SeqlenInfo, TileM, TileN, TileHeadRatio, IsPackGQA, IsCausal, IsLocal> mask(
-        thread_idx, seqlen_info, params.window_size_left, params.window_size_right);
+        thread_idx, seqlen_info, params.window_size_left, params.window_size_right, params.sink_token_length);
     Softmax<size<0>(layout_acc_mn(tiled_mma_pv, acc_pv.layout()))> softmax{params.softmax_scale,
                                                                            params.softmax_scale_log2};
 
@@ -838,7 +844,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
         ++smem_pipe_read_k;
 
         // Mask Mode
-        // mask_fn(acc_qk, m_block, n_block);
+        mask_fn(acc_qk, n_block);
 
         // Softmax
         mute::copy(softmax.template online_softmax<false, CheckInf>(acc_qk, tiled_mma_qk), correction_scales);
@@ -990,6 +996,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     }
     ++work_idx;
 
+    // TODO: without store_zero, we get invalid lse here
     Tensor lse = softmax.tail(acc_pv, tiled_mma_pv);
 
     return mute::make_tuple(acc_pv, lse);

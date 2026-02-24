@@ -17,5 +17,5 @@ dist/
 *.egg-info/
 
 # temporary files
-
+aot-lib/
 temp/

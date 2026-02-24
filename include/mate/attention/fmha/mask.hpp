@@ -44,6 +44,7 @@ struct Mask {
   int causal_limit_base;
   int local_limit_left_base;
   int local_limit_right_base;
+  int sink_limit_base;
 
   int mma_thread_idx;
 
@@ -54,7 +55,8 @@ struct Mask {
   Mask(int const         mma_thread_idx_,
        SeqlenInfo const& seqlen_info,
        int const         window_size_left,
-       int const         window_size_right) {
+       int const         window_size_right,
+       int const         sink_token_length) {
     auto thr_mma_qk_ = TiledMmaQK{}.get_thread_slice(mma_thread_idx_);
 
     Tensor tScS_mn_ = detail::make_identity_tensor_acc_qk(TileMN{}, thr_mma_qk_);
@@ -66,6 +68,8 @@ struct Mask {
     local_limit_left_base  = causal_limit_base - window_size_left - 1;
     local_limit_right_base = causal_limit_base + window_size_right;
 
+    sink_limit_base = sink_token_length;
+
     mma_thread_idx = mma_thread_idx_;
 
     thr_mma_qk = thr_mma_qk_;
@@ -74,8 +78,6 @@ struct Mask {
 
   template <bool IsSeqlenKMask, class SEngine, class SLayout>
   MUTLASS_DEVICE void apply(Tensor<SEngine, SLayout>& tSrS, int const m_blk_idx, int const n_blk_idx) {
-    // IndexTensor0 tS0cS_mn;
-
     auto   thr_mma_qk0 = TiledMmaQK{}.get_thread_slice(_0{});
     Tensor tS0cS_mn    = detail::make_identity_tensor_acc_qk(TileMN{}, thr_mma_qk0);
 
@@ -143,8 +145,11 @@ struct Mask {
       // or
       // LocalMask + SeqlenK
 
-      int const local_limit_left  = local_limit_left_base;
+      int const local_limit_left  = local_limit_left_base - n_blk_idx * TileN;
       int const local_limit_right = local_limit_right_base - n_blk_idx * TileN;
+
+      int sink_limit;
+      sink_limit = sink_limit_base - n_blk_idx * TileN;
 
       MUTE_UNROLL
       for (int m = 0; m < size<0>(tSrS_mn); ++m) {
@@ -162,12 +167,13 @@ struct Mask {
           local_limit_right_col = std::min(local_limit_right_col, seqlen_k_limit);
         }
 
-        // TODO: SINK
-
         MUTE_UNROLL
         for (int n = 0; n < size<1>(tSrS_mn); ++n) {
           int const col_idx = static_cast<int>(get<1>(tS0cS_mn(_0{}, n)));
-          if (col_idx >= local_limit_right_col || col_idx < local_limit_left_col) {
+
+          // TODO: SINK
+          // if (col_idx >= local_limit_right_col || (col_idx < local_limit_left_col && col_idx >= sink_limit)) {
+          if (col_idx >= local_limit_right_col || (col_idx < local_limit_left_col)) {
             tSrS_mn(m, n) = -std::numeric_limits<Element>::infinity();
           }
         }

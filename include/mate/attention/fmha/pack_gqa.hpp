@@ -124,8 +124,9 @@ struct PackGQAManager {
     for (int m = 0; m < size(rLSE); ++m) {
       int const row = row_base + get<0>(tLSEcLSE_m(m));
 
-      ElementDstLSE *pLSE = reinterpret_cast<ElementDstLSE *>(
-          __shfl_sync(0xffffffff, reinterpret_cast<uint64_t>(rPtr(_0{})), m % NumThrPerM, NumThrPerM));
+      // TODO: check use mutlass address space
+      ElementDstLSE *pLSE = (ElementDstLSE *)__musa_ptr_gen_to_global(
+          (void *)__shfl_sync(0xffffffff, reinterpret_cast<uint64_t>(rPtr(_0{})), m % NumThrPerM, NumThrPerM));
 
       if (get<1>(tLSEcLSE_m(_0{})) == 0 && row < seqlen_o * HeadRatio) {
         *pLSE = rLSE(m);
@@ -166,8 +167,9 @@ struct PackGQAManager {
     for (int m = 0; m < size<0>(rO); ++m) {
       int const row = row_base + get<0>(tOcO_m(m));
 
-      ElementDstO *pO_row = reinterpret_cast<ElementDstO *>(
-          __shfl_sync(0xffffffff, reinterpret_cast<uint64_t>(rPtr(_0{})), m % NumThrPerM, NumThrPerM));
+      // TODO: check use mutlass address space
+      ElementDstO *pO_row = (ElementDstO *)__musa_ptr_gen_to_global(
+          (void *)__shfl_sync(0xffffffff, reinterpret_cast<uint64_t>(rPtr(_0{})), m % NumThrPerM, NumThrPerM));
 
       if (row < seqlen_o * HeadRatio) {
         Tensor     mO_row = make_tensor(make_gmem_ptr(pO_row), make_shape(size<1>(mO)));

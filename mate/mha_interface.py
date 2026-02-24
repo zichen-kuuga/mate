@@ -737,9 +737,9 @@ def flash_attn_with_kvcache(
         )
     else:
         out, softmax_lse, *rest = jit_fmha_fwd(
-            q,
-            k_cache,
-            v_cache,
+            q=q,
+            k=k_cache,
+            v=v_cache,
             cu_seqlens_q=cu_seqlens_q,
             cu_seqlens_k=None,
             seqused_q=None,
@@ -748,8 +748,10 @@ def flash_attn_with_kvcache(
             max_seqlen_q=max_seqlen_q,
             softmax_scale=softmax_scale,
             causal=causal,
+            window_size_left=window_size[0],
+            window_size_right=window_size[1],
             packgqa=pack_gqa,
-            return_lse=True,
+            return_lse=return_softmax_lse,
         )
         # out, softmax_lse, *rest = _flash_attn_forward(
         #    q,
@@ -788,3 +790,29 @@ def flash_attn_with_kvcache(
         # )
 
     return (out, softmax_lse, *rest) if return_softmax_lse else out
+
+
+def get_scheduler_metadata(
+    batch_size,
+    max_seqlen_q,
+    max_seqlen_k,
+    num_heads_q,
+    num_heads_kv,
+    headdim,
+    cache_seqlens: torch.Tensor,
+    qkv_dtype=torch.bfloat16,
+    headdim_v=None,
+    cu_seqlens_q: Optional[torch.Tensor] = None,
+    cu_seqlens_k_new: Optional[torch.Tensor] = None,
+    cache_leftpad: Optional[torch.Tensor] = None,
+    page_size: Optional[int] = None,
+    max_seqlen_k_new=0,
+    causal=False,
+    window_size=(-1, -1),  # -1 means infinite context window
+    attention_chunk=0,
+    has_softcap=False,
+    num_splits=0,  # Can be tuned for speed
+    pack_gqa=None,  # Can be tuned for speed
+    mp_margin=0,  # Can be tuned if some MPs are used for communication):
+):
+    pass

@@ -185,11 +185,12 @@ struct PagedKVManager {
 
     MUTLASS_PRAGMA_UNROLL
     for (int i = 0; i < size<1>(tKsK); ++i) {
-      Element const* k_ptr =
-          reinterpret_cast<Element const*>(__shfl_sync(0xffffffff,
-                                                       reinterpret_cast<uint64_t>(tPrKPtr(i / GmemThreadsPerRow)),
-                                                       i % GmemThreadsPerRow,
-                                                       GmemThreadsPerRow));
+      // TODO: check use mutlass address space
+      Element const* k_ptr = (Element const*)__musa_ptr_gen_to_global(
+          (void*)(__shfl_sync(0xffffffff,
+                              reinterpret_cast<uint64_t>(tPrKPtr(i / GmemThreadsPerRow)),
+                              i % GmemThreadsPerRow,
+                              GmemThreadsPerRow)));
       Tensor mK_paged_cur      = make_tensor(make_gmem_ptr(k_ptr), Shape<Int<HeadDimQK>>{});
       Tensor mK_paged_cur_copy = mute::tiled_divide(mK_paged_cur, Shape<Int<ElementsPerLoad>>{});
 
@@ -213,11 +214,12 @@ struct PagedKVManager {
 
     MUTLASS_PRAGMA_UNROLL
     for (int i = 0; i < size<1>(tVsV); ++i) {
-      Element const* v_ptr =
-          reinterpret_cast<Element const*>(__shfl_sync(0xffffffff,
-                                                       reinterpret_cast<uint64_t>(tPrVPtr(i / GmemThreadsPerRow)),
-                                                       i % GmemThreadsPerRow,
-                                                       GmemThreadsPerRow));
+      // TODO: check use mutlass address space
+      Element const* v_ptr = (Element const*)__musa_ptr_gen_to_global(
+          (void*)(__shfl_sync(0xffffffff,
+                              reinterpret_cast<uint64_t>(tPrVPtr(i / GmemThreadsPerRow)),
+                              i % GmemThreadsPerRow,
+                              GmemThreadsPerRow)));
       Tensor mV_paged_cur      = make_tensor(make_gmem_ptr(v_ptr), Shape<Int<HeadDimVO>>{});
       Tensor mV_paged_cur_copy = mute::tiled_divide(mV_paged_cur, Shape<Int<ElementsPerLoad>>{});
 

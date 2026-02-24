@@ -1,5 +1,5 @@
 import torch
-from typing import Optional, Tuple
+from typing import Optional
 import math
 from jinja2 import Template
 from functools import lru_cache
@@ -51,6 +51,8 @@ void {{ func_name }} (
   ffi::Optional<ffi::TensorView> page_table,
   ffi::Optional<int> max_seqlen_q,
   float const softmax_scale,
+  int const window_size_left,
+  int const window_size_right,
   ffi::TensorView out,
   ffi::TensorView lse
 ) {
@@ -231,7 +233,14 @@ void {{ func_name }} (
     .shape_pagetable = {params.b, PagedKV ? params.seqlen_k / params.page_size : 0},
     .stride_pagetable = {params.page_table_batch_stride, _1{}},
 
+    // Scale
     .softmax_scale = params.scale_softmax,
+
+    // LocalMask
+    .window_size_left = window_size_left,
+    .window_size_right = window_size_right,
+
+    // TODO: Sink Tensor
 
     .cu_seqlens_q = static_cast<uint32_t const*>(params.cu_seqlens_q),
     .cu_seqlens_k = static_cast<uint32_t const*>(params.cu_seqlens_k),
@@ -378,8 +387,8 @@ aot_config_options = {
     "paged_kv": [True],
     "has_softcap": [False],
     "has_learnable_sink": [False],
-    "is_local": [False],
-    "is_causal": [True, False],
+    "is_local": [False, True],
+    "is_causal": [False, True],
     "is_packgqa": [False, True],
     "head_ratio": [1, 2, 4, 5, 8, 12, 16],
     "headdim": [(128, 128), (256, 256)],
@@ -399,6 +408,9 @@ def _create_aot_set():
         current_config = dict(zip(keys, config_vals))
 
         head_dim, head_dim_v = current_config["headdim"]
+
+        if current_config["is_local"] and current_config["is_causal"]:
+            continue
 
         (
             tile_m,
@@ -468,7 +480,7 @@ def _fmha_fwd(
     return_lse: bool = False,
     out: Optional[torch.Tensor] = None,
     lse: Optional[torch.Tensor] = None,
-) -> Tuple[torch.Tensor, torch.Tensor]:
+):
     q, k, v = [maybe_contiguous(t) for t in (q, k, v)]
     num_head, head_dim = q.shape[-2:]
 
@@ -565,15 +577,15 @@ def _fmha_fwd(
 
     qhead_per_kvhead = num_head // num_head_kv
 
+    local = False
+    if window_size_left is not None and window_size_right is not None:
+        if window_size_left >= 0 and window_size_right >= 0:
+            local = True
     if causal:
-        window_size_right = 0
-    local = window_size_left is not None or window_size_right is not None
-    if window_size_left is not None or window_size_right is not None:
-        if window_size_left is None and window_size_right == 0:
-            causal, local = True, False
-            window_size_left = None
-        else:
-            causal, local = False, True
+        local = False
+    if not local:
+        window_size_left = -1
+        window_size_right = -1
 
     out_torch_dtype = q.dtype
     q_batch_seqlen_shape = (
@@ -695,11 +707,17 @@ def _fmha_fwd(
         page_table,
         max_seqlen_q,
         softmax_scale,
+        window_size_left,
+        window_size_right,
         out,
         lse,
     )
 
-    return (out, lse) if return_lse else out
+    # TODO: for load balance
+    out_accum = None
+    lse_accum = None
+
+    return (out, lse, out_accum, lse_accum) if return_lse else (out, out_accum)
 
 
 if __name__ == "__main__":

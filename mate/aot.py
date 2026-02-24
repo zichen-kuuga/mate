@@ -41,6 +41,9 @@ def gen_fmha_aot():
 
         head_dim, head_dim_v = current_config["headdim"]
 
+        if current_config["is_local"] and current_config["is_causal"]:
+            continue
+
         (
             tile_m,
             tile_n,
