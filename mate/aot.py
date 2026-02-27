@@ -1,6 +1,6 @@
 import tvm_ffi.cpp
 
-from jit.fmha import aot_config_options, kern, _get_kernel_config
+from jit.fmha_fwd import aot_config_options, kern, _get_kernel_config
 from jit import env as jit_env
 
 from jinja2 import Template

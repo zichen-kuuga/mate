@@ -3,6 +3,7 @@ import mate._C  # noqa: F401
 from typing import Optional, Union, Tuple
 
 from .jit import jit_fmha_fwd  # noqa: F401
+from .jit.fmha import _fmha_get_metadata as jit_fmha_get_metadata  # noqa: F401
 
 
 def _check_valid_asm_input(
@@ -31,7 +32,6 @@ def _check_valid_asm_input(
     is_128_128_or_less = headdim_qk == headdim_v and headdim_qk <= 128
 
     enable_mubin &= is_192_128 or is_128_128_or_less
-
 
     if q.dim() == 3:
         total_seq_q, nr_heads, headdim_qk = q.shape
@@ -256,7 +256,9 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
             )
 
         if select_backend == "mutlass":
-            assert False, "We should always use mubin backend currently. Relax this when we have jit fmha suppport"
+            assert False, (
+                "We should always use mubin backend currently. Relax this when we have jit fmha suppport"
+            )
             # out, q, k, v, out_padded, softmax_lse = _flash_attn_varlen_forward(
             out, softmax_lse, *rest = _flash_attn_forward(
                 q,
@@ -815,4 +817,25 @@ def get_scheduler_metadata(
     pack_gqa=None,  # Can be tuned for speed
     mp_margin=0,  # Can be tuned if some MPs are used for communication):
 ):
-    pass
+    cache_seqlens = maybe_contiguous(cache_seqlens)
+    if headdim_v is None:
+        headdim_v = headdim
+    scheduler_metadata = jit_fmha_get_metadata(
+        batch_size,
+        max_seqlen_q,
+        max_seqlen_k,
+        num_heads_q,
+        num_heads_kv,
+        headdim,
+        headdim_v,
+        cu_seqlens_q,
+        cu_seqlens_k=None,
+        seqused_q=None,
+        seqused_k=cache_seqlens,
+        page_size=page_size,
+        causal=causal,
+        num_splits=num_splits,
+        packgqa=pack_gqa,
+        mp_margin=mp_margin,
+    )
+    return scheduler_metadata

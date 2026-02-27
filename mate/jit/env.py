@@ -1,5 +1,7 @@
-import pathlib
 import os
+import pathlib
+import functools
+
 from packaging.version import Version
 # from version import __version__ as mate_version
 
@@ -16,6 +18,25 @@ _package_root: pathlib.Path = pathlib.Path(__file__).resolve().parents[1]
 MATE_WORKSPACE_DIR: pathlib.Path = MATE_CACHE_DIR / MATE_VERSION.base_version
 MATE_GEN_SRC_DIR: pathlib.Path = MATE_WORKSPACE_DIR / "generated"
 MATE_DATA: pathlib.Path = _package_root / "data"
+MATE_TEMPLATE_DIR: pathlib.Path = _package_root / "data" / "csrc" / "templates"
 MATE_INCLUDE_DIR: pathlib.Path = _package_root / "data" / "include"
 MUTLASS_INCLUDE_DIR: pathlib.Path = _package_root / "data" / "mutlass" / "include"
 MATE_AOT_DIR: pathlib.Path = _package_root / "data" / "aot"
+
+
+def check_force_jit():
+    """
+    Decorator to check if JIT should be enforced.
+    """
+
+    def decorator(func):
+        @functools.wraps(func)
+        def wrapper(*args, **kwargs):
+            if os.environ.get("MATE_FORCE_JIT", "0") == "1":
+                return None
+            else:
+                return func(*args, **kwargs)
+
+        return wrapper
+
+    return decorator
