@@ -603,6 +603,7 @@ def flash_attn_with_kvcache(
     softmax_scale: Optional[float] = None,
     causal: bool = False,
     window_size: Tuple = (-1, -1),  # -1 means infinite context window
+    learnable_sink: Optional[torch.Tensor] = None,
     attention_chunk: int = 0,
     softcap: float = 0.0,  # 0.0 means deactivated
     rotary_interleaved: bool = True,
@@ -752,6 +753,7 @@ def flash_attn_with_kvcache(
             causal=causal,
             window_size_left=window_size[0],
             window_size_right=window_size[1],
+            learnable_sink=learnable_sink,
             packgqa=pack_gqa,
             return_lse=return_softmax_lse,
         )

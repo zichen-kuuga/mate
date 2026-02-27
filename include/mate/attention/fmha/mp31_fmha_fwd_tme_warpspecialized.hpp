@@ -38,7 +38,7 @@ template <class Element_,
           bool UseLSULoadKV_,
           bool IsCausal_,
           bool IsLocal_,
-          bool HasLearableSink_,
+          bool HasLearnableSink_,
           bool HasSoftcap_,
           int  HeadRatio_,
           bool IsPackGQA_,
@@ -78,8 +78,8 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
   static constexpr bool IsCausal  = IsCausal_;
   static constexpr bool IsLocal   = IsLocal_;
 
-  static constexpr bool HasLearableSink = HasLearableSink_;
-  static constexpr bool HasSoftcap      = HasSoftcap_;
+  static constexpr bool HasLearnableSink = HasLearnableSink_;
+  static constexpr bool HasSoftcap       = HasSoftcap_;
 
   static constexpr bool UseTMELoadQ  = !IsPackGQA_ || UsePackGQATMELoad;
   static constexpr bool UseLSULoadQ  = !UseTMELoadQ;
@@ -290,6 +290,9 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     int const window_size_left  = -1;
     int const window_size_right = -1;
 
+    // Learnable Sink
+    mutlass::bfloat16_t const* ptr_learnable_sink;
+
     // Softcap
     float const softcap_val;
 
@@ -367,7 +370,11 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     int const window_size_right = -1;
 
     // Sink
+    // Unused
     int const sink_token_length = 0;
+
+    // Learnable Sink
+    mutlass::bfloat16_t const* ptr_learnable_sink = nullptr;
 
     // Aux tensors
     uint32_t const* const kv_batch_idx     = nullptr;
@@ -483,6 +490,8 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
         .window_size_left  = args.window_size_left,
         .window_size_right = args.window_size_right,
+
+        .ptr_learnable_sink = args.ptr_learnable_sink,
 
         .cu_seqlens_q = args.cu_seqlens_q,
         .cu_seqlens_k = args.cu_seqlens_k,
@@ -659,13 +668,13 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       load_K(n_block, smem_pipe_write_k);
     }
 
-    if constexpr (IsPackGQA && UseLSULoadQ) {
+    if constexpr (!UseTMELoadQ) {
       mute::ldgsts_wait();
       pipeline_q.producer_commit(smem_pipe_write_q);
       ++smem_pipe_write_q;
     }
 
-    if (!IntraWarpSquadOverlap) {
+    if constexpr (!IntraWarpSquadOverlap) {
       if (should_load_KV) {
         load_V(n_block, smem_pipe_write_v);
       }
@@ -777,10 +786,10 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     //   SHOW(tPsP);
     // }
 
+    constexpr int                   Rows = size<0>(layout_acc_mn(tiled_mma_pv, acc_pv.layout()));
+    Softmax<Rows, HasLearnableSink> softmax{params.softmax_scale, params.softmax_scale_log2};
     Mask<PermuteTiledMmaQK, SeqlenInfo, TileM, TileN, TileHeadRatio, IsPackGQA, IsCausal, IsLocal> mask(
         thread_idx, seqlen_info, params.window_size_left, params.window_size_right, params.sink_token_length);
-    Softmax<size<0>(layout_acc_mn(tiled_mma_pv, acc_pv.layout()))> softmax{params.softmax_scale,
-                                                                           params.softmax_scale_log2};
 
     int const seqlen_q = seqlen_info.seqlen_q;
     int const seqlen_k = seqlen_info.seqlen_k;
@@ -996,8 +1005,36 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     }
     ++work_idx;
 
+    auto sink_vals = [&]() {
+      if constexpr (IsPackGQA) {
+        return make_tensor<ElementAccumulator>(Shape<Int<Rows>>{});
+      } else {
+        return make_tensor<ElementAccumulator>(Layout<Shape<Int<Rows>>, Stride<Int<0>>>{});
+      }
+    }();
+    if constexpr (HasLearnableSink) {
+      if constexpr (IsPackGQA) {
+        int const  head_idx_qo_base = bidh * HeadRatio;
+        auto const tScS_m           = mask.tScS_mn(_, _0{});
+        MUTLASS_PRAGMA_UNROLL
+        for (int i = 0; i < Rows; ++i) {
+          int const head_idx_qo = head_idx_qo_base + (m_block * TileM + get<0>(tScS_m(i))) % HeadRatio;
+          sink_vals(i)          = static_cast<ElementAccumulator>(params.ptr_learnable_sink[head_idx_qo]);
+        }
+      } else {
+        int const head_idx_qo = bidh;
+        sink_vals(0)          = static_cast<ElementAccumulator>(params.ptr_learnable_sink[head_idx_qo]);
+      }
+      // if (threadIdx.x == 128 && blockIdx.x == 0 && blockIdx.y == 0 && blockIdx.z == 0) {
+      //   MUTLASS_PRAGMA_UNROLL)
+      //   for (int i = 0; i < Rows; ++i) {
+      //     printf("sink_val: %f\n", float(sink_vals(i)));
+      //   }
+      // }
+    }
+
     // TODO: without store_zero, we get invalid lse here
-    Tensor lse = softmax.tail(acc_pv, tiled_mma_pv);
+    Tensor lse = softmax.tail(acc_pv, tiled_mma_pv, sink_vals);
 
     return mute::make_tuple(acc_pv, lse);
   }

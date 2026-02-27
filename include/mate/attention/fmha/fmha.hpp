@@ -123,6 +123,9 @@ struct FmhaFwdParams {
   // The indices to index into the KV cache.
   int* __restrict__ kv_batch_idx;
 
+  // Learnable Sink
+  void* __restrict__ learnable_sink_ptr;
+
   // Paged KV cache
   int* __restrict__ page_table;
   index_t page_table_batch_stride;

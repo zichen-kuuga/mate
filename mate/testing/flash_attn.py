@@ -20,18 +20,22 @@ def gen_padding_mask_from_seqlens(seqlen, batch_size, device="musa"):
     return padding_mask
 
 
-def gen_lse_from_score(
+def lse_ref_from_score(
     score: torch.Tensor,
     is_varlen_q: bool = False,
     is_causal: bool = False,
     batch_size: int = None,
     cu_seqlens_q: torch.Tensor = None,
     seqused_k: torch.Tensor = None,
+    learnable_sink: Optional[torch.Tensor] = None,
 ):
     if is_varlen_q:
         assert batch_size is not None
         assert cu_seqlens_q is not None
         assert seqused_k is not None
+
+        if learnable_sink is not None:
+            learnable_sink = rearrange(learnable_sink, "h -> h 1")
 
         lse_refs = []
         for b in range(batch_size):
@@ -40,6 +44,9 @@ def gen_lse_from_score(
             s = score[b, :, :seqlen_q, :]
 
             lse_ref = torch.logsumexp(s, dim=-1)
+            if learnable_sink is not None:
+                lse_ref = torch.logaddexp(lse_ref, learnable_sink)
+
             lse_ref = torch.nan_to_num(lse_ref)
 
             if is_causal and seqlen_q > seqlen_k:
@@ -49,7 +56,12 @@ def gen_lse_from_score(
 
         lse_ref = torch.cat(lse_refs, dim=1)
     else:
+        # NOT varlen Q
         lse_ref = torch.logsumexp(score, dim=-1)
+
+        if learnable_sink is not None:
+            learnable_sink = rearrange(learnable_sink, "h -> 1 h 1")
+            lse_ref = torch.logaddexp(lse_ref, learnable_sink)
 
         seqlen_q = score.shape[2]
         seqlen_k = score.shape[3]

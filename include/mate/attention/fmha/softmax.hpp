@@ -7,7 +7,7 @@
 
 namespace mate::attention::fmha {
 
-template <int Rows>
+template <int Rows, bool HasLearnableSink>
 struct Softmax {
   using Element = float;
   using TensorT = decltype(make_tensor<Element>(Shape<Int<Rows>>{}));
@@ -266,8 +266,10 @@ struct Softmax {
     }
   }
 
-  template <class AccPV, class TiledMmaPV>
-  MUTLASS_DEVICE auto tail(AccPV& acc_pv, TiledMmaPV const& tiled_mma_pv) {
+  template <class AccPV, class TiledMmaPV, class SinkVal>
+  MUTLASS_DEVICE auto tail(AccPV& acc_pv, TiledMmaPV const& tiled_mma_pv, SinkVal const& sink_vals) {
+    static_assert(size(SinkVal{}) == Rows);
+
     Tensor acc_pv_mn = make_tensor(acc_pv.data(), layout_acc_mn(tiled_mma_pv, acc_pv.layout()));
 
     // update sum across threads
@@ -292,7 +294,12 @@ struct Softmax {
 
     MUTLASS_PRAGMA_UNROLL
     for (int i = 0; i < size<0>(acc_pv_mn); ++i) {
-      Element sum     = row_sum(i);
+      Element sum = row_sum(i);
+
+      if constexpr (HasLearnableSink) {
+        sum += exp2f(sink_vals(i) * M_LOG2Ef32 - row_max(i) * sm_scale_log2);
+      }
+
       Element inv_sum = (sum == 0.f || sum != sum) ? 0.f : __frcp_rn(sum);
 
       lse(i) =

@@ -16,7 +16,7 @@ from mate.testing.flash_attn import (
     pad_accum,
     generate_block_kvcache,
     gen_padding_mask_from_seqlens,
-    gen_lse_from_score,
+    lse_ref_from_score,
     unpad_input,
     pad_input,
 )
@@ -377,6 +377,7 @@ def test_varlen_with_paged_kv(
 # @pytest.mark.parametrize("num_splits", [-1, 0, 5])  # neg value disable split
 @pytest.mark.parametrize("num_splits", [-1])
 @pytest.mark.parametrize("pack_gqa", [True, False])
+@pytest.mark.parametrize("is_learnable_sink", [True, False])
 @pytest.mark.parametrize("mask", [None, "causal", (44, 88)])
 @pytest.mark.parametrize("page_size", [1, 4, 16, 64])
 @pytest.mark.parametrize(
@@ -402,6 +403,7 @@ def test_varlen_with_paged_kv_v2(
     page_size: int,
     mask: Union[None, str, Tuple[int, int]],
     pack_gqa: bool,
+    is_learnable_sink: bool,
     num_splits: int,
 ):
     # torch.manual_seed(666)
@@ -458,6 +460,11 @@ def test_varlen_with_paged_kv_v2(
 
     softmax_scale = headdim_qk**-0.5
 
+    if is_learnable_sink:
+        learnable_sink = torch.randn(head_qo, device=device, dtype=dtype) * 10
+    else:
+        learnable_sink = None
+
     is_causal = False
     window_size = (None, None)
     if isinstance(mask, str) and mask == "causal":
@@ -490,7 +497,7 @@ def test_varlen_with_paged_kv_v2(
         window_size=window_size,
         attention_chunk=0,
         sink_token_length=0,
-        learnable_sink=None,
+        learnable_sink=learnable_sink,
         softcap=0.0,
         upcast=True,
         reorder_ops=False,
@@ -498,6 +505,8 @@ def test_varlen_with_paged_kv_v2(
     )
 
     if num_splits >= 0:
+        assert False, "Unsupport num_splits now"
+
         metadata = get_scheduler_metadata(
             batch_size=batch_size,
             max_seqlen_q=max_seqlen_qo,
@@ -521,21 +530,22 @@ def test_varlen_with_paged_kv_v2(
             mp_margin=0,
         )
 
-        out_accum_ref, lse_accum_ref = attention_accum_ref(
-            query=query_pad,
-            key=k_cache_rep,
-            value=v_cache_rep,
-            metadata=metadata,
-            num_splits=num_splits,
-            softmax_scale=softmax_scale,
-            seqused_q=None,
-            seqused_kv=cache_seqlens,
-            cu_seqlens_q=cu_seqlens_qo,
-            cu_seqlens_kv=None,
-        )
+        # TODO: too many feat unsupported
+        # out_accum_ref, lse_accum_ref = attention_accum_ref(
+        #     query=query_pad,
+        #     key=k_cache_rep,
+        #     value=v_cache_rep,
+        #     metadata=metadata,
+        #     num_splits=num_splits,
+        #     softmax_scale=softmax_scale,
+        #     seqused_q=None,
+        #     seqused_kv=cache_seqlens,
+        #     cu_seqlens_q=cu_seqlens_qo,
+        #     cu_seqlens_kv=None,
+        # )
     else:
         # not split
-        metadata = None
+        metadata = None  # noqa: F841
         num_splits = -1
 
     out, lse, out_accum, lse_accum, *rest = flash_attn_with_kvcache(
@@ -561,6 +571,7 @@ def test_varlen_with_paged_kv_v2(
         softmax_scale=softmax_scale,
         causal=is_causal,
         window_size=window_size,
+        learnable_sink=learnable_sink,
         attention_chunk=0,
         softcap=0.0,
         rotary_interleaved=False,
@@ -582,14 +593,16 @@ def test_varlen_with_paged_kv_v2(
         )
 
     out_pad = pad_input(out, indices_query, batch_size, max_seqlen_query)
-    lse_unpad = gen_lse_from_score(
+    lse_ref = lse_ref_from_score(
         score_ref,
         is_varlen_q=True,
+        is_causal=is_causal,
         batch_size=batch_size,
         cu_seqlens_q=cu_seqlens_qo,
         seqused_k=cache_seqlens,
+        learnable_sink=learnable_sink,
     )
 
     atol, rtol = 1.5e-2, 1e-2
-    torch.testing.assert_close(lse_unpad, lse, atol=atol, rtol=rtol)
+    torch.testing.assert_close(lse_ref, lse, atol=atol, rtol=rtol)
     torch.testing.assert_close(out_pad, out_ref, atol=atol, rtol=rtol)

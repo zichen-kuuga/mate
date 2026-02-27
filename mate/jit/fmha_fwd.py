@@ -53,6 +53,7 @@ void {{ func_name }} (
   float const softmax_scale,
   int const window_size_left,
   int const window_size_right,
+  ffi::Optional<ffi::TensorView> learnable_sink,
   ffi::TensorView out,
   ffi::TensorView lse
 ) {
@@ -177,7 +178,6 @@ void {{ func_name }} (
     .lse_batch_stride = HasCuseqlensQ ? 0 : lse.stride(0),
     .lse_head_stride = lse.stride(-2),
 
-
     // Shape params
     .b = batch_size,
     .seqlen_q = seqlen_q,
@@ -192,12 +192,14 @@ void {{ func_name }} (
     // Scale factor
     .scale_softmax = softmax_scale,
 
-
     // Ragged params
     .cu_seqlens_q = HasCuseqlensQ ? static_cast<uint32_t*>(cu_seqlens_q.value().data_ptr()) : nullptr,
     .cu_seqlens_k = HasCuseqlensK ? static_cast<uint32_t*>(cu_seqlens_k.value().data_ptr()) : nullptr,
     .seqused_q = HasSequsedQ ? static_cast<uint32_t*>(seqused_q.value().data_ptr()) : nullptr,
     .seqused_k = HasSequsedK ? static_cast<uint32_t*>(seqused_k.value().data_ptr()) : nullptr,
+
+    // Learnable Sink
+    .learnable_sink_ptr =  HasLearnableSink ? learnable_sink.value().data_ptr() : nullptr,
 
     // Paged parms
     .page_table = PagedKV ? static_cast<int*>(page_table.value().data_ptr()) : nullptr,
@@ -240,7 +242,8 @@ void {{ func_name }} (
     .window_size_left = window_size_left,
     .window_size_right = window_size_right,
 
-    // TODO: Sink Tensor
+    // Sink Tensor
+    .ptr_learnable_sink = static_cast<Element const*>(params.learnable_sink_ptr),
 
     .cu_seqlens_q = static_cast<uint32_t const*>(params.cu_seqlens_q),
     .cu_seqlens_k = static_cast<uint32_t const*>(params.cu_seqlens_k),
@@ -709,6 +712,7 @@ def _fmha_fwd(
         softmax_scale,
         window_size_left,
         window_size_right,
+        learnable_sink,
         out,
         lse,
     )
