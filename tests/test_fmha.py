@@ -9,10 +9,12 @@ from einops import repeat, rearrange
 from typing import Optional, Union, Tuple
 
 from mate import flash_attn_varlen_func, flash_attn_with_kvcache
+from mate.jit.fmha import _fmha_fwd_combine as fmha_fwd_combine
 from mate.mha_interface import get_scheduler_metadata
 from mate.testing.flash_attn import (
     attention_ref,
     attention_accum_ref,  # noqa: F401
+    attention_combine_ref,  # noqa: F401
     pad_accum,
     generate_block_kvcache,
     gen_padding_mask_from_seqlens,
@@ -606,3 +608,87 @@ def test_varlen_with_paged_kv_v2(
     atol, rtol = 1.5e-2, 1e-2
     torch.testing.assert_close(lse_ref, lse, atol=atol, rtol=rtol)
     torch.testing.assert_close(out_pad, out_ref, atol=atol, rtol=rtol)
+
+
+@pytest.mark.skip(reason="Will be verified in fwd PR.")
+@pytest.mark.parametrize("seqlen_q", [1, 3])
+@pytest.mark.parametrize("headdim_v", [128, 256])
+@pytest.mark.parametrize("num_head", [4, 16, 40])
+@pytest.mark.parametrize("dtype", [torch.bfloat16])
+# @pytest.mark.parametrize("mode", ["normal", "ragged", "padded"])
+@pytest.mark.parametrize("mode", ["normal"])
+@pytest.mark.parametrize("reorder", [False, True])
+@pytest.mark.parametrize("batch_size", [1, 5, 32])
+@pytest.mark.parametrize("max_splits", [5])
+def test_combine(
+    max_splits: int,
+    batch_size: int,
+    reorder: bool,
+    mode: str,
+    dtype: torch.dtype,
+    num_head: int,
+    headdim_v: int,
+    seqlen_q: int,
+) -> None:
+    device = torch.device("musa")
+
+    # Prepare metadata
+    num_splits = torch.randint(1, max_splits, (batch_size,), device=device)
+    batch_table = torch.arange(batch_size, device=device)
+    batch_table = batch_table[torch.randperm(batch_size)] if reorder else batch_table
+    metadata = torch.cat(
+        [
+            num_splits,
+            batch_table,
+            torch.empty_like(num_splits),
+            torch.empty_like(num_splits),
+        ],
+        dim=0,
+    )
+
+    # Prepare data
+    cu_seqlens_q, seqused_q, max_seqlen_q = None, None, None
+    if mode in ("padded", "normal"):
+        shape_oaccum = (batch_size, num_head, max_splits, seqlen_q, headdim_v)  # type: ignore[assignment]
+        shape_lseaccum = (batch_size, num_head, max_splits, seqlen_q)  # type: ignore[assignment]
+        shape_out = (batch_size, seqlen_q, num_head, headdim_v)  # type: ignore[assignment]
+        shape_lse = (batch_size, num_head, seqlen_q)  # type: ignore[assignment]
+    elif mode == "ragged":
+        cu_seqlens_q = torch.randint(
+            1, seqlen_q + 1, (batch_size,), device=device
+        ).cumsum(dim=0)
+        total_q = cu_seqlens_q[-1].item()
+        shape_oaccum = (1, num_head, max_splits, total_q, headdim_v)  # type: ignore[assignment]
+        shape_lseaccum = (1, num_head, max_splits, total_q)  # type: ignore[assignment]
+        shape_out = (total_q, num_head, headdim_v)  # type: ignore[assignment]
+        shape_lse = (num_head, total_q)  # type: ignore[assignment]
+    else:
+        raise ValueError(f"Unsupported mode: {mode}")
+
+    out_accum = torch.randn(shape_oaccum, device=device, dtype=torch.float32)
+    lse_accum = torch.randn(shape_lseaccum, device=device, dtype=torch.float32)
+    out = torch.empty(shape_out, device=device, dtype=dtype)
+    lse = torch.empty(shape_lse, device=device, dtype=torch.float32)
+
+    ref_out, ref_lse = attention_combine_ref(
+        out_accum,
+        lse_accum,
+        num_splits,
+    )
+
+    fmha_fwd_combine(
+        out,
+        lse,
+        out_accum,
+        lse_accum,
+        64,  # tile_n
+        cu_seqlens_q,
+        seqused_q,
+        max_seqlen_q,
+        max_splits,
+        metadata,
+    )
+
+    atol, rtol = 1.5e-2, 1e-2
+    torch.testing.assert_close(lse, ref_lse, atol=atol, rtol=rtol)
+    torch.testing.assert_close(out, ref_out, atol=atol, rtol=rtol)

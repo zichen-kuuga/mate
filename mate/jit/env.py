@@ -18,6 +18,7 @@ _package_root: pathlib.Path = pathlib.Path(__file__).resolve().parents[1]
 MATE_WORKSPACE_DIR: pathlib.Path = MATE_CACHE_DIR / MATE_VERSION.base_version
 MATE_GEN_SRC_DIR: pathlib.Path = MATE_WORKSPACE_DIR / "generated"
 MATE_DATA: pathlib.Path = _package_root / "data"
+MATE_CSRC_DIR: pathlib.Path = _package_root / "csrc"
 MATE_TEMPLATE_DIR: pathlib.Path = _package_root / "data" / "csrc" / "templates"
 MATE_INCLUDE_DIR: pathlib.Path = _package_root / "data" / "include"
 MUTLASS_INCLUDE_DIR: pathlib.Path = _package_root / "data" / "mutlass" / "include"

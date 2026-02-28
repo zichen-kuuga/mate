@@ -1,6 +1,7 @@
 import math
 import torch
 from typing import Optional
+from functools import lru_cache
 from itertools import product
 
 try:
@@ -79,6 +80,38 @@ def _create_aot_metadata_set():
 
 
 _create_aot_metadata_set()
+
+
+@lru_cache()
+def _fmha_get_metadata_encode(config_tuple: tuple) -> str:
+    config = dict(config_tuple)
+    name_list = ["fmha_get_metadata"]
+    head_ratio, num_warps = config["head_ratio"], config["num_warps"]
+    name_list.append(f"{head_ratio}x{num_warps}")
+    if config["has_cu_seqlens_q"]:
+        mode_q = "ragged_q"
+        name_list.append(mode_q)
+    elif config["has_seqused_q"]:
+        mode_q = "padded_q"
+        name_list.append(mode_q)
+
+    if config["has_cu_seqlens_k"]:
+        mode_k = "ragged_k"
+        name_list.append(mode_k)
+    elif config["has_seqused_k"]:
+        mode_k = "padded_k"
+        name_list.append(mode_k)
+
+    if config["is_causal"]:
+        mode_causal = "causal"
+        name_list.append(mode_causal)
+    if config["is_packgqa"]:
+        mode_packgqa = "packgqa"
+        name_list.append(mode_packgqa)
+
+    name = "_".join(name_list)
+
+    return name
 
 
 def _fmha_get_metadata(
@@ -186,11 +219,7 @@ def _fmha_get_metadata(
         "num_warps": math.ceil(batch_size / 31),
     }
 
-    uri = hashlib.sha256(
-        json.dumps(constexpr_dict, sort_keys=True).encode()
-    ).hexdigest()
-
-    dispatch_name = f"fmha_get_metadata_{uri}"
+    dispatch_name = _fmha_get_metadata_encode(tuple(constexpr_dict.items()))
 
     if dispatch_name in FMHA_METADATA_AOT_SET:
         # print("Getting metadata kernel in AOT set...", end="", flush=True)
@@ -206,6 +235,7 @@ def _fmha_get_metadata(
             functions=[dispatch_name],
             extra_include_paths=[
                 jit_env.MATE_INCLUDE_DIR.as_posix(),
+                jit_env.MATE_CSRC_DIR.as_posix(),
                 jit_env.MUTLASS_INCLUDE_DIR.as_posix(),
             ],
             extra_ldflags=["-lmusa"],

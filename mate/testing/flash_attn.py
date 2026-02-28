@@ -4,7 +4,7 @@ import torch
 import torch.nn.functional as F
 
 from einops import rearrange, repeat
-from typing import Optional
+from typing import Optional, Tuple
 from .utils import ceil_div
 
 
@@ -525,6 +525,49 @@ def attention_accum_ref(
             ref_lse_accum[real_batch_idx, :, split, :real_seqlen_q] = lse
 
     return ref_o_accum, ref_lse_accum
+
+
+def attention_combine_ref(
+    out_accum: torch.Tensor,
+    lse_accum: torch.Tensor,
+    num_splits: Optional[torch.Tensor] = None,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """
+    Calculates reference combine result for split-kv attention.
+
+    Parameters
+    ----------
+    out_accum : torch.Tensor
+        (batch, head, split, seqlen_q, dv) / (1, head, split, total_q, dv)
+    lse_accum : torch.Tensor
+        (batch, head, split, seqlen_q) / (1, head, split, total_q)
+    num_splits : Optional[torch.Tensor]
+        (batch,) number of splits for each batch element, if dynamic splits is used.
+        If so, it will mask unsplitted regions of accumulators.
+
+    Returns
+    -------
+    out : torch.Tensor
+        (batch, head, seqlen_q, dv) or (1, head, total_q, dv)
+    lse : torch.Tensor
+        (batch, head, seqlen_q) or (1, head, total_q)
+    """
+    max_splits = out_accum.shape[2]
+
+    dynamic_splits = num_splits is not None
+    if dynamic_splits:
+        for cur_splits in num_splits.to_list():
+            if cur_splits < max_splits:
+                out_accum[..., cur_splits:] = 0
+                lse_accum[..., cur_splits:] = float("-inf")
+
+    lse = torch.logsumexp(lse_accum, dim=2)
+    scale = torch.exp(lse_accum - lse.unsqueeze(2))
+    scale = torch.where(
+        torch.isinf(scale) | torch.isnan(scale), torch.zeros_like(scale), scale
+    )
+    out = (scale.unsqueeze(-1) * out_accum).sum(dim=2)
+    return out, lse
 
 
 def pad_accum(

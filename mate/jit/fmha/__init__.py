@@ -12,9 +12,9 @@ from .fmha_get_metadata import (
 #     aot_fwd_config_options,  # noqa: F401
 # )
 
-# from .fmha_combine import (
-#     _fmha_fwd_combine,  # noqa: F401
-#     kern_fwd_combine,  # noqa: F401
-#     _get_fwd_combine_kernel_config,  # noqa: F401
-#     aot_fwd_combine_config_options,  # noqa: F401
-# )
+from .fmha_combine import (
+    _fmha_fwd_combine,  # noqa: F401
+    kern_fwd_combine,  # noqa: F401
+    _get_fwd_combine_kernel_config,  # noqa: F401
+    aot_fwd_combine_config_options,  # noqa: F401
+)

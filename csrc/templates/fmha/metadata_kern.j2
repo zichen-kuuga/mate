@@ -6,6 +6,7 @@
 
 #include "mate/attention/fmha/fmha.hpp"
 #include "mate/attention/fmha/metadata.hpp"
+#include "mate_utils.muh"
 
 using namespace mute;
 using namespace tvm;
@@ -118,4 +119,5 @@ void {{ func_name }} (
     static_cast<int32_t*>(num_nheads_in_l2.data_ptr()),
     max_kvblocks_in_l2
   );
+  MATE_CHECK_MUSA_KERNEL_LAUNCH();
 }
