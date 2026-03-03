@@ -102,7 +102,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       UseLSULoadQ || UseLSULoadK || UseLSULoadV ? mutlass::NumThreadsPerWarpSquad : mutlass::NumThreadsPerWarp;
   static constexpr bool SingleProducerWarp = NumProducerThreads == mutlass::NumThreadsPerWarp;
 
-  static constexpr bool IntraWarpSquadOverlap = false;
+  static constexpr bool IntraWarpSquadOverlap = true;
 
   static constexpr bool IsMmaPvRS = false;
 
@@ -825,14 +825,6 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     Tensor tOrP = thr_mma_pv.partition_fragment_A(sP);
     Tensor tOrV = thr_mma_pv.partition_fragment_B(sV);
 
-    if (thread_idx_in_warpgroup == 0) {
-      // print("tSrQ:"); print(mute::MP31::SQMMA::raw_pointer_cast(tSrQ.data())); print("\n");
-      // print("tOrP:"); print(mute::MP31::SQMMA::raw_pointer_cast(tOrP.data())); print("\n");
-
-      // SHOW(tSrQ);
-      // SHOW(tOrP);
-    }
-
     R2STiledCopy tiled_copy_r2s;
     ThrCopy      thr_copy_r2s = tiled_copy_r2s.get_thread_slice(thread_idx);
     Tensor       tPsP         = thr_copy_r2s.partition_D(mute::as_position_independent_swizzle_tensor(sP));
@@ -879,6 +871,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       mute::gemm(tiled_mma_qk, tSrQ, tSrK(_, _, _, smem_pipe_read_k.index()), acc_qk);
 
       warpsquad_wait();
+
       pipeline_k.consumer_release(smem_pipe_read_k);
       ++smem_pipe_read_k;
 
@@ -911,16 +904,15 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
         pipeline_k.consumer_wait(smem_pipe_read_k);
         mute::gemm(tiled_mma_qk, tSrQ, tSrK(_, _, _, smem_pipe_read_k.index()), acc_qk);
 
-        //__commit_group();
+        __tce_commit_group();
 
         pipeline_v.consumer_wait(smem_pipe_read_v);
         mute::gemm(tiled_mma_pv, tOrP, tOrV(_, _, _, smem_pipe_read_v.index()), acc_pv);
 
-        //__commit_group();
+        __tce_commit_group();
 
         // wait QK done
-        // warpsquad_wait();
-        //__wait_group<1>();
+        __tce_wait_group<1>();
 
         pipeline_k.consumer_release(smem_pipe_read_k);
         ++smem_pipe_read_k;
@@ -932,8 +924,8 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
         mute::copy(softmax.template online_softmax<false, CheckInf>(acc_qk, tiled_mma_qk), correction_scales);
 
         // wait PV done
-        // warpsquad_wait();
-        //__wait_group<0>();
+        __tce_wait_group<0>();
+
         pipeline_v.consumer_release(smem_pipe_read_v);
         ++smem_pipe_read_v;
 

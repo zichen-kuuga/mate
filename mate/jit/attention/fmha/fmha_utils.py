@@ -94,11 +94,21 @@ def _get_fwd_kernel_config(
     candidate_tile_m, enable_packgqa = _get_tile_m(m, head_ratio, enable_packgqa)
 
     decode_mode = enable_packgqa
-    if headdim == 128 and headdim_v == 128:
+    if headdim == 64 and headdim_v == 64:
         tile_m = candidate_tile_m
         tile_n = 64
         stages_k = 2
         stages_v = 2
+    elif headdim == 128 and headdim_v == 128:
+        tile_m = candidate_tile_m
+        tile_n = 64
+        stages_k = 2
+        stages_v = 2
+    elif headdim == 192 and headdim_v == 128:
+        tile_m = candidate_tile_m
+        tile_n = 64
+        stages_k = 1
+        stages_v = 1
     elif headdim == 256 and headdim_v == 256:
         tile_m = 192 if not decode_mode else 32
         tile_n = 64
@@ -106,6 +116,11 @@ def _get_fwd_kernel_config(
         stages_v = 1 if not decode_mode else 2
     elif headdim == 384 and headdim_v == 384:
         tile_m = 64
+        tile_n = 64
+        stages_k = 1
+        stages_v = 1
+    elif headdim == 512 and headdim_v == 512:
+        tile_m = 32
         tile_n = 64
         stages_k = 1
         stages_v = 1

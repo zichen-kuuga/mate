@@ -148,7 +148,7 @@ struct PagedKVManager {
           tPrPageOffsetV(i) = {page, page_offset};
         }
       }
-      if (FirstIter && !IsKVSameIter) {
+      if constexpr (FirstIter && !IsKVSameIter) {
         compute_V_ptr();
       }
     }
@@ -229,6 +229,9 @@ struct PagedKVManager {
         int const j_idx = get<1>(tVcV(_0{}, _0{}, j)) / ElementsPerLoad;
         mute::copy(GmemTiledCopy{}.with(desc_V).with(true), mV_paged_cur_copy(_, j_idx), tVsV(_, i, j));
       }
+    }
+    if constexpr (!IsKVSameIter) {
+      compute_V_ptr();
     }
   }
 

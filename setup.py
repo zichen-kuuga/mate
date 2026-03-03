@@ -1,6 +1,5 @@
 import glob
 import os
-import sys
 from typing import List
 
 from setuptools import Extension, find_packages, setup
@@ -66,7 +65,6 @@ mate_sources.extend(mp31_gemm_mubin)
 mate_sources.extend(
     [
         "csrc/flash_atten_asm.mu",
-        "csrc/fmha_pybind.mu",
         "csrc/flash_atten_bwd.mu",
     ]
 )
@@ -96,23 +94,6 @@ include_path = [
     os.path.abspath("3rdparty/mutlass/experimental/fmha"),
     os.path.abspath("include/"),
 ]
-
-# fmha
-instantiations_dir = os.path.join("csrc", "instantiations")
-# instantiations_dir = os.path.abspath("csrc/instantiations")
-if not os.path.exists(instantiations_dir):
-    current_dir = os.getcwd()
-    try:
-        os.chdir(os.path.join(current_dir, "csrc"))
-        os.system(f"{sys.executable} -m generate_kernels")
-    finally:
-        os.chdir(current_dir)
-
-instantiation_files = glob.glob(os.path.join(instantiations_dir, "*.mu"))
-instantiation_files = [f.replace(os.sep, "/") for f in instantiation_files]
-
-mate_sources.extend(instantiation_files)
-# include_path.append(os.path.abspath("csrc"))
 
 ext_modules.append(
     MUSAExtension(
