@@ -52,34 +52,61 @@ def ref_fp8_paged_mqa_logits(
     q: torch.Tensor,
     kv_cache: torch.Tensor,
     weights: torch.Tensor,
-    context_lens: torch.Tensor,
+    context_lens: torch.Tensor,  # 1D [batch] or 2D [batch, next_n]
     block_tables: torch.Tensor,
     max_model_len: int,
 ):
+    """
+    context_lens layout:
+      1D [batch]         — shared context length for all next_n positions in a batch row
+      2D [batch, next_n] — per-(batch, next_n) context length;
+                           context_lens[i, j] is the number of valid KV tokens when
+                           computing attention for the j-th draft token of batch i.
+                           Must satisfy context_lens[i, j] <= context_lens[i, j+1].
+    """
     batch_size, next_n, heads, dim = q.size()
-    num_block, block_size, _, dim = kv_cache.size()
+    num_block, block_size, _, _ = kv_cache.size()
+    is_2d = context_lens.dim() == 2
+
     logits = torch.full(
         [batch_size * next_n, max_model_len],
         float("-inf"),
         device=q.device,
         dtype=torch.float32,
     )
-    context_lens = context_lens.tolist()
+
+    ctx_lens_cpu = context_lens.tolist()
+
     for i in range(batch_size):
-        context_len = context_lens[i]
-        q_offsets = torch.arange(context_len - next_n, context_len, device=q.device)
+        if is_2d:
+            per_slot_lens = ctx_lens_cpu[i]  # list of length next_n
+        else:
+            per_slot_lens = [ctx_lens_cpu[i]] * next_n
+        max_ctx_len = per_slot_lens[-1]
+
         weight_slice = (
             weights[i * next_n : (i + 1) * next_n, :].transpose(0, 1).contiguous()
-        )
-        for block_rk in range(ceil_div(context_len, block_size)):
+        )  # [heads, next_n]
+
+        for block_rk in range(ceil_div(max_ctx_len, block_size)):
             block_idx = block_tables[i][block_rk]
-            qx, kx = q[i], kv_cache[block_idx]
+            qx = q[i]  # [next_n, heads, dim]
+            kx = kv_cache[block_idx]  # [block_size, 1, dim]
+
             k_offsets = torch.arange(
-                block_rk * block_size, (block_rk + 1) * block_size, device=q.device
-            )
-            mask = (k_offsets[None, :] < context_len) & (
-                k_offsets[None, :] <= q_offsets[:, None]
-            )
+                block_rk * block_size,
+                (block_rk + 1) * block_size,
+                device=q.device,
+            )  # [block_size]
+
+            q_offsets = torch.tensor(
+                [per_slot_lens[j] - 1 for j in range(next_n)],
+                device=q.device,
+                dtype=torch.long,
+            )  # [next_n]
+
+            mask = k_offsets[None, :] <= q_offsets[:, None]  # [next_n, block_size]
+
             s = torch.where(
                 mask[None, :, :],
                 (qx.transpose(0, 1) @ kx.transpose(0, 1).transpose(1, 2)).to(
@@ -87,21 +114,30 @@ def ref_fp8_paged_mqa_logits(
                 ),
                 float("-inf"),
             )
-            s = torch.relu(s) * weight_slice[..., None]
-            s = s.sum(dim=0)
+            s = torch.relu(s) * weight_slice[..., None]  # [heads, next_n, block_size]
+            s = s.sum(dim=0)  # [next_n, block_size]
+
             logits[
                 i * next_n : (i + 1) * next_n,
                 block_rk * block_size : (block_rk + 1) * block_size,
-            ] = torch.where(k_offsets[None, :] <= q_offsets[:, None], s, float("-inf"))
+            ] = torch.where(mask, s, float("-inf"))
+
     return logits
 
 
 @pytest.mark.parametrize("batch_size, next_n", [(64, 1), (64, 2), (128, 1)])
 @pytest.mark.parametrize("avg_kv", [8192, 32768])
-def test_paged_mqa_logits(batch_size, next_n, avg_kv):
+@pytest.mark.parametrize("is_context_lens_2d", [False, True])
+def test_paged_mqa_logits(batch_size, next_n, avg_kv, is_context_lens_2d):
+    # 2D context_lens only makes sense when next_n > 1
+    if is_context_lens_2d and next_n == 1:
+        pytest.skip(
+            "2D context_lens with next_n=1 is identical to 1D; skip to avoid redundancy"
+        )
+
     torch.manual_seed(0)
     random.seed(0)
-    print("Testing FP8 Paged MQA Logits:")
+
     max_model_len = 111 * 1000
     for heads, index_dim in [(32, 128)]:
         num_blocks, blocksize = max_model_len * 3, 64
@@ -120,14 +156,26 @@ def test_paged_mqa_logits(batch_size, next_n, avg_kv):
             (batch_size * next_n, heads), device="musa", dtype=torch.float32
         )
 
-        context_lens = (
-            torch.randint(int(0.7 * avg_kv), int(1.3 * avg_kv), (batch_size,))
-            .musa()
-            .to(torch.int32)
-        )
-        context_lens = torch.ones(batch_size).musa().to(torch.int32) * avg_kv
+        base_lens = torch.randint(
+            int(0.7 * avg_kv), int(1.3 * avg_kv), (batch_size,)
+        ).to(torch.int32)
+        base_lens = torch.ones(batch_size, dtype=torch.int32) * avg_kv
+
+        if is_context_lens_2d:
+            offsets = torch.arange(next_n, dtype=torch.int32)  # [0, 1, ..., next_n-1]
+            context_lens_cpu = (
+                base_lens.unsqueeze(1) - (next_n - 1) + offsets.unsqueeze(0)
+            )  # [batch, next_n]
+            context_lens = context_lens_cpu.musa()
+            max_context_len_per_row = context_lens[:, -1]
+        else:
+            context_lens = base_lens.musa()
+            max_context_len_per_row = context_lens
+
         max_block_len = (
-            (context_lens.max().item() + blocksize - 1) // blocksize * blocksize
+            (max_context_len_per_row.max().item() + blocksize - 1)
+            // blocksize
+            * blocksize
         )
         block_tables = torch.zeros(
             (batch_size, max_block_len), device="musa", dtype=torch.int32
@@ -137,7 +185,7 @@ def test_paged_mqa_logits(batch_size, next_n, avg_kv):
         block_idx_pool = list(range(num_blocks))
         random.shuffle(block_idx_pool)
         for i in range(batch_size):
-            ctx_len = context_lens[i].item()
+            ctx_len = max_context_len_per_row[i].item()
             for j in range(ceil_div(ctx_len, blocksize)):
                 block_tables[i][j] = block_idx_pool[counter]
                 counter += 1
@@ -148,6 +196,7 @@ def test_paged_mqa_logits(batch_size, next_n, avg_kv):
 
         q_fp8 = q.to(torch.float8_e4m3fn)
         kv_cache_fp8, x_scaled, sf = kv_cache_cast_to_fp8(kv_cache)
+
         schedule_metadata = mate.deep_gemm.get_paged_mqa_logits_metadata(
             context_lens, blocksize
         )
@@ -166,23 +215,30 @@ def test_paged_mqa_logits(batch_size, next_n, avg_kv):
             torch.arange(max_model_len, device="musa")
             .unsqueeze(0)
             .expand(batch_size * next_n, -1)
-        )
-        row_indices = torch.arange(batch_size * next_n, device="musa") // next_n
-        next_n_offset = torch.arange(batch_size * next_n, device="musa") % next_n
-        ref_neginf_mask = ~(
-            positions
-            <= (context_lens[row_indices] - next_n + next_n_offset).unsqueeze(1)
-        )
+        )  # [batch*next_n, max_model_len]
+
+        if is_context_lens_2d:
+            per_slot_lens = context_lens.view(-1)  # [batch*next_n]
+            ref_neginf_mask = positions >= per_slot_lens.unsqueeze(1)
+        else:
+            row_indices = torch.arange(batch_size * next_n, device="musa") // next_n
+            next_n_offset = torch.arange(batch_size * next_n, device="musa") % next_n
+            q_positions = (
+                context_lens[row_indices] - next_n + next_n_offset
+            ).unsqueeze(1)
+            ref_neginf_mask = positions > q_positions
 
         neginf_mask = logits == float("-inf")
-        assert torch.equal(neginf_mask, ref_neginf_mask)
+        assert torch.equal(neginf_mask, ref_neginf_mask), (
+            "neginf mask mismatch between kernel and reference"
+        )
 
         logits = logits.masked_fill(ref_neginf_mask, 0)
         ref_logits = ref_logits.masked_fill(ref_neginf_mask, 0)
         diff = calc_diff(logits, ref_logits)
         assert diff < 1e-3, f"{diff=}"
 
-        sum_lens = sum(context_lens.to(torch.int64))
+        sum_lens = max_context_len_per_row.to(torch.int64).sum().item()
         tflops = 2 * sum_lens * next_n * heads * index_dim / 1e12
         input_bytes = (
             count_bytes(q_fp8, weights, context_lens)
@@ -210,7 +266,8 @@ def test_paged_mqa_logits(batch_size, next_n, avg_kv):
             ) * 4 + count_bytes(context_lens)
 
             print(
-                f" > BSZ={batch_size:3}, NextN={next_n:1}, H={heads:2}, D={index_dim:2}, L={avg_kv:6}: "
+                f" > BSZ={batch_size:3}, NextN={next_n:1}, 2D={is_context_lens_2d}, "
+                f"H={heads:2}, D={index_dim:3}, L={avg_kv:6}: "
                 f"{tflops / t:4.0f} TFLOPS, {t * 1e6:3.0f} us, "
                 f"{(input_bytes + output_bytes) / t / 1e9:4.0f} GB/s | "
                 f"clean: {clean_t * 1e6:3.0f} us, {clean_bytes / clean_t / 1e9:4.0f} GB/s"

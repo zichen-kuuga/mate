@@ -159,15 +159,27 @@ def fp8_paged_mqa_logits(
     weights: Tensor
         The FP32 weight tensor for each query, shape ``(batch_size * next_n, heads)``
     context_lens: Tensor
-        Context lengths tensor of each query, shape ``(batch_size)``
+        Context lengths tensor, supports two layouts:
+
+        - **1D** ``(batch_size,)`` — all ``next_n`` draft tokens of request ``i`` share the
+          same context length ``context_lens[i]``.  The visible KV range for draft token
+          ``j`` is implicitly ``[0, context_lens[i] - next_n + j]``.
+        - **2D** ``(batch_size, next_n)`` — each draft token has an independent context
+          length ``context_lens[i, j]``, with visible KV range ``[0, context_lens[i, j] - 1]``.
+          Useful for tree-based speculative decoding (e.g. Medusa / EAGLE) where tokens
+          on different branches see different KV prefixes.
+
+        The shape is auto-detected; ``get_paged_mqa_logits_metadata`` must be called with
+        the same ``context_lens`` tensor.
     block_table: Tensor
         Block table tensor with shape ``(batch_size, max_blocks)``
     schedule_meta: Tensor
-        Schedule metadata tensor with shape ``(num_mps + 1, 2)``
+        Schedule metadata tensor with shape ``(num_mps + 1, 2)``, produced by
+        :func:`get_paged_mqa_logits_metadata`
     max_context_len: int
         Maximum context length
     clean_logits: bool
-        Whether to clean logits
+        Whether to zero-fill logit positions that are out of the valid KV range
 
     Returns
     -------
@@ -184,7 +196,6 @@ def fp8_paged_mqa_logits(
         max_context_len,
         clean_logits,
     )
-
 
 def fp8_mqa_logits(
     q: torch.Tensor,

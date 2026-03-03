@@ -58,9 +58,17 @@ void mpxx_clean_logits(const torch::Tensor&                logits,
 torch::Tensor get_paged_mqa_logits_metadata(const torch::Tensor& context_lens, int64_t block_kv, int64_t num_mps = 0) {
   const at::musa::OptionalMUSAGuard device_guard(device_of(context_lens));
 
-  int const batch_size = context_lens.size(0);
   TORCH_CHECK(context_lens.scalar_type() == torch::kInt32);
   TORCH_CHECK(context_lens.is_contiguous());
+  TORCH_CHECK(context_lens.dim() == 1 || context_lens.dim() == 2,
+              "context_lens must be 1D [batch] or 2D [batch, next_n]");
+
+  const bool is_context_lens_2d = (context_lens.dim() == 2);
+  const int  batch_size         = context_lens.size(0);
+  const int  next_n             = is_context_lens_2d ? static_cast<int>(context_lens.size(1)) : 1;
+
+  TORCH_CHECK(
+      !is_context_lens_2d || next_n == 1 || next_n == 2, "2D context_lens: next_n must be 1 or 2, got ", next_n);
 
   auto dprops = at::musa::getCurrentDeviceProperties();
   num_mps     = num_mps <= 0 ? dprops->multiProcessorCount : num_mps;
@@ -71,36 +79,52 @@ torch::Tensor get_paged_mqa_logits_metadata(const torch::Tensor& context_lens, i
   constexpr int num_threads         = 32;
   const int     aligned_batch_size  = round_up(batch_size, 32);
   const int     split_kv            = block_kv * num_math_warpsquads;
-
-  const int smem_size = aligned_batch_size * static_cast<int>(sizeof(int));
+  const int     smem_size           = aligned_batch_size * static_cast<int>(sizeof(int));
 
   TORCH_CHECK(smem_size <= 192 * 1024);
 
   musaStream_t stream = at::musa::getCurrentMUSAStream();
 
-  auto launch_paged_mqa_logits_metadata = [&](auto AlignedBatchSize) {
-    constexpr int kAlignedBatch = decltype(AlignedBatchSize)::value;
-    mate::deep_gemm::mpxx_paged_mqa_logits_metadata<kAlignedBatch>
-        <<<1, num_threads, smem_size, stream>>>(batch_size,
-                                                static_cast<uint32_t*>(context_lens.data_ptr()),
-                                                static_cast<uint32_t*>(schedule_metadata.data_ptr()),
-                                                split_kv,
-                                                num_mps);
+  auto* ctx_ptr  = static_cast<uint32_t*>(context_lens.data_ptr());
+  auto* meta_ptr = static_cast<uint32_t*>(schedule_metadata.data_ptr());
+
+  auto launch = [&](auto AlignedBatchSizeTag, auto IsContextLens2DTag, auto NextNTag) {
+    constexpr int  kAlignedBatch = decltype(AlignedBatchSizeTag)::value;
+    constexpr bool kIs2D         = decltype(IsContextLens2DTag)::value;
+    constexpr int  kNextN        = decltype(NextNTag)::value;
+    mate::deep_gemm::mpxx_paged_mqa_logits_metadata<kAlignedBatch, kIs2D, kNextN>
+        <<<1, num_threads, smem_size, stream>>>(batch_size, ctx_ptr, meta_ptr, split_kv, num_mps);
+  };
+
+  auto dispatch_next_n = [&](auto AlignedBatchSizeTag, auto IsContextLens2DTag) {
+    if (next_n == 1) {
+      launch(AlignedBatchSizeTag, IsContextLens2DTag, mute::_1{});
+    } else {
+      launch(AlignedBatchSizeTag, IsContextLens2DTag, mute::_2{});
+    }
+  };
+
+  auto dispatch_is_2d = [&](auto AlignedBatchSizeTag) {
+    if (is_context_lens_2d) {
+      dispatch_next_n(AlignedBatchSizeTag, std::true_type{});
+    } else {
+      dispatch_next_n(AlignedBatchSizeTag, std::false_type{});
+    }
   };
 
   if (aligned_batch_size == 32) {
-    launch_paged_mqa_logits_metadata(mute::_32{});
+    dispatch_is_2d(mute::_32{});
   } else if (aligned_batch_size == 64) {
-    launch_paged_mqa_logits_metadata(mute::_64{});
+    dispatch_is_2d(mute::_64{});
   } else if (aligned_batch_size == 96) {
-    launch_paged_mqa_logits_metadata(mute::_96{});
+    dispatch_is_2d(mute::_96{});
   } else if (aligned_batch_size == 128) {
-    launch_paged_mqa_logits_metadata(mute::_128{});
+    dispatch_is_2d(mute::_128{});
   } else {
     TORCH_CHECK(false, "Unsupported batch size: ", aligned_batch_size);
   }
-  MATE_MUSA_RUNTIME_CHECK(musaGetLastError());
 
+  MATE_MUSA_RUNTIME_CHECK(musaGetLastError());
   return schedule_metadata;
 }
 
@@ -124,26 +148,31 @@ torch::Tensor fp8_paged_mqa_logits(const torch::Tensor& q,
   const int num_heads_kv     = fused_kv_cache.size(2);
   const int head_dim_with_sf = fused_kv_cache.size(3);
 
-  const int batch_size_next_n = weights.size(0);
-
-  const int max_block_len = block_table.size(1);
-
-  const int schedule_meta_size = schedule_meta.size(0);
-  const int meta_info_size     = schedule_meta.size(1);
-
+  const int batch_size_next_n     = weights.size(0);
+  const int schedule_meta_size    = schedule_meta.size(0);
+  const int meta_info_size        = schedule_meta.size(1);
   const int kv_cache_stride_bytes = fused_kv_cache.stride(0);
-  const int block_table_stride    = block_table.stride(0);
 
   auto      dprops  = at::musa::getCurrentDeviceProperties();
   const int num_mps = dprops->multiProcessorCount;
 
-  TORCH_CHECK(batch_size == context_lens.size(0) && batch_size == block_table.size(0));
+  TORCH_CHECK(context_lens.dim() == 1 || context_lens.dim() == 2,
+              "context_lens must be 1D [batch] or 2D [batch, next_n]");
+  const bool is_context_lens_2d = (context_lens.dim() == 2);
+
+  if (is_context_lens_2d) {
+    TORCH_CHECK(context_lens.size(0) == batch_size && context_lens.size(1) == next_n,
+                "2D context_lens shape must be [batch_size, next_n]");
+  } else {
+    TORCH_CHECK(context_lens.size(0) == batch_size);
+  }
+
+  TORCH_CHECK(batch_size == block_table.size(0));
   TORCH_CHECK(batch_size_next_n == batch_size * next_n);
   TORCH_CHECK(num_heads == weights.size(1) && num_heads_kv == 1);
   TORCH_CHECK(head_dim_with_sf == head_dim + static_cast<int>(sizeof(float)));
   TORCH_CHECK(schedule_meta_size == num_mps + 1 && meta_info_size == 2);
 
-  // TODO: Relax these restrictions in the furture
   TORCH_CHECK(q.is_contiguous());
   TORCH_CHECK(next_n == 1 or next_n == 2);
   TORCH_CHECK(block_kv == 64);
@@ -164,7 +193,6 @@ torch::Tensor fp8_paged_mqa_logits(const torch::Tensor& q,
   TORCH_CHECK(block_table.scalar_type() == torch::kInt);
   TORCH_CHECK(schedule_meta.scalar_type() == torch::kInt);
 
-  // Derive FP8 values and SF tensor from KV cache
   const auto& kv_cache        = torch::from_blob(fused_kv_cache.data_ptr(),
                                                  {num_kv_blocks, block_kv, head_dim},
                                                  {kv_cache_stride_bytes, head_dim, 1},
@@ -177,14 +205,12 @@ torch::Tensor fp8_paged_mqa_logits(const torch::Tensor& q,
   constexpr int num_math_warp_groups = 4;
   constexpr int BLOCK_KV             = 64;
 
-  // Allocate output
   const auto& aligned_max_context_len = round_up(max_context_len, num_math_warp_groups * block_kv);
   auto        logits = torch::empty({batch_size * next_n, aligned_max_context_len}, q.options().dtype(torch::kFloat));
   logits             = logits.slice(-1, 0, max_context_len);
 
   using Element = mutlass::float_e4m3_t;
 
-  // View q as 2D tensor
   auto q_mn_view          = q.view({-1, head_dim});
   auto stride_q           = make_stride(q_mn_view.stride(0), _1{});
   auto stride_k           = make_stride(kv_cache.stride(1), _1{}, kv_cache.stride(0));
@@ -196,15 +222,17 @@ torch::Tensor fp8_paged_mqa_logits(const torch::Tensor& q,
 
   musaStream_t stream = at::musa::getCurrentMUSAStream();
 
-  auto launch_mqa_logits = [&](auto NextNTag, auto NumHeadsTag, auto HeadDimTag) {
-    constexpr int kNextN    = decltype(NextNTag)::value;
-    constexpr int kNumHeads = decltype(NumHeadsTag)::value;
-    constexpr int kHeadDim  = decltype(HeadDimTag)::value;
+  auto launch_mqa_logits = [&](auto NextNTag, auto NumHeadsTag, auto HeadDimTag, auto IsContextLens2DTag) {
+    constexpr int  kNextN           = decltype(NextNTag)::value;
+    constexpr int  kNumHeads        = decltype(NumHeadsTag)::value;
+    constexpr int  kHeadDim         = decltype(HeadDimTag)::value;
+    constexpr bool kIsContextLens2D = decltype(IsContextLens2DTag)::value;
 
     using Fp8PagedMqaLogitsKernel = mate::deep_gemm::Mp31Fp8PagedMqaLogits<kNextN,
                                                                            kNumHeads,
                                                                            kHeadDim,
                                                                            BLOCK_KV,
+                                                                           kIsContextLens2D,
                                                                            decltype(stride_q),
                                                                            decltype(stride_k),
                                                                            decltype(stride_sfk),
@@ -232,7 +260,6 @@ torch::Tensor fp8_paged_mqa_logits(const torch::Tensor& q,
     };
 
     auto params = Fp8PagedMqaLogitsKernel::to_underlying_arguments(arguments);
-
     mutlass::device_kernel<Fp8PagedMqaLogitsKernel>
         <<<num_mps, Fp8PagedMqaLogitsKernel::MaxThreadsPerBlock, Fp8PagedMqaLogitsKernel::SharedStorageSize, stream>>>(
             params);
@@ -240,39 +267,58 @@ torch::Tensor fp8_paged_mqa_logits(const torch::Tensor& q,
     MATE_MUSA_RUNTIME_CHECK(musaGetLastError());
   };
 
-  auto dispatch_num_heads = [&](auto NextNTag, auto HeadDimTag) {
+  auto dispatch_num_heads = [&](auto NextNTag, auto HeadDimTag, auto IsContextLens2DTag) {
     if (num_heads == 32) {
-      launch_mqa_logits(NextNTag, mute::_32{}, HeadDimTag);
+      launch_mqa_logits(NextNTag, mute::_32{}, HeadDimTag, IsContextLens2DTag);
     } else if (num_heads == 64) {
-      launch_mqa_logits(NextNTag, mute::_64{}, HeadDimTag);
+      launch_mqa_logits(NextNTag, mute::_64{}, HeadDimTag, IsContextLens2DTag);
     } else {
       TORCH_CHECK(false, "Unsupported num_heads=", num_heads, " (supported: 32/64)");
     }
   };
 
-  auto dispatch_head_dim = [&](auto NextNTag) {
+  auto dispatch_head_dim = [&](auto NextNTag, auto IsContextLens2DTag) {
     if (head_dim == 32) {
-      dispatch_num_heads(NextNTag, mute::_32{});
+      dispatch_num_heads(NextNTag, mute::_32{}, IsContextLens2DTag);
     } else if (head_dim == 64) {
-      dispatch_num_heads(NextNTag, mute::_64{});
+      dispatch_num_heads(NextNTag, mute::_64{}, IsContextLens2DTag);
     } else if (head_dim == 128) {
-      dispatch_num_heads(NextNTag, mute::_128{});
+      dispatch_num_heads(NextNTag, mute::_128{}, IsContextLens2DTag);
     } else {
       TORCH_CHECK(false, "Unsupported head_dim=", head_dim, " (supported: 32/64/128)");
     }
   };
 
+  auto dispatch_is_2d = [&](auto NextNTag) {
+    if (is_context_lens_2d) {
+      dispatch_head_dim(NextNTag, std::true_type{});
+    } else {
+      dispatch_head_dim(NextNTag, std::false_type{});
+    }
+  };
+
   if (next_n == 1) {
-    dispatch_head_dim(mute::_1{});
+    dispatch_is_2d(mute::_1{});
   } else if (next_n == 2) {
-    dispatch_head_dim(mute::_2{});
+    dispatch_is_2d(mute::_2{});
   } else {
     TORCH_CHECK(false, "Unsupported next_n=", next_n, " (supported: 1/2)");
   }
 
   if (clean_logits) {
-    mpxx_clean_logits(
-        logits, std::nullopt, context_lens, next_n, batch_size * next_n, max_context_len, aligned_max_context_len);
+    if (is_context_lens_2d) {
+      auto context_lens_flat = context_lens.reshape({-1});  // [batch*next_n]
+      mpxx_clean_logits(logits,
+                        std::nullopt,
+                        context_lens_flat,
+                        /*next_n=*/1,
+                        batch_size * next_n,
+                        max_context_len,
+                        aligned_max_context_len);
+    } else {
+      mpxx_clean_logits(
+          logits, std::nullopt, context_lens, next_n, batch_size * next_n, max_context_len, aligned_max_context_len);
+    }
   }
 
   return logits;
