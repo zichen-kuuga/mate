@@ -607,7 +607,7 @@ void ragged_moe_gemm_8bit(const std::tuple<at::Tensor, at::Tensor>&    input_a, 
   CHECK_TENSOR_AND_CONTIGUOUS(scale_b, 3);
   CHECK_TENSOR_AND_CONTIGUOUS(ragged_tokens_info, 1);
   TORCH_CHECK(scale_a.scalar_type() == at::kFloat, "ragged_moe_gemm_8bit() scale_a must be float type");
-  TORCH_CHECK(scale_a.scalar_type() == at::kFloat, "ragged_moe_gemm_8bit() scale_b must be float type");
+  TORCH_CHECK(scale_b.scalar_type() == at::kFloat, "ragged_moe_gemm_8bit() scale_b must be float type");
   TORCH_CHECK(ragged_tokens_info.scalar_type() == at::kInt,
               "ragged_moe_gemm_8bit() ragged_tokens_info must be int32 type");
 
@@ -629,6 +629,8 @@ void ragged_moe_gemm_8bit(const std::tuple<at::Tensor, at::Tensor>&    input_a, 
   args.n          = b.size(1);
   args.k          = a.size(1);
   args.num_expert = b.size(0);
+
+  if (args.m == 0) return;
 
   args.quant_tile = std::get<2>(scale_granularity_mnk);
   if (args.quant_tile != 128) {
@@ -744,6 +746,8 @@ std::optional<std::tuple<int64_t, int64_t>> masked_moe_gemm_8bit(
   args.n          = b.size(1);
   args.k          = b.size(2);
 
+  if (max_m == 0) return std::nullopt;
+
   args.quant_tile = std::get<2>(scale_granularity_mnk);
   if (args.quant_tile != 128) {
     throw std::runtime_error("masked_moe_gemm_8bit() quant_tile (scale_granularity_k) must 128!");
@@ -857,6 +861,8 @@ void ragged_moe_gemm_16bit(const at::Tensor& a,
   args.k          = a.size(1);
   args.num_expert = b.size(0);
 
+  if (args.m == 0) return;
+
   CHECK_SHAPE(a, args.m, args.k);
   CHECK_SHAPE(b, args.num_expert, args.n, args.k);
   CHECK_SHAPE(out, args.m, args.n);
@@ -960,6 +966,8 @@ std::optional<std::tuple<int64_t, int64_t>> masked_moe_gemm_16bit(const at::Tens
   args.m          = max_m * args.num_expert;
   args.n          = b.size(1);
   args.k          = b.size(2);
+
+  if (max_m == 0) return std::nullopt;
 
   args.alignment_m     = 0;
   args.expected_m      = expect_tokens;
