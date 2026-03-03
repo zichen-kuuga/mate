@@ -2,12 +2,23 @@ import torch
 import mate._C  # noqa: F401
 from typing import Optional, Union, Tuple
 
-from .jit import jit_fmha_fwd  # noqa: F401
-from .jit.fmha import _fmha_get_metadata as jit_fmha_get_metadata  # noqa: F401
+from .jit.attention.fmha import _fmha_get_metadata as jit_fmha_get_metadata  # noqa: F401
+from .jit.attention.fmha import _fmha_fwd as jit_fmha_fwd  # noqa: F401
 
 
 def _check_valid_asm_input(
-    q, k, v, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k
+    q,
+    k,
+    v,
+    cu_seqlens_q,
+    cu_seqlens_k,
+    max_seqlen_q,
+    max_seqlen_k,
+    seqused_q,
+    seqused_k,
+    window_size,
+    learnable_sink,
+    num_splits,
 ):
     enable_mubin = True
 
@@ -18,6 +29,7 @@ def _check_valid_asm_input(
     enable_mubin &= q.dtype == torch.float16 or q.dtype == torch.bfloat16
     enable_mubin &= k.dtype == torch.float16 or k.dtype == torch.bfloat16
     enable_mubin &= v.dtype == torch.float16 or v.dtype == torch.bfloat16
+
     enable_mubin &= q.dtype == k.dtype and q.dtype == v.dtype
 
     enable_mubin &= q.dim() == 3 or q.dim() == 4
@@ -32,6 +44,17 @@ def _check_valid_asm_input(
     is_128_128_or_less = headdim_qk == headdim_v and headdim_qk <= 128
 
     enable_mubin &= is_192_128 or is_128_128_or_less
+
+    enable_mubin &= seqused_q is None
+    enable_mubin &= seqused_k is None
+
+    window_size_left, window_size_right = window_size
+    enable_mubin &= window_size_left is None or window_size_left < 0
+    enable_mubin &= window_size_right is None or window_size_right < 0
+
+    enable_mubin &= learnable_sink is None
+
+    enable_mubin &= num_splits <= 0
 
     if q.dim() == 3:
         total_seq_q, nr_heads, headdim_qk = q.shape
@@ -93,11 +116,12 @@ def _flash_attn_forward(
     softmax_scale,
     causal,
     window_size=(-1, -1),
+    learnable_sink=None,
     attention_chunk=0,
     softcap=0.0,
     rotary_interleaved=True,
     scheduler_metadata=None,
-    num_splits=1,
+    num_splits=-1,
     pack_gqa=None,
     sm_margin=0,
 ):
@@ -112,42 +136,37 @@ def _flash_attn_forward(
     ]
     rotary_cos, rotary_sin = [maybe_contiguous(x) for x in (rotary_cos, rotary_sin)]
     seqlens_rotary = maybe_contiguous(seqlens_rotary)
-    out, softmax_lse, *rest = torch.ops.mate.fmha_fwd(
-        q,
-        k,
-        v,
-        k_new,
-        v_new,
-        qv,
-        out,
-        cu_seqlens_q,
-        cu_seqlens_k,
-        cu_seqlens_k_new,
-        seqused_q,
-        seqused_k,
-        max_seqlen_q,
-        max_seqlen_k,
-        page_table,
-        kv_batch_idx,
-        leftpad_k,
-        rotary_cos,
-        rotary_sin,
-        seqlens_rotary,
-        q_descale,
-        k_descale,
-        v_descale,
-        softmax_scale,
-        causal,
-        window_size[0],
-        window_size[1],
-        attention_chunk,
-        softcap,
-        rotary_interleaved,
-        scheduler_metadata,
-        num_splits,
-        pack_gqa,
-        sm_margin,
+
+    # FIXME: Tmp disable split
+    num_splits = -1
+    scheduler_metadata = None
+
+    out, softmax_lse, *rest = jit_fmha_fwd(
+        q=q,
+        k=k,
+        v=v,
+        cu_seqlens_q=cu_seqlens_q,
+        cu_seqlens_k=cu_seqlens_k,
+        seqused_q=seqused_q,
+        seqused_k=seqused_k,
+        page_table=page_table,
+        max_seqlen_q=max_seqlen_q,
+        max_seqlen_kv=max_seqlen_k,
+        softmax_scale=softmax_scale,
+        causal=causal,
+        softcap=None,
+        window_size_left=window_size[0],
+        window_size_right=window_size[1],
+        learnable_sink=learnable_sink,
+        packgqa=pack_gqa,
+        return_lse=True,
+        out=out,
+        lse=None,
+        mp_margin=sm_margin,
+        num_split=num_splits,
+        metadata=scheduler_metadata,
     )
+
     return out, softmax_lse, *rest
 
 
@@ -229,9 +248,11 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
         k_descale: Optional[torch.Tensor] = None,
         v_descale: Optional[torch.Tensor] = None,
         window_size: Tuple = (-1, -1),
+        learnable_sink: Optional[torch.Tensor] = None,
         attention_chunk: int = 0,
         softcap: float = 0.0,
-        num_splits: int = 1,
+        scheduler_metadata: Optional[torch.Tensor] = None,
+        num_splits: int = -1,
         pack_gqa=None,
         deterministic: bool = False,
         sm_margin=0,
@@ -242,7 +263,18 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
         select_backend = backend
         if select_backend == "auto":
             enable_mubin = _check_valid_asm_input(
-                q, k, v, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k
+                q=q,
+                k=k,
+                v=v,
+                cu_seqlens_q=cu_seqlens_q,
+                cu_seqlens_k=cu_seqlens_k,
+                max_seqlen_q=max_seqlen_q,
+                max_seqlen_k=max_seqlen_k,
+                seqused_q=seqused_q,
+                seqused_k=seqused_k,
+                window_size=window_size,
+                learnable_sink=learnable_sink,
+                num_splits=num_splits,
             )
 
             if enable_mubin:
@@ -256,39 +288,38 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
             )
 
         if select_backend == "mutlass":
-            assert False, (
-                "We should always use mubin backend currently. Relax this when we have jit fmha suppport"
-            )
-            # out, q, k, v, out_padded, softmax_lse = _flash_attn_varlen_forward(
             out, softmax_lse, *rest = _flash_attn_forward(
-                q,
-                k,
-                v,
-                None,
-                None,  # k_new, v_new
-                qv,  # qv
-                None,  # out
-                cu_seqlens_q,
-                cu_seqlens_k,
-                None,  # cu_seqlens_k_new
-                seqused_q,
-                seqused_k,
-                max_seqlen_q,
-                max_seqlen_k,
-                None,
-                None,
-                None,  # page_table, kv_batch_idx, leftpad_k,
-                None,
-                None,
-                None,  # rotary_cos/sin, seqlens_rotary
-                q_descale,
-                k_descale,
-                v_descale,
-                softmax_scale,
+                q=q,
+                k=k,
+                v=v,
+                k_new=None,
+                v_new=None,
+                qv=qv,
+                out=None,
+                cu_seqlens_q=cu_seqlens_q,
+                cu_seqlens_k=cu_seqlens_k,
+                cu_seqlens_k_new=None,
+                seqused_q=seqused_q,
+                seqused_k=seqused_k,
+                max_seqlen_q=max_seqlen_q,
+                max_seqlen_k=max_seqlen_k,
+                page_table=None,
+                kv_batch_idx=None,
+                leftpad_k=None,
+                rotary_cos=None,
+                rotary_sin=None,
+                seqlens_rotary=None,
+                q_descale=q_descale,
+                k_descale=k_descale,
+                v_descale=v_descale,
+                softmax_scale=softmax_scale,
                 causal=causal,
                 window_size=window_size,
+                learnable_sink=learnable_sink,
                 attention_chunk=attention_chunk,
                 softcap=softcap,
+                rotary_interleaved=None,
+                scheduler_metadata=scheduler_metadata,
                 num_splits=num_splits,
                 pack_gqa=pack_gqa,
                 sm_margin=sm_margin,
@@ -303,6 +334,14 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
                 or seqused_q is not None
                 or seqused_k is not None
             )
+
+            window_size_left, window_size_right = window_size
+            assert window_size_left is None or window_size_left < 0
+            assert window_size_right is None or window_size_right < 0
+
+            assert learnable_sink is None
+
+            assert num_splits <= 0
 
             if is_varlen:
                 assert cu_seqlens_q is not None
@@ -477,9 +516,11 @@ def flash_attn_varlen_func(
     k_descale: Optional[torch.Tensor] = None,
     v_descale: Optional[torch.Tensor] = None,
     window_size: Tuple = (-1, -1),
+    learnable_sink: Optional[torch.Tensor] = None,
     attention_chunk: int = 0,
     softcap: float = 0.0,
-    num_splits: int = 1,
+    scheduler_metadata: Optional[torch.Tensor] = None,
+    num_splits: int = 0,
     pack_gqa=None,
     deterministic: bool = False,
     sm_margin=0,
@@ -551,6 +592,7 @@ def flash_attn_varlen_func(
         * The attention output, shape ``(total_q, nheads, headdim_v)``
         * The log sum exp value, shape ``(nheads, total_q)``
     """
+
     return FlashAttnVarlenFunc.apply(
         q,
         k,
@@ -568,8 +610,10 @@ def flash_attn_varlen_func(
         k_descale,
         v_descale,
         window_size,
+        learnable_sink,
         attention_chunk,
         softcap,
+        scheduler_metadata,
         num_splits,
         pack_gqa,
         deterministic,
@@ -749,6 +793,7 @@ def flash_attn_with_kvcache(
             seqused_k=cache_seqlens,
             page_table=page_table,
             max_seqlen_q=max_seqlen_q,
+            max_seqlen_kv=None,
             softmax_scale=softmax_scale,
             causal=causal,
             window_size_left=window_size[0],
@@ -756,42 +801,10 @@ def flash_attn_with_kvcache(
             learnable_sink=learnable_sink,
             packgqa=pack_gqa,
             return_lse=return_softmax_lse,
+            mp_margin=sm_margin,
+            num_split=num_splits,
+            metadata=scheduler_metadata,
         )
-        # out, softmax_lse, *rest = _flash_attn_forward(
-        #    q,
-        #    k_cache,
-        #    v_cache,
-        #    k,
-        #    v,
-        #    qv,
-        #    None,  # out
-        #    cu_seqlens_q,
-        #    None,  # cu_seqlens_k
-        #    cu_seqlens_k_new,
-        #    None,  # seqused_q
-        #    cache_seqlens,
-        #    max_seqlen_q,
-        #    None,  # max_seqlen_k
-        #    page_table,
-        #    cache_batch_idx,
-        #    cache_leftpad,
-        #    rotary_cos,
-        #    rotary_sin,
-        #    rotary_seqlens,
-        #    q_descale,
-        #    k_descale,
-        #    v_descale,
-        #    softmax_scale,
-        #    causal=causal,
-        #    window_size=window_size,
-        #    attention_chunk=attention_chunk,
-        #    softcap=softcap,
-        #    rotary_interleaved=rotary_interleaved,
-        #    scheduler_metadata=scheduler_metadata,
-        #    num_splits=num_splits,
-        #    pack_gqa=pack_gqa,
-        #    sm_margin=sm_margin,
-        # )
 
     return (out, softmax_lse, *rest) if return_softmax_lse else out
 
@@ -809,7 +822,6 @@ def get_scheduler_metadata(
     cu_seqlens_q: Optional[torch.Tensor] = None,
     cu_seqlens_k_new: Optional[torch.Tensor] = None,
     cache_leftpad: Optional[torch.Tensor] = None,
-    page_size: Optional[int] = None,
     max_seqlen_k_new=0,
     causal=False,
     window_size=(-1, -1),  # -1 means infinite context window
@@ -834,7 +846,6 @@ def get_scheduler_metadata(
         cu_seqlens_k=None,
         seqused_q=None,
         seqused_k=cache_seqlens,
-        page_size=page_size,
         causal=causal,
         num_splits=num_splits,
         packgqa=pack_gqa,

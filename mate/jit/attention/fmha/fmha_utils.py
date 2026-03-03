@@ -1,11 +1,11 @@
 from functools import lru_cache
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
-from .. import env as jit_env
+from ..attention_utils import attention_template_dir
 
-
+fmha_template_dir = attention_template_dir / "fmha"
 fmha_template_env = Environment(
-    loader=FileSystemLoader((jit_env.MATE_TEMPLATE_DIR / "fmha").as_posix()),
+    loader=FileSystemLoader(fmha_template_dir.as_posix()),
     undefined=StrictUndefined,
     trim_blocks=True,
     lstrip_blocks=True,

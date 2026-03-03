@@ -33,7 +33,8 @@ struct FmhaFwdKernelWarpSpecialized {
   static constexpr bool UseLSULoadQ        = CollectiveMainloop::UseLSULoadQ;
   static constexpr bool SingleProducerWarp = CollectiveMainloop::NumProducerThreads == mutlass::NumThreadsPerWarp;
 
-  static constexpr bool UseLSULoadKV = CollectiveMainloop::UseLSULoadKV;
+  static constexpr bool UseLSULoadK = CollectiveMainloop::UseLSULoadK;
+  static constexpr bool UseLSULoadV = CollectiveMainloop::UseLSULoadV;
 
   using MainloopPipelineQ       = typename CollectiveMainloop::MainloopPipelineQ;
   using MainloopPipelineK       = typename CollectiveMainloop::MainloopPipelineK;
@@ -54,6 +55,7 @@ struct FmhaFwdKernelWarpSpecialized {
     uint8_t PipelineQ[MainloopPipelineQ::NumBarriers];
     uint8_t PipelineK[MainloopPipelineK::NumBarriers];
     uint8_t PipelineV[MainloopPipelineV::NumBarriers];
+    uint8_t ConsumerSync[1];
   };
 
   struct Arguments {
@@ -130,7 +132,7 @@ struct FmhaFwdKernelWarpSpecialized {
     MainloopPipelineQState mainloop_pipe_q_consumer_state;
 
     MainloopPipelineKParams pipeline_params_k;
-    if constexpr (UseLSULoadKV) {
+    if constexpr (UseLSULoadK) {
       pipeline_params_k.producer_arv_count = CollectiveMainloop::NumProducerThreads / mutlass::NumThreadsPerWarp;
       pipeline_params_k.consumer_arv_count = NumQKMmaWarps;
     } else {
@@ -142,7 +144,7 @@ struct FmhaFwdKernelWarpSpecialized {
     MainloopPipelineKState mainloop_pipe_k_consumer_state;
 
     MainloopPipelineVParams pipeline_params_v;
-    if constexpr (UseLSULoadKV) {
+    if constexpr (UseLSULoadV) {
       pipeline_params_v.producer_arv_count = CollectiveMainloop::NumProducerThreads / mutlass::NumThreadsPerWarp;
       pipeline_params_v.consumer_arv_count = NumPVMmaWarps;
     } else {
@@ -153,6 +155,11 @@ struct FmhaFwdKernelWarpSpecialized {
     MainloopPipelineVState mainloop_pipe_v_producer_state = mutlass::make_producer_start_state<MainloopPipelineV>();
     MainloopPipelineVState mainloop_pipe_v_consumer_state;
 
+    NamedBarrier consumer_sync(reinterpret_cast<uint64_t>(&barrier_storage->ConsumerSync));
+    if (warp_idx == 0) {
+      consumer_sync.init(NumQKMmaWarps);  // QK Warps == PV Warps
+    }
+
     CollectiveMainloop mainloop;
     CollectiveEpilogue epilogue;
     TileScheduler      scheduler;
@@ -160,7 +167,8 @@ struct FmhaFwdKernelWarpSpecialized {
     __syncthreads();
 
     int work_idx = 0;
-    if (warp_squad_idx == 0) {  // Producer
+    if (warp_squad_idx == 0) {
+      // Producer
       if constexpr (SingleProducerWarp) {
         if (warp_idx_in_warp_squad != 0) {
           return;
@@ -171,7 +179,23 @@ struct FmhaFwdKernelWarpSpecialized {
       for (auto work_tile_info = scheduler.get_initial_work(params.scheduler);
            work_tile_info.is_valid(params.scheduler);
            work_tile_info = scheduler.get_next_work(params.scheduler, work_tile_info)) {
-        auto block_coord = work_tile_info.get_block_coord(params.scheduler);
+#if defined(__MUSA_ARCH__) && (__MUSA_ARCH__ >= 310)
+        __musa_loop_transparent_outermost();
+#endif
+        auto [block_idx, head_idx, batch_idx, split_idx] = work_tile_info.get_block_coord(params.scheduler);
+
+        int num_splits = 1;  // Number of splits for the batch of current work_tile.
+
+        if constexpr (scheduler.HasMetadata) {
+          num_splits       = params.scheduler.num_splits_dynamic_ptr[batch_idx];
+          int num_m_blocks = params.scheduler.num_m_blocks_ptr[batch_idx];
+          if (split_idx >= num_splits || block_idx >= num_m_blocks) {
+            continue;
+          }
+          batch_idx = params.scheduler.batch_table_ptr[batch_idx];
+        }
+
+        auto block_coord = make_shape(block_idx, head_idx, batch_idx, split_idx);
 
         SeqlenInfo seqlen_info{
             static_cast<uint32_t>(get<2>(block_coord)),
@@ -183,6 +207,10 @@ struct FmhaFwdKernelWarpSpecialized {
             params.mainloop.cu_seqlens_k,
             params.mainloop.seqused_q,
             params.mainloop.seqused_k};
+
+        if (seqlen_info.seqlen_q <= 0 || seqlen_info.seqlen_k <= 0) {
+          continue;
+        }
 
         mainloop.load(params.mainloop,
                       pipeline_q,
@@ -195,14 +223,31 @@ struct FmhaFwdKernelWarpSpecialized {
                       barrier_storage,
                       seqlen_info,
                       block_coord,
-                      work_idx);
+                      work_idx,
+                      num_splits);
       }
-    } else {  // Consumer
+    } else {
+      // Consumer
       MUTLASS_PRAGMA_NO_UNROLL
       for (auto work_tile_info = scheduler.get_initial_work(params.scheduler);
            work_tile_info.is_valid(params.scheduler);
            work_tile_info = scheduler.get_next_work(params.scheduler, work_tile_info)) {
-        auto block_coord = work_tile_info.get_block_coord(params.scheduler);
+#if defined(__MUSA_ARCH__) && (__MUSA_ARCH__ >= 310)
+        __musa_loop_transparent_outermost();
+#endif
+        auto [block_idx, head_idx, batch_idx, split_idx] = work_tile_info.get_block_coord(params.scheduler);
+
+        int num_splits = 1;  // Number of splits for the batch of current work_tile.
+
+        if constexpr (scheduler.HasMetadata) {
+          num_splits       = params.scheduler.num_splits_dynamic_ptr[batch_idx];
+          int num_m_blocks = params.scheduler.num_m_blocks_ptr[batch_idx];
+          if (split_idx >= num_splits || block_idx >= num_m_blocks) {
+            continue;
+          }
+          batch_idx = params.scheduler.batch_table_ptr[batch_idx];
+        }
+        auto block_coord = make_shape(block_idx, head_idx, batch_idx, split_idx);
 
         SeqlenInfo seqlen_info{
             static_cast<uint32_t>(get<2>(block_coord)),
@@ -214,6 +259,10 @@ struct FmhaFwdKernelWarpSpecialized {
             params.mainloop.cu_seqlens_k,
             params.mainloop.seqused_q,
             params.mainloop.seqused_k};
+
+        if (seqlen_info.seqlen_q <= 0 || seqlen_info.seqlen_k <= 0) {
+          continue;
+        }
 
         auto results = mainloop.mma(params.mainloop,
                                     pipeline_q,
@@ -227,16 +276,51 @@ struct FmhaFwdKernelWarpSpecialized {
                                     seqlen_info,
                                     block_coord,
                                     threadIdx.x - MmaThreadOffset,
-                                    work_idx);
+                                    work_idx,
+                                    num_splits);
 
-        auto [acc, lse] = results;
-        epilogue.store(params.epilogue,
-                       acc,
-                       lse,
-                       typename CollectiveMainloop::TiledMmaPV{},
-                       threadIdx.x - MmaThreadOffset,
-                       seqlen_info,
-                       block_coord);
+        // In situations where input tiles are valid but there is no valid input data (e.g., due to causal)
+        // we directly write 0 to output and -inf to lse, as they are still needed in combine phase.
+        auto is_valid   = get<0>(results);
+        auto [acc, lse] = get<1>(results);
+        if (!is_valid) {
+          if (num_splits > 1) {
+            epilogue.template store<true /*StoreZero*/, true /*SplitKV*/>(params.epilogue,
+                                                                          acc,
+                                                                          lse,
+                                                                          typename CollectiveMainloop::TiledMmaPV{},
+                                                                          threadIdx.x - MmaThreadOffset,
+                                                                          seqlen_info,
+                                                                          block_coord);
+          } else {
+            epilogue.template store<true /*StoreZero*/, false /*SplitKV*/>(params.epilogue,
+                                                                           acc,
+                                                                           lse,
+                                                                           typename CollectiveMainloop::TiledMmaPV{},
+                                                                           threadIdx.x - MmaThreadOffset,
+                                                                           seqlen_info,
+                                                                           block_coord);
+          }
+        } else {
+          if (num_splits > 1) {
+            epilogue.template store<false /*StoreZero*/, true /*SplitKV*/>(params.epilogue,
+                                                                           acc,
+                                                                           lse,
+                                                                           typename CollectiveMainloop::TiledMmaPV{},
+                                                                           threadIdx.x - MmaThreadOffset,
+                                                                           seqlen_info,
+                                                                           block_coord);
+          } else {
+            epilogue.template store<false /*StoreZero*/, false /*SplitKV*/>(params.epilogue,
+                                                                            acc,
+                                                                            lse,
+                                                                            typename CollectiveMainloop::TiledMmaPV{},
+                                                                            threadIdx.x - MmaThreadOffset,
+                                                                            seqlen_info,
+                                                                            block_coord);
+          }
+        }
+        consumer_sync.sync();
       }
     }
   }

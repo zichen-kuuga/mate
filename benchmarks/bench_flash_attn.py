@@ -196,7 +196,6 @@ for conf_idx, cfg in enumerate(PerfCfg(*perf_config) for perf_config in perf_con
         cu_seqlens_q=cu_seqlens_q,
         cu_seqlens_k_new=None,
         cache_leftpad=None,
-        page_size=page_size,
         max_seqlen_k_new=None,
         causal=is_causal,
         window_size=(-1, -1),

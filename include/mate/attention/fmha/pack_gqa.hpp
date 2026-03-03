@@ -92,7 +92,7 @@ struct PackGQAManager {
     }
   }
 
-  template <class EngineS, class LayoutS, class EngineD, class LayoutD, class TiledMMAQK>
+  template <bool StoreZero, class EngineS, class LayoutS, class EngineD, class LayoutD, class TiledMMAQK>
   MUTLASS_DEVICE static void store_LSE(TiledMMAQK const               &tiled_mma_qk,
                                        Tensor<EngineS, LayoutS> const &rLSE,  // (ThrTileM)
                                        Tensor<EngineD, LayoutD>       &mLSE,  // ((qhead_per_khead, seqlen_q))
@@ -124,17 +124,20 @@ struct PackGQAManager {
     for (int m = 0; m < size(rLSE); ++m) {
       int const row = row_base + get<0>(tLSEcLSE_m(m));
 
-      // TODO: check use mutlass address space
       ElementDstLSE *pLSE = (ElementDstLSE *)__musa_ptr_gen_to_global(
           (void *)__shfl_sync(0xffffffff, reinterpret_cast<uint64_t>(rPtr(_0{})), m % NumThrPerM, NumThrPerM));
 
       if (get<1>(tLSEcLSE_m(_0{})) == 0 && row < seqlen_o * HeadRatio) {
-        *pLSE = rLSE(m);
+        if constexpr (StoreZero) {
+          *pLSE = -std::numeric_limits<ElementDstLSE>::infinity();
+        } else {
+          *pLSE = rLSE(m);
+        }
       }
     }
   }
 
-  template <class EngineS, class LayoutS, class EngineD, class LayoutD, class TiledMMAPV>
+  template <bool StoreZero, class EngineS, class LayoutS, class EngineD, class LayoutD, class TiledMMAPV>
   MUTLASS_DEVICE static void store_O(TiledMMAPV const               &tiled_mma_pv,
                                      Tensor<EngineS, LayoutS> const &rO,  // (ThrTileM, ThrHeadDimQ)
                                      Tensor<EngineD, LayoutD>       &mO,  // ((qhead_per_khead, seqlen_q), headdim_q)
@@ -167,7 +170,6 @@ struct PackGQAManager {
     for (int m = 0; m < size<0>(rO); ++m) {
       int const row = row_base + get<0>(tOcO_m(m));
 
-      // TODO: check use mutlass address space
       ElementDstO *pO_row = (ElementDstO *)__musa_ptr_gen_to_global(
           (void *)__shfl_sync(0xffffffff, reinterpret_cast<uint64_t>(rPtr(_0{})), m % NumThrPerM, NumThrPerM));
 
@@ -180,7 +182,12 @@ struct PackGQAManager {
           // we do not check boundary along the dim V
           int const col = get<1>(tOcO_n(n));
           if (col < dim_v) {
-            mO_row(col) = ElementDstO(rO(m, n));
+            // mO_row(col) = ElementDstO(bidb*1000+split_idx*100 + bidh*10 + m_block);
+            if constexpr (StoreZero) {
+              mO_row(col) = ElementDstO(0.0f);
+            } else {
+              mO_row(col) = ElementDstO(rO(m, n));
+            }
           }
         }
       }

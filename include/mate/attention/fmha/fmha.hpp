@@ -132,7 +132,15 @@ struct FmhaFwdParams {
   int     page_size;
   int     num_pages;
 
+  int num_mp;
   int num_splits;
+  int* __restrict__ num_splits_dynamic_ptr;
+  int* __restrict__ batch_table_ptr;
+
+  bool is_causal;
+  bool is_local;
+
+  int window_size_left, window_size_right;
 };
 
 inline std::ostream& operator<<(std::ostream& os, const FmhaFwdParams& p) {

@@ -269,9 +269,10 @@ struct FmhaFwdCombine {
     mutlass::FastDivmod seqlen_divmod_dynamic(seqlen);
 
     // Step 1: load LSE_partial from gmem -> smem
-    Tensor mLSEpartial = make_tensor(make_gmem_ptr(params.ptr_LSE_partial + offset * get<0>(params.stride_LSE_partial)),
-                                     select<1, 0, 2, 3>(params.shape_LSE_partial),  // (num_splits, seqlen, head, batch)
-                                     select<1, 0, 2, 3>(params.stride_LSE_partial))(_, _, _, !Varlen ? batch : 0);
+    Tensor mLSEpartial =
+        make_tensor(make_gmem_ptr(params.ptr_LSE_partial + offset * get<0>(params.stride_LSE_partial)),
+                    select<1, 0, 2, 3>(params.shape_LSE_partial),  // (num_splits, seqlen, head, batch)
+                    select<1, 0, 2, 3>(params.stride_LSE_partial))(_, _, _, !HasCuseqlensQ ? batch : 0);
 
     Tensor           mLSEpartial_copy = tiled_divide(mLSEpartial, Shape<_1, Int<kGmemElemsPerLoadLSE>>{});
     GmemTiledCopyLSE gmem_tiled_copy_LSE;
@@ -329,7 +330,7 @@ struct FmhaFwdCombine {
     Tensor mOpartial =
         make_tensor(make_gmem_ptr(params.ptr_O_partial + offset * get<0>(params.stride_O_partial)),
                     params.shape_O_partial,
-                    params.stride_O_partial)(_, _, _, _, !Varlen ? batch : 0);  // (seqlen, d, num_splits, head)
+                    params.stride_O_partial)(_, _, _, _, !HasCuseqlensQ ? batch : 0);  // (seqlen, d, num_splits, head)
 
     // Precompute these values to avoid recomputing them in the loop
     Tensor tOmidx  = make_tensor<int>(make_shape(size<1>(tOcO)));
@@ -429,7 +430,7 @@ struct FmhaFwdCombine {
       auto   shape_LSE = select<0, 2, 3>(params.shape_LSE_partial);
       Tensor mLSE =
           make_tensor(make_gmem_ptr(params.ptr_LSE + offset * get<0>(params.stride_LSE)), shape_LSE, params.stride_LSE)(
-              _, _, !Varlen ? batch : 0);
+              _, _, !HasCuseqlensQ ? batch : 0);
       MUTLASS_PRAGMA_UNROLL
       for (int m = 0; m < size<2>(ts2rrLSE); ++m) {
         if (get<0>(ts2rcLSE(_0{}, _0{}, m)) == 0) {  // Only the thread responsible for s=0 writes to gmem
@@ -513,7 +514,7 @@ struct FmhaFwdCombine {
     Tensor mO      = make_tensor(
         make_gmem_ptr(params.ptr_O + offset * get<0>(params.stride_O) + k_block * kBlockK * get<1>(params.stride_O)),
         shape_O,
-        params.stride_O)(_, _, _, !Varlen ? batch : 0);  // mO: (seqlen, d, head)
+        params.stride_O)(_, _, _, !HasCuseqlensQ ? batch : 0);  // mO: (seqlen, d, head)
     Tensor mO_copy = tiled_divide(
         mO, Shape<_1, Int<kGmemElemsPerLoad>>{});  // mO_copy: (seqlen, d / kGmemElemsPerLoad, kGmemElemsPerLoad, head)
     GmemTiledCopy gmem_tiled_copy_O;

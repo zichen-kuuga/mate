@@ -46,7 +46,16 @@ struct BlockInfo {
       int32_t const n_idx_left = n_idx - window_size_left;
       n_block_min              = std::max(0, n_idx_left / TileN);
     }
-    // TODO: split support
+    if constexpr (IsSplitKV) {
+      uint32_t num_splits_dynamic_u = reinterpret_cast<uint32_t const&>(split_idx) >> 16;
+      int      num_splits_dynamic   = reinterpret_cast<int const&>(num_splits_dynamic_u);
+      int      split_idx_actual     = split_idx & 0xFFFF;
+      int      num_splits_actual    = num_splits_dynamic > 0 ? num_splits_dynamic : num_splits;
+      int      num_n_blocks_per_split =
+          n_block_max <= n_block_min ? 0 : mute::ceil_div(n_block_max - n_block_min, num_splits_actual);
+      n_block_min += split_idx_actual * num_n_blocks_per_split;
+      n_block_max = std::min(n_block_max, n_block_min + num_n_blocks_per_split);
+    }
     return {n_block_min, n_block_max};
   }
 

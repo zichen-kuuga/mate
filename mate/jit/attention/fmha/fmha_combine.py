@@ -9,15 +9,43 @@ try:
 except ImportError:
     pass
 
-import hashlib
-import json
-
-from .. import env as jit_env
+from ... import env as jit_env
 from .fmha_utils import fmha_template_env
-from ..utils import dtype_torch2mutlass_map
+from ...utils import dtype_torch2mutlass_map, TVM_HEADER, EXPORT_FUNC
 
 
 kern_fwd_combine = fmha_template_env.get_template("combine_kern.j2")
+
+
+@lru_cache()
+def _fmha_fwd_combine_encode(config_tuple: tuple) -> str:
+    config = dict(config_tuple)
+
+    name_list = ["fmha_fwd_combine"]
+    if config["element"] == "mutlass::half_t":
+        element = "f16"
+    elif config["element"] == "mutlass::bfloat16_t":
+        element = "bf16"
+    else:
+        raise ValueError(f"Unsupported element type: {config['element']}")
+    name_list.append(element)
+
+    tile_m, tile_n, max_splits = (
+        config["tile_m"],
+        config["tile_n"],
+        config["max_splits"],
+    )
+    name_list.append(f"{tile_m}x{tile_n}x{max_splits}")
+
+    if config["has_cu_seqlens_q"]:
+        mode = "ragged_q"
+        name_list.append(mode)
+    elif config["has_seqused_q"]:
+        mode = "padded_q"
+        name_list.append(mode)
+
+    name = "_".join(name_list)
+    return name
 
 
 @lru_cache
@@ -78,47 +106,12 @@ def _create_aot_fwd_combine_set():
             }
         )
 
-        uri = hashlib.sha256(
-            json.dumps(current_config, sort_keys=True).encode()
-        ).hexdigest()
-
-        dispatch_name = f"fmha_fwd_combine_{uri}"
+        dispatch_name = _fmha_fwd_combine_encode(tuple(current_config.items()))
 
         FMHA_FWD_COMBINE_AOT_SET.add(dispatch_name)
 
 
 _create_aot_fwd_combine_set()
-
-
-@lru_cache()
-def _fmha_fwd_combine_encode(config_tuple: tuple) -> str:
-    config = dict(config_tuple)
-
-    name_list = ["fmha_fwd_combine"]
-    if config["element"] == "mutlass::half_t":
-        element = "f16"
-    elif config["element"] == "mutlass::bfloat16_t":
-        element = "bf16"
-    else:
-        raise ValueError(f"Unsupported element type: {config['element']}")
-    name_list.append(element)
-
-    tile_m, tile_n, max_splits = (
-        config["tile_m"],
-        config["tile_n"],
-        config["max_splits"],
-    )
-    name_list.append(f"{tile_m}x{tile_n}x{max_splits}")
-
-    if config["has_cu_seqlens_q"]:
-        mode = "ragged_q"
-        name_list.append(mode)
-    elif config["has_seqused_q"]:
-        mode = "padded_q"
-        name_list.append(mode)
-
-    name = "_".join(name_list)
-    return name
 
 
 def _fmha_fwd_combine(
@@ -174,7 +167,7 @@ def _fmha_fwd_combine(
         # print("Compiling combine kernel JIT...", end="", flush=True)
         mod = tvm_ffi.cpp.load_inline(
             name="fmha_fwd_combine",
-            musa_sources=kern_fwd_combine.render(constexpr_dict),
+            cuda_sources=kern_fwd_combine.render(constexpr_dict),
             functions=[dispatch_name],
             extra_include_paths=[
                 jit_env.MATE_INCLUDE_DIR.as_posix(),
@@ -182,7 +175,7 @@ def _fmha_fwd_combine(
                 jit_env.MUTLASS_INCLUDE_DIR.as_posix(),
             ],
             extra_ldflags=["-lmusa"],
-            extra_musa_cflags=[
+            extra_cuda_cflags=[
                 "-Od3",
                 "-DNDEBUG",
                 "-fno-strict-aliasing",
@@ -213,3 +206,73 @@ def _fmha_fwd_combine(
         batch_table,
         num_split,
     )
+
+
+def gen_fmha_fwd_combine_aot():
+    keys = list(aot_fwd_combine_config_options.keys())
+    values = list(aot_fwd_combine_config_options.values())
+
+    configs = list(product(*values))
+
+    musa_instances = []
+    musa_set = set()
+
+    for config_vals in configs:
+        current_config = dict(zip(keys, config_vals))
+        render_config = current_config
+        tile_n, num_split = current_config["tile_n"], current_config["num_split"]
+        tile_m, max_splits = _get_fwd_combine_kernel_config(tile_n, num_split)
+        render_config.update(
+            {
+                "tile_m": tile_m,
+                "max_splits": max_splits,
+            }
+        )
+        render_config.pop("num_split")
+
+        dispatch_name = _fmha_fwd_combine_encode(tuple(render_config.items()))
+        render_config["func_name"] = dispatch_name
+        if dispatch_name not in musa_set:
+            musa_set.add(dispatch_name)
+        else:
+            continue
+
+        with open(jit_env.MATE_GEN_SRC_DIR / f"{dispatch_name}.mu", "w") as f:
+            f.write(
+                TVM_HEADER
+                + kern_fwd_combine.render(render_config)
+                + EXPORT_FUNC.render(render_config)
+            )
+
+        musa_instances.append(jit_env.MATE_GEN_SRC_DIR / f"{dispatch_name}.mu")
+    print(
+        f"MATE AOT Building {len(musa_instances)} fmha_fwd_combine...",
+        end="",
+        flush=True,
+    )
+    tvm_ffi.cpp.build(
+        name="fmha_fwd_combine_aot",
+        cuda_files=musa_instances,
+        extra_include_paths=[
+            jit_env.MATE_INCLUDE_DIR.as_posix(),
+            jit_env.MATE_CSRC_DIR.as_posix(),
+            jit_env.MUTLASS_INCLUDE_DIR.as_posix(),
+        ],
+        extra_ldflags=["-lmusa"],
+        extra_cuda_cflags=[
+            "-Od3",
+            "-DNDEBUG",
+            "-fno-strict-aliasing",
+            "-fno-signed-zeros",
+            "-mllvm",
+            "-mtgpu-load-cluster-mutation=1",
+            "-mllvm",
+            "--num-dwords-of-load-in-mutation=64",
+            # "-mllvm",
+            # "--mtgpu-enable-extend-live-range=1",
+            # "-mllvm",
+            # "--mtgpu-extend-liverange-sl=1",
+        ],
+        build_directory=jit_env.MATE_AOT_DIR.as_posix(),
+    )
+    print("Done.")

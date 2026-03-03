@@ -74,4 +74,29 @@ struct Mp31FmhaTmeLoadKeyBuilder {
   }
 };
 
+template <class Element, class TileShape, class SmemAtomLayout, int Threads, class StrideK, int VectorBits = 128>
+struct Mp31FmhaLsuLoadKeyBuilder {
+  static constexpr int MmaAtomN    = 8;
+  static constexpr int Fragment    = VectorBits / sizeof_bits_v<Element>;
+  static constexpr int Granularity = MmaAtomN * Fragment;
+
+  using FragmentType = mute::uint_bit_t<VectorBits>;
+
+  static constexpr int SmemAtomN = size<0>(SmemAtomLayout{});
+  static constexpr int SmemAtomK = size<1>(SmemAtomLayout{});
+  static constexpr int Repeats   = SmemAtomN / Granularity;
+
+  static_assert(SmemAtomN % Granularity == 0);
+
+  using GmemCopyAtom = MP31_ROBUST_LDGSTS<mute::uint_bit_t<sizeof_bits_v<Element> * Fragment>>;
+  using GmemTiledCopy =
+      decltype(mutlass::gemm::collective::detail::
+                   make_simt_tiled_copy<Threads, Element, Fragment, StrideK, SmemAtomN, SmemAtomK, GmemCopyAtom>());
+
+  using PermuteTileN =
+      decltype(make_ordered_layout(Shape<Int<MmaAtomN>, Int<Fragment>, Int<Repeats>>{}, Step<_2, _1, _3>{}));
+
+  using LsuKTile = decltype(make_tile(PermuteTileN{}, get<2>(TileShape{})));
+};
+
 }  // namespace mate::attention::fmha

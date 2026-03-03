@@ -20,55 +20,81 @@ def gen_padding_mask_from_seqlens(seqlen, batch_size, device="musa"):
     return padding_mask
 
 
-def lse_ref_from_score(
-    score: torch.Tensor,
-    is_varlen_q: bool = False,
-    is_causal: bool = False,
-    batch_size: int = None,
+def _mask_score(
+    score,
+    batch_idx,
     cu_seqlens_q: torch.Tensor = None,
+    cu_seqlens_k: torch.Tensor = None,
+    seqused_q: torch.Tensor = None,
+    seqused_k: torch.Tensor = None,
+):
+    if (
+        cu_seqlens_q is None
+        and cu_seqlens_k is None
+        and seqused_q is None
+        and seqused_k is None
+    ):
+        return score
+
+    assert not (cu_seqlens_q is not None and seqused_q is not None)
+    assert not (cu_seqlens_k is not None and seqused_k is not None)
+
+    if cu_seqlens_q is not None:
+        seqlen_q = cu_seqlens_q[batch_idx + 1] - cu_seqlens_q[batch_idx]
+    elif seqused_q is not None:
+        seqlen_q = seqused_q[batch_idx]
+    else:
+        seqlen_q = score.shape[2]
+
+    if cu_seqlens_k is not None:
+        seqlen_k = cu_seqlens_k[batch_idx + 1] - cu_seqlens_k[batch_idx]
+    elif seqused_k is not None:
+        seqlen_k = seqused_k[batch_idx]
+    else:
+        seqlen_k = score.shape[3]
+
+    return score[batch_idx, :, :seqlen_q, :seqlen_k], seqlen_q, seqlen_k
+
+
+def lse_ref_from_score(
+    score: torch.Tensor,  # shape (batch, head, seqlen_q, seqlen_k)
+    is_causal: bool = False,
+    cu_seqlens_q: torch.Tensor = None,
+    cu_seqlens_k: torch.Tensor = None,
+    seqused_q: torch.Tensor = None,
     seqused_k: torch.Tensor = None,
     learnable_sink: Optional[torch.Tensor] = None,
 ):
-    if is_varlen_q:
-        assert batch_size is not None
-        assert cu_seqlens_q is not None
-        assert seqused_k is not None
+    batch_size = score.shape[0]
 
+    if learnable_sink is not None:
+        learnable_sink = rearrange(learnable_sink, "h -> h 1")
+
+    head_qo = score.shape[1]
+    max_seqlen_q = score.shape[2]
+    lse_ref_pad = torch.full((batch_size, head_qo, max_seqlen_q), float("-inf"))
+
+    lse_refs = []
+    for b in range(batch_size):
+        s, seqlen_q, seqlen_k = _mask_score(
+            score, b, cu_seqlens_q, cu_seqlens_k, seqused_q, seqused_k
+        )
+
+        lse_ref = torch.logsumexp(s, dim=-1)
         if learnable_sink is not None:
-            learnable_sink = rearrange(learnable_sink, "h -> h 1")
-
-        lse_refs = []
-        for b in range(batch_size):
-            seqlen_q = cu_seqlens_q[b + 1] - cu_seqlens_q[b]
-            seqlen_k = seqused_k[b]
-            s = score[b, :, :seqlen_q, :]
-
-            lse_ref = torch.logsumexp(s, dim=-1)
-            if learnable_sink is not None:
-                lse_ref = torch.logaddexp(lse_ref, learnable_sink)
-
-            lse_ref = torch.nan_to_num(lse_ref)
-
-            if is_causal and seqlen_q > seqlen_k:
-                lse_ref[:, : seqlen_q - seqlen_k] = float("-inf")
-
-            lse_refs.append(lse_ref)
-
-        lse_ref = torch.cat(lse_refs, dim=1)
-    else:
-        # NOT varlen Q
-        lse_ref = torch.logsumexp(score, dim=-1)
-
-        if learnable_sink is not None:
-            learnable_sink = rearrange(learnable_sink, "h -> 1 h 1")
             lse_ref = torch.logaddexp(lse_ref, learnable_sink)
 
-        seqlen_q = score.shape[2]
-        seqlen_k = score.shape[3]
-        if is_causal and seqlen_q > seqlen_k:
-            lse_ref[:, :, : seqlen_q - seqlen_k] = float("-inf")
+        lse_ref = torch.nan_to_num(lse_ref)
 
-    return lse_ref
+        if is_causal and seqlen_q > seqlen_k:
+            lse_ref[:, : seqlen_q - seqlen_k] = float("-inf")
+
+        lse_ref_pad[b, :, :seqlen_q] = lse_ref
+        lse_refs.append(lse_ref)
+
+    lse_ref_unpad = torch.cat(lse_refs, dim=1)
+
+    return lse_ref_unpad.to(score.device), lse_ref_pad.to(score.device)
 
 
 class IndexFirstAxis(torch.autograd.Function):
@@ -530,7 +556,6 @@ def attention_accum_ref(
 def attention_combine_ref(
     out_accum: torch.Tensor,
     lse_accum: torch.Tensor,
-    num_splits: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """
     Calculates reference combine result for split-kv attention.
@@ -541,9 +566,6 @@ def attention_combine_ref(
         (batch, head, split, seqlen_q, dv) / (1, head, split, total_q, dv)
     lse_accum : torch.Tensor
         (batch, head, split, seqlen_q) / (1, head, split, total_q)
-    num_splits : Optional[torch.Tensor]
-        (batch,) number of splits for each batch element, if dynamic splits is used.
-        If so, it will mask unsplitted regions of accumulators.
 
     Returns
     -------
@@ -552,21 +574,12 @@ def attention_combine_ref(
     lse : torch.Tensor
         (batch, head, seqlen_q) or (1, head, total_q)
     """
-    max_splits = out_accum.shape[2]
-
-    dynamic_splits = num_splits is not None
-    if dynamic_splits:
-        for cur_splits in num_splits.to_list():
-            if cur_splits < max_splits:
-                out_accum[..., cur_splits:] = 0
-                lse_accum[..., cur_splits:] = float("-inf")
-
     lse = torch.logsumexp(lse_accum, dim=2)
     scale = torch.exp(lse_accum - lse.unsqueeze(2))
     scale = torch.where(
         torch.isinf(scale) | torch.isnan(scale), torch.zeros_like(scale), scale
     )
-    out = (scale.unsqueeze(-1) * out_accum).sum(dim=2)
+    out = (scale.unsqueeze(-1) * out_accum).sum(dim=2).transpose(1, 2)
     return out, lse
 
 

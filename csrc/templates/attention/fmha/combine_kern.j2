@@ -4,6 +4,8 @@
 #include <mutlass/device_kernel.h>
 #include <mutlass/kernel_hardware_info.h>
 
+#include <tvm/ffi/extra/musa/device_guard.h>
+
 #include "mate/attention/fmha/fmha.hpp"
 #include "mate/attention/fmha/fmha_combine.hpp"
 #include "mate_utils.muh"
@@ -29,7 +31,7 @@ void {{ func_name }} (
 
   constexpr int TileM = {{ tile_m }};
   constexpr int TileN = {{ tile_n }};
-  constexpr bool IsVarlenQ = HasCuseqlensQ;
+  constexpr bool IsVarlenQ = HasCuseqlensQ || HasSequsedQ;
 
   // If no metadata, fallback to SingleTileScheduler without split.
   constexpr int MaxSplits = {{ max_splits }};
@@ -38,6 +40,8 @@ void {{ func_name }} (
   using ElementPartial = float;
 
   using TileShape_MK = Shape<Int<TileM>, Int<TileN>>;
+
+  ffi::MUSADeviceGuard device_guard(out.device().device_id);
 
   int const headdim_v   = out_accum.size(-1);
   int const batch_size  = HasCuseqlensQ ? cu_seqlens_q.value().size(0) - 1 : out_accum.size(0);
@@ -94,15 +98,15 @@ void {{ func_name }} (
 
   typename CombineKernel::Arguments combine_args {
     .ptr_O_partial = static_cast<ElementPartial const*>(params.oaccum_ptr),
-    .shape_O_partial = {!IsVarlenQ ? params.seqlen_q : params.total_q, params.dv, params.num_splits, params.h, !IsVarlenQ ? params.b : 1},
-    .stride_O_partial = {params.oaccum_row_stride, _1{}, params.oaccum_split_stride, params.oaccum_head_stride, !IsVarlenQ ? params.oaccum_batch_stride : 0},
+    .shape_O_partial = {!HasCuseqlensQ ? params.seqlen_q : params.total_q, params.dv, params.num_splits, params.h, !HasCuseqlensQ ? params.b : 1},
+    .stride_O_partial = {params.oaccum_row_stride, _1{}, params.oaccum_split_stride, params.oaccum_head_stride, !HasCuseqlensQ ? params.oaccum_batch_stride : 0},
     .ptr_LSE_partial = static_cast<ElementPartial const*>(params.softmax_lseaccum_ptr),
-    .shape_LSE_partial = {!IsVarlenQ ? params.seqlen_q : params.total_q, params.num_splits, params.h, !IsVarlenQ ? params.b : 1},
-    .stride_LSE_partial = {_1{}, params.lseaccum_split_stride, params.lseaccum_head_stride, !IsVarlenQ ? params.lseaccum_batch_stride : 0},
+    .shape_LSE_partial = {!HasCuseqlensQ ? params.seqlen_q : params.total_q, params.num_splits, params.h, !HasCuseqlensQ ? params.b : 1},
+    .stride_LSE_partial = {_1{}, params.lseaccum_split_stride, params.lseaccum_head_stride, !HasCuseqlensQ ? params.lseaccum_batch_stride : 0},
     .ptr_O = static_cast<Element*>(params.o_ptr),
-    .stride_O = {params.o_row_stride, _1{}, params.o_head_stride, !IsVarlenQ ? params.o_batch_stride : 0},
+    .stride_O = {params.o_row_stride, _1{}, params.o_head_stride, !HasCuseqlensQ ? params.o_batch_stride : 0},
     .ptr_LSE = static_cast<float*>(params.softmax_lse_ptr),
-    .stride_LSE = {_1{}, !IsVarlenQ ? params.seqlen_q : params.total_q, !IsVarlenQ ? params.h * params.seqlen_q : 0},
+    .stride_LSE = {_1{}, !HasCuseqlensQ ? params.seqlen_q : params.total_q, !HasCuseqlensQ ? params.h * params.seqlen_q : 0},
     .cu_seqlens = params.cu_seqlens_q,
     .seqused = params.seqused_q,
     .num_splits_dynamic_ptr = static_cast<int*>(num_splits_dynamic.data_ptr()),
