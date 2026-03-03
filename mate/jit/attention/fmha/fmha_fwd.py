@@ -1,4 +1,4 @@
-import os
+import os  # noqa: F401
 import torch
 from typing import Optional, Dict, Any
 import math
@@ -28,11 +28,11 @@ kern_fwd = fmha_template_env.get_template("fwd_kern.j2")
 
 
 def config_selector(cfg):
-    return cfg["config_name"]
+    return cfg["config_level"]
 
 
-CONFIG_TABLE: Dict[str, Dict[str, Any]] = {
-    "Basis": {
+CONFIG_TABLE: Dict[int, Dict[str, Any]] = {
+    1: {
         "element": [dtype_torch2mutlass_map[dtype] for dtype in [torch.bfloat16]],
         "headdim": [(128, 128), (256, 256)],
         "head_ratio": [1, 4, 5, 8, 12, 16],
@@ -45,25 +45,12 @@ CONFIG_TABLE: Dict[str, Dict[str, Any]] = {
         "has_leftpad_k": [False],
         "has_softcap": [False],
     },
-    "Advance": {
+    2: {
         "element": [dtype_torch2mutlass_map[dtype] for dtype in [torch.bfloat16]],
-        "headdim": [(128, 128), (256, 256)],
+        "headdim": [(128, 128), (192, 128), (256, 256)],
         "head_ratio": [1, 4, 5, 8, 12, 16],
-        "mode_q": ["ragged", "padded"],
+        "mode_q": ["ragged"],
         "mode_k": ["ragged", "padded"],
-        "mode_mask": ["none", "causal", "local"],
-        "is_packgqa": [False, True],
-        "has_metadata": [False, True],
-        "has_cu_seqlens_k_new": [False],
-        "has_leftpad_k": [False],
-        "has_softcap": [False],
-    },
-    "Full": {
-        "element": [dtype_torch2mutlass_map[dtype] for dtype in [torch.bfloat16]],
-        "headdim": [(128, 128), (256, 256)],
-        "head_ratio": [1, 2, 4, 5, 8, 12, 16],
-        "mode_q": ["none", "ragged", "padded"],
-        "mode_k": ["none", "ragged", "padded"],
         "mode_mask": ["none", "causal", "local"],
         "is_packgqa": [False, True],
         "has_metadata": [False, True],
@@ -82,7 +69,7 @@ mode_q = [
         name="mode_q",
         domain=domain_by_case(config_selector, CONFIG_TABLE, "mode_q"),
         default="normal",
-        depends_on=("config_name",),
+        depends_on=("config_level",),
         export=False,
     ),
     ParamSpec(
@@ -105,7 +92,7 @@ mode_k = [
         name="mode_k",
         domain=domain_by_case(config_selector, CONFIG_TABLE, "mode_k"),
         default="normal",
-        depends_on=("config_name",),
+        depends_on=("config_level",),
         export=False,
     ),
     ParamSpec(
@@ -152,7 +139,7 @@ mode_mask = [
         name="mode_mask",
         domain=domain_by_case(config_selector, CONFIG_TABLE, "mode_mask"),
         default="none",
-        depends_on=("config_name",),
+        depends_on=("config_level",),
         export=False,
     ),
     ParamSpec(
@@ -181,29 +168,29 @@ score_mode = [
     ParamSpec(  # NOTE:  Change me when supported.
         name="has_softcap",
         domain=domain_by_case(config_selector, CONFIG_TABLE, "has_softcap"),
-        depends_on=("config_name",),
+        depends_on=("config_level",),
     ),
 ]
 specs_attn = [
     ParamSpec(
         name="is_packgqa",
         domain=domain_by_case(config_selector, CONFIG_TABLE, "is_packgqa"),
-        depends_on=("config_name",),
+        depends_on=("config_level",),
     ),
     ParamSpec(
         name="element",
         domain=domain_by_case(config_selector, CONFIG_TABLE, "element"),
-        depends_on=("config_name",),
+        depends_on=("config_level",),
     ),
     ParamSpec(
         name="head_ratio",
         domain=domain_by_case(config_selector, CONFIG_TABLE, "head_ratio"),
-        depends_on=("config_name",),
+        depends_on=("config_level",),
     ),
     ParamSpec(
         name="has_metadata",
         domain=domain_by_case(config_selector, CONFIG_TABLE, "has_metadata"),
-        depends_on=("config_name",),
+        depends_on=("config_level",),
     ),
 ]
 
@@ -212,6 +199,8 @@ def headdim_selector(cfg):
     hd = cfg["headdim"]
     if hd == (128, 128):
         return "128_128"
+    elif hd == (192, 128):
+        return "192_128"
     elif hd == (256, 256):
         return "256_256"
     # elif hd == (384, 384):
@@ -224,6 +213,10 @@ HEADDIM_TABLE: Dict[str, Dict[str, Any]] = {
     "128_128": {
         "tile_mn": [(32, 64), (64, 64), (128, 64), (192, 64), (256, 64)],
         "stages_kv": [(2, 2)],
+    },
+    "192_128": {
+        "tile_mn": [(32, 64), (64, 64), (128, 64), (192, 64), (256, 64)],
+        "stages_kv": [(1, 1)],
     },
     "256_256": {
         "tile_mn": [(32, 64), (192, 64)],
@@ -239,7 +232,7 @@ specs_sel = [
         name="headdim",
         domain=domain_by_case(config_selector, CONFIG_TABLE, "headdim"),
         default=(128, 128),
-        depends_on=("config_name",),
+        depends_on=("config_level",),
         export=False,
     ),
     ParamSpec(
@@ -321,12 +314,12 @@ base_specs.extend(specs_attn)
 base_specs.extend(specs_sel)
 
 
-def _gen_specs_from_config(cfg_name: Optional[str]):
+def _gen_specs_from_config(cfg_level: int):
     config = [
         ParamSpec(
-            name="config_name",
-            domain=[cfg_name],
-            default="Basis",
+            name="config_level",
+            domain=[cfg_level],
+            default=1,
             export=False,
         ),
     ]
@@ -342,8 +335,19 @@ def _gen_specs_from_config(cfg_name: Optional[str]):
 
 
 def _get_aot_configs():
-    config_name = os.environ.get("MATE_AOT_CONFIG", "Basis")
-    configs = _gen_specs_from_config(config_name)
+    # Read config_level from aot-level.py file
+    try:
+        aot_level_file = jit_env.MATE_AOT_DIR / "aot-level.py"
+        with open(aot_level_file, "r") as f:
+            config_level = int(f.read().strip())
+    except FileNotFoundError:
+        # Default to 0 if file doesn't exist
+        config_level = 0
+
+    if config_level == 0:
+        return []
+
+    configs = _gen_specs_from_config(config_level)
 
     return configs
 

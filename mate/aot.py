@@ -33,7 +33,7 @@ TVM_FFI_DLL_EXPORT_TYPED_FUNC({{func_name}}, {{func_name}});
 
 
 def compile_and_package_aot(
-    output_dir: Path, build_dir: Path, project_root: Path
+    output_dir: Path, build_dir: Path, project_root: Path, aot_level: int
 ) -> None:
     # Override JIT ENV
     jit_env.MATE_INCLUDE_DIR = project_root / "include"
@@ -43,9 +43,17 @@ def compile_and_package_aot(
     jit_env.MATE_AOT_DIR.mkdir(parents=True, exist_ok=True)
     jit_env.MATE_GEN_SRC_DIR.mkdir(parents=True, exist_ok=True)
 
+    # Write the AOT level to a file
+    aot_level_file = jit_env.MATE_AOT_DIR / "aot-level.py"
+    # Delete the file if it exists
+    aot_level_file.unlink(missing_ok=True)
+    with open(aot_level_file, "w") as f:
+        f.write(f"{aot_level}\n")
+
     gen_fmha_metadata_aot()
     gen_fmha_fwd_combine_aot()
-    gen_fmha_fwd_aot()
+    if aot_level > 0:
+        gen_fmha_fwd_aot()
 
 
 def main() -> None:
@@ -54,6 +62,20 @@ def main() -> None:
     )
     parser.add_argument("--out-dir", type=Path, help="Output directory")
     parser.add_argument("--build-dir", type=Path, help="Build directory")
+
+    def validate_fmha_aot_level(value):
+        ivalue = int(value)
+        if ivalue not in [0, 1, 2]:
+            raise argparse.ArgumentTypeError("FMHA AOT level must be one of: 0, 1, 2")
+        return ivalue
+
+    parser.add_argument(
+        "--fmha-aot-level",
+        type=validate_fmha_aot_level,
+        help="FMHA AOT level",
+        default=0,
+    )
+
     args = parser.parse_args()
 
     project_root = Path(__file__).resolve().parents[1]
@@ -66,7 +88,7 @@ def main() -> None:
     if args.build_dir:
         build_dir = Path(args.build_dir)
 
-    compile_and_package_aot(out_dir, build_dir, project_root)
+    compile_and_package_aot(out_dir, build_dir, project_root, args.fmha_aot_level)
 
 
 if __name__ == "__main__":

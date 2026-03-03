@@ -904,15 +904,15 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
         pipeline_k.consumer_wait(smem_pipe_read_k);
         mute::gemm(tiled_mma_qk, tSrQ, tSrK(_, _, _, smem_pipe_read_k.index()), acc_qk);
 
-        __tce_commit_group();
+        warpsquad_commit_batch();
 
         pipeline_v.consumer_wait(smem_pipe_read_v);
         mute::gemm(tiled_mma_pv, tOrP, tOrV(_, _, _, smem_pipe_read_v.index()), acc_pv);
 
-        __tce_commit_group();
+        warpsquad_commit_batch();
 
         // wait QK done
-        __tce_wait_group<1>();
+        warpsquad_wait<1>();
 
         pipeline_k.consumer_release(smem_pipe_read_k);
         ++smem_pipe_read_k;
@@ -924,7 +924,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
         mute::copy(softmax.template online_softmax<false, CheckInf>(acc_qk, tiled_mma_qk), correction_scales);
 
         // wait PV done
-        __tce_wait_group<0>();
+        warpsquad_wait<0>();
 
         pipeline_v.consumer_release(smem_pipe_read_v);
         ++smem_pipe_read_v;

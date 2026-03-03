@@ -6,27 +6,21 @@ MATE(**M**USA **A**I **T**ensor **E**ngine) is a centralized library for Generat
 
 ### Requirements
 
-MUSA Toolkits: 4.3.2 or later
+MUSA Toolkits: **4.3.6** or later
 
-TorchMUSA: 2.7.1 or later
+TorchMUSA: 2.7 or later
 
 Architecutre: Pinghu(MP31)
 
-### Install From Source
+
+### Build MATE From Source
 
 ```bash
-git clone git@github.com:MooreThreads/mate.git --recursive
+git clone https://github.com/MooreThreads/mate.git --recursive
 cd mate
-pip install --no-build-isolation . -v
+bash build.sh
 ```
 
-### Build From Source
-
-```bash
-git clone git@github.com:MooreThreads/mate.git --recursive
-cd mate
-python -m build --wheel --no-isolation
-```
 
 ## Build Docs
 

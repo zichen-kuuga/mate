@@ -208,10 +208,6 @@ struct FmhaFwdKernelWarpSpecialized {
             params.mainloop.seqused_q,
             params.mainloop.seqused_k};
 
-        if (seqlen_info.seqlen_q <= 0 || seqlen_info.seqlen_k <= 0) {
-          continue;
-        }
-
         mainloop.load(params.mainloop,
                       pipeline_q,
                       pipeline_k,
@@ -259,10 +255,6 @@ struct FmhaFwdKernelWarpSpecialized {
             params.mainloop.cu_seqlens_k,
             params.mainloop.seqused_q,
             params.mainloop.seqused_k};
-
-        if (seqlen_info.seqlen_q <= 0 || seqlen_info.seqlen_k <= 0) {
-          continue;
-        }
 
         auto results = mainloop.mma(params.mainloop,
                                     pipeline_q,

@@ -555,20 +555,19 @@ def flash_attn_varlen_func(
         Tensor with shape ``(batch_size)``
         If given, only this many element of each batch element's queries and outputs are used.
 
-        *Not supported now.*
     seqused_k: Optional[Tensor]
         Tensor with shape ``(batch_size)``
         If given, only this many element of each batch element's keys and values are used.
 
-        *Not supported now.*
     softmax_scale: Optional[float]
         The scaling of QK^T before applying softmax. Default to 1 / sqrt(headdim).
     causal: bool
         Whether to apply causal attention mask (e.g., for auto-regressive modeling).
     window_size: Tuple[int, int]
         The size of the sliding window. If not (-1, -1), implements sliding window local attention.
+    learnable_sink: Optional[Tensor]
+        The Learnable Sink tensor for attention, shape ``(nheads, )``.
 
-        *Only (-1, -1) is supported now.*
     softcap: float
         Anything > 0 activates softcapping attent
 
@@ -669,12 +668,10 @@ def flash_attn_with_kvcache(
         The key cache tensor with shape ``(batch_size_cache, seqlen_cache, nheads_k, headdim)`` if there's no page_table,
         or ``(num_blocks, page_block_size, nheads_k, headdim)`` if there's a page_table (i.e. paged KV cache)
 
-        *page_block_size must be 64 and only paged KV Cache mode is supported now.*
     v_cache : Tensor
         The value cache tensor with shape ``(batch_size_cache, seqlen_cache, nheads_k, headdim_v)`` if there's no page_table,
         or ``(num_blocks, page_block_size, nheads_k, headdim_v)`` if there's a page_table (i.e. paged KV cache)
 
-        *page_block_size must be 64 and only paged KV Cache mode is supported now.*
     k : Optional[Tensor]
         The key tensor with shape ``(batch_size, seqlen_new, nheads_k, headdim)``. If not None, we concatenate
         k with k_cache, starting at the indices specified by cache_seqlens.
@@ -711,7 +708,6 @@ def flash_attn_with_kvcache(
     cu_seqlens_q: Optional[Tensor]
         The cumulative sequence lengths of the query, shape ``(batch_size + 1)``.
 
-        *Not supported now.*
     cu_seqlens_k_new: Optional[Tensor]
         The cumulative sequence lengths of the new KV, shape ``(batch_size + 1)``.
 
@@ -722,8 +718,9 @@ def flash_attn_with_kvcache(
         Whether to apply causal attention mask (e.g., for auto-regressive modeling).
     window_size: Tuple[int, int]
         The size of the sliding window. If not (-1, -1), implements sliding window local attention.
+    learnable_sink: Optional[Tensor]
+        The Learnable Sink tensor for attention, shape ``(nheads, )``.
 
-        *Only (-1, -1) is supported now.*
     softcap: float
         Anything > 0 activates softcapping attent
 

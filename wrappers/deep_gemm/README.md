@@ -28,12 +28,6 @@ Install from source:
 pip install --no-build-isolation -e .
 ```
 
-Or install a built wheel:
-
-```bash
-pip install dist/deep_gemm-<version>-*.whl
-```
-
 ## Import
 
 Import the package directly:
