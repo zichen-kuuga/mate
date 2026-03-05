@@ -32,7 +32,7 @@ mcc_flags = [
     "-DNDEBUG",
     "-std=c++17",
     "-fno-strict-aliasing",
-    "-ffast-math",
+    "-fno-signed-zeros",
     "-mllvm",
     "-mtgpu-load-cluster-mutation=1",
     "-mllvm",
