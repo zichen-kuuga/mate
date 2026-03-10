@@ -852,6 +852,14 @@ bool dispatch_moe_fuse_gate_static(at::Tensor& output,
         } else if (input.scalar_type() == at::kFloat) {            \
           LAUNCH_MOE_GATE_CONFIG(float32_t, 256, 16, MAP_POLICY);  \
         }                                                          \
+      } else if (num_expert_group == 1) {                          \
+        if (input.scalar_type() == at::kBFloat16) {                \
+          LAUNCH_MOE_GATE_CONFIG(bfloat16_t, 256, 1, MAP_POLICY);  \
+        } else if (input.scalar_type() == at::kHalf) {             \
+          LAUNCH_MOE_GATE_CONFIG(float16_t, 256, 1, MAP_POLICY);   \
+        } else if (input.scalar_type() == at::kFloat) {            \
+          LAUNCH_MOE_GATE_CONFIG(float32_t, 256, 1, MAP_POLICY);   \
+        }                                                          \
       }                                                            \
       break;                                                       \
     case 128:                                                      \

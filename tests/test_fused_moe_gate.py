@@ -84,6 +84,7 @@ def biased_grouped_topk_impl(
         (512, 8, 4, 8),
         (160, 1, 2, 4),
         (384, 1, 1, 4),
+        (256, 1, 4, 8),
     ],
 )
 @pytest.mark.parametrize("num_fused_shared_experts", [0])
