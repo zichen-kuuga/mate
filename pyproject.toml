@@ -11,10 +11,12 @@ dependencies = [
     "torch>=2.7.0",
 ]
 
+[tool.setuptools.dynamic]
+version = { attr = "mate._build_meta.__version__" }
+
 [build-system]
 requires = [
     "setuptools>=77",
-    "setuptools_scm>=8",
     "packaging>=24",
     "ninja",
     "apache-tvm-ffi>=0.1.8",
@@ -23,15 +25,9 @@ requires = [
 build-backend = "build_backend"
 backend-path = ["."]
 
-[tool.setuptools_scm]
-version_scheme = "release-branch-semver"
-local_scheme = "build_utils:get_torch_version"
-write_to = "mate/_version.py"
-write_to_template = '__version__ = "{version}"'
-
 [tool.setuptools]
 include-package-data = false
-py-modules = ["build_backend", "build_utils", "_version"]
+py-modules = ["build_backend", "build_utils"]
 
 
 [tool.mypy]
@@ -56,6 +52,6 @@ where=["."]
 include=["mate*"]
 
 [tool.setuptools.package-data]
-"mate" = ["_version.py"]
+"mate" = ["_build_meta.py"]
 "mate.data" = ["csrc/**", "include/**", "aot/*.so"]
 "mate.data.mutlass" = ["include/**"]

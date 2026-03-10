@@ -3,6 +3,7 @@
 csrc/instantiations/*
 
 mate/_version.py
+mate/_build_meta.py
 mate/data
 
 # vscode
