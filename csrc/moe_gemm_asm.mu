@@ -630,7 +630,7 @@ void ragged_moe_gemm_8bit(const std::tuple<at::Tensor, at::Tensor>&    input_a, 
   args.k          = a.size(1);
   args.num_expert = b.size(0);
 
-  if (args.m == 0) return;
+  if (gemm_early_return(args.m, args.n, args.k, out)) return;
 
   args.quant_tile = std::get<2>(scale_granularity_mnk);
   if (args.quant_tile != 128) {
@@ -746,7 +746,7 @@ std::optional<std::tuple<int64_t, int64_t>> masked_moe_gemm_8bit(
   args.n          = b.size(1);
   args.k          = b.size(2);
 
-  if (max_m == 0) return std::nullopt;
+  if (gemm_early_return(max_m, args.n, args.k, out)) return std::nullopt;
 
   args.quant_tile = std::get<2>(scale_granularity_mnk);
   if (args.quant_tile != 128) {
@@ -861,7 +861,7 @@ void ragged_moe_gemm_16bit(const at::Tensor& a,
   args.k          = a.size(1);
   args.num_expert = b.size(0);
 
-  if (args.m == 0) return;
+  if (gemm_early_return(args.m, args.n, args.k, out)) return;
 
   CHECK_SHAPE(a, args.m, args.k);
   CHECK_SHAPE(b, args.num_expert, args.n, args.k);
@@ -967,7 +967,7 @@ std::optional<std::tuple<int64_t, int64_t>> masked_moe_gemm_16bit(const at::Tens
   args.n          = b.size(1);
   args.k          = b.size(2);
 
-  if (max_m == 0) return std::nullopt;
+  if (gemm_early_return(max_m, args.n, args.k, out)) return std::nullopt;
 
   args.alignment_m     = 0;
   args.expected_m      = expect_tokens;
