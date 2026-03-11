@@ -27,6 +27,7 @@ enum class MoeGemmMode {
   Ragged,
   Masked,
   ByteML_Ragged,
+  KContig
 };  // enum class MoeGemmMode
 
 struct MoeGemmArgs {
@@ -48,8 +49,10 @@ struct MoeGemmArgs {
   int target_mp_count;  // used by masked group gemm kernel selection
 
   size_t stride_m_a;
+  size_t stride_k_a{1};
   size_t stride_batch_a;
   size_t stride_n_b;
+  size_t stride_k_b{1};
   size_t stride_batch_b;
   size_t stride_m_out;
   size_t stride_batch_out;
@@ -99,7 +102,31 @@ struct MoeGemmMubinDispatcher {
     int tile_n     = 256;
     int tile_k     = 128;
 
+    float base_score = 1.0;
+
     int blk_per_mp = 1;
+
+    float estimate(const int nr_groups, const int m,
+                   const int n, const int k, const int nr_mp) const {
+      if (base_score == 0.f) return base_score;
+      int average_group_m = m / nr_groups;
+      int upper_aver_group_m = (double)average_group_m * 1.04;
+      int lower_aver_group_m = (double)average_group_m * 0.96;
+      int deviate_group_m_nr = nr_groups / 3;  // assume that 1/3 of group has lower m and 1/3 has more m.
+      int lower_aver_group_m_tile = mutlass::ceil_div(lower_aver_group_m, tile_m);
+      int upper_aver_group_m_tile = mutlass::ceil_div(upper_aver_group_m, tile_m);
+      int aver_group_m_tile = mutlass::ceil_div(upper_aver_group_m, tile_m);
+      int m_tile = lower_aver_group_m_tile * deviate_group_m_nr +
+          upper_aver_group_m_tile * deviate_group_m_nr +
+          aver_group_m_tile * (nr_groups - deviate_group_m_nr * 2);
+      int n_tile = mutlass::ceil_div(n, tile_n);
+      int wave = mutlass::ceil_div(m_tile * n_tile, nr_mp);
+      float wave_ratio = (float)m * n / ((float)tile_m * tile_n * wave * nr_mp);
+      float normal_score = base_score * wave_ratio;
+      return normal_score;
+      //TODO: consider splitk
+  }
+
   };  // struct Block
 
   struct Config {
@@ -115,17 +142,45 @@ struct MoeGemmMubinDispatcher {
 
   };  // struct Config
 
+  void get_block_tile(const std::vector<Block> &block_map, Config &config, const MoeGemmArgs& args){
+    float best_score = -1.0;
+    const Block* best_block = nullptr;
+    for (auto &block: block_map){
+      float rst = block.estimate(args.num_expert, args.m, args.n, args.k, args.total_mp_count);
+      if (rst > best_score){
+        best_score = rst;
+        best_block = &block;
+      }
+    }
+    if (best_block == nullptr){
+      throw std::runtime_error("No block to find!");
+    }
+    config.block.tile_m = best_block->tile_m;
+    config.block.tile_n = best_block->tile_n;
+    config.block.num_thread = best_block->num_thread;
+    config.block.tile_k = best_block->tile_k;
+    config.block.blk_per_mp = best_block->blk_per_mp;
+    //now use static kernel tile
+  }
+
   Config get_kernel_config(const MoeGemmArgs& args) {
     static std::once_flag                                      group_mode_to_block_map_init_flag;
     static std::unordered_map<MoeGemmMode, std::vector<Block>> group_mode_to_block_map;
 
     // TODO: for new dispatching method
     std::call_once(group_mode_to_block_map_init_flag, [&]() {
-      group_mode_to_block_map[MoeGemmMode::Ragged].push_back({512, 128, 256, 128, 1});
-      group_mode_to_block_map[MoeGemmMode::Ragged].push_back({512, 256, 256, 128, 1});
+      group_mode_to_block_map[MoeGemmMode::Ragged].push_back({512, 128, 256, 128, 1.0, 1});
+      group_mode_to_block_map[MoeGemmMode::Ragged].push_back({512, 256, 256, 128, 1.0, 1});
 
-      group_mode_to_block_map[MoeGemmMode::Masked].push_back({512, 128, 256, 128, 1});
-      group_mode_to_block_map[MoeGemmMode::Masked].push_back({512, 256, 256, 128, 1});
+      group_mode_to_block_map[MoeGemmMode::Masked].push_back({512, 128, 256, 128, 1.0, 1});
+      group_mode_to_block_map[MoeGemmMode::Masked].push_back({512, 256, 256, 128, 1.0, 1});
+
+      group_mode_to_block_map[MoeGemmMode::KContig].push_back({512, 128, 256, 128, 1.0, 1});
+      group_mode_to_block_map[MoeGemmMode::KContig].push_back({512, 256, 256, 128, 1.0, 1});
+
+      group_mode_to_block_map[MoeGemmMode::RaggedPSumLayout].push_back({512, 256, 256, 128, 1.0, 1});
+      group_mode_to_block_map[MoeGemmMode::RaggedPSumLayout].push_back({256, 128, 256, 128, 0.8, 1});
+      group_mode_to_block_map[MoeGemmMode::RaggedPSumLayout].push_back({256, 256, 128, 128, 0.8, 1});
     });
 
     Config config;
@@ -173,7 +228,15 @@ struct MoeGemmMubinDispatcher {
         config.block.tile_m     = 128;
         config.block.num_thread = 256;
       }
-    } else {
+    } else if constexpr (mode == MoeGemmMode::KContig){
+      config.block.tile_m = 256;
+      config.block.tile_n = 256;
+      config.block.num_thread = 512;
+      config.block.tile_k = 128;
+    } else if constexpr (mode == MoeGemmMode::RaggedPSumLayout){
+      get_block_tile(group_mode_to_block_map[MoeGemmMode::RaggedPSumLayout], config, args);
+    }
+      else{
       throw std::runtime_error("MoeGemmMubinDispatcher mode not supported!");
     }
 
@@ -194,8 +257,7 @@ struct MoeGemmMubinDispatcher {
     id.tile_k_byte = moe_gemm_asm_tile_k_to_id.at(config.block.tile_k);
 
     id.b_tmenc = b_tmenc_mode;
-
-    id.a_fsl = static_cast<int>(args.major_scale_a == TensorMajor::MN);
+    id.a_fsl = is_fp8_tensor_type(args.type_a) && static_cast<int>(args.major_scale_a == TensorMajor::MN);
 
     // checking if we have this kernel
     auto res = kernel_map.find(id);
@@ -390,13 +452,42 @@ class MoeGemmAsmKernel {
     Params params;
 
     constexpr int batch = 1;
+    int batch_b = mode == MoeGemmMode::KContig ? 1 : args.num_expert;
 
-    TmeDesc tensor_desc_a(mute::make_tuple(args.k, args.m, batch),
-                          mute::make_tuple(args.stride_m_a, args.stride_batch_a),
+    size_t tme_a_dim0, tme_a_dim1, tme_a_dim2, tme_a_stride0, tme_a_stride1;
+    size_t tme_b_dim0, tme_b_dim1, tme_b_dim2, tme_b_stride0, tme_b_stride1;
+    if (args.major_a == TensorMajor::MN){
+      tme_a_dim0 = args.m;
+      tme_a_dim1 = args.k;
+      tme_a_dim2 = batch;
+      tme_a_stride0 = args.stride_k_a;
+      tme_a_stride1 = args.stride_batch_a;
+    } else{
+      tme_a_dim0 = args.k;
+      tme_a_dim1 = args.m;
+      tme_a_dim2 = batch;
+      tme_a_stride0 = args.stride_m_a;
+      tme_a_stride1 = args.stride_batch_a;
+    }
+    if (args.major_b == TensorMajor::MN){
+      tme_b_dim0 = args.n;
+      tme_b_dim1 = args.k;
+      tme_b_dim2 = batch_b;
+      tme_b_stride0 = args.stride_k_b;
+      tme_b_stride1 = args.stride_batch_b;
+    } else{
+      tme_b_dim0 = args.k;
+      tme_b_dim1 = args.n;
+      tme_b_dim2 = batch_b;
+      tme_b_stride0 = args.stride_n_b;
+      tme_b_stride1 = args.stride_batch_b;
+    }
+    TmeDesc tensor_desc_a(mute::make_tuple(tme_a_dim0, tme_a_dim1, tme_a_dim2),
+                          mute::make_tuple(tme_a_stride0, tme_a_stride1),
                           args.p_a,
                           torch_type_to_tme_type(args.type_a));
-    TmeDesc tensor_desc_b(mute::make_tuple(args.k, args.n, args.num_expert),
-                          mute::make_tuple(args.stride_n_b, args.stride_batch_b),
+    TmeDesc tensor_desc_b(mute::make_tuple(tme_b_dim0, tme_b_dim1, tme_b_dim2),
+                          mute::make_tuple(tme_b_stride0, tme_b_stride1),
                           args.p_b,
                           torch_type_to_tme_type(args.type_b));
 
@@ -415,6 +506,15 @@ class MoeGemmAsmKernel {
       grid_x         = mutlass::ceil_div(args.n, config.block.tile_n);
       grid_y         = gridy_in_group * args.num_expert;
       grid_z         = 1;
+    } else if constexpr (mode == MoeGemmMode::KContig){
+      grid_x         = mutlass::ceil_div(args.n, config.block.tile_n);
+      grid_y         = mutlass::ceil_div(args.m, config.block.tile_m);
+      grid_z         = mutlass::ceil_div(args.k, config.block.tile_k / torch_type_size(args.type_a));
+    } else if constexpr (mode == MoeGemmMode::RaggedPSumLayout){
+      grid_x         = mutlass::ceil_div(args.n, config.block.tile_n);
+      grid_y         = mutlass::ceil_div(args.m, config.block.tile_m) + args.num_expert - 1;
+      grid_z         = 1;
+      gridy_in_group = grid_y;
     } else {
       throw std::runtime_error("Get Unsupported MoeGemmMode!");
     }
@@ -453,6 +553,12 @@ class MoeGemmAsmKernel {
       params.robust_group_idx    = mute::make_robust_desc(static_cast<int*>(args.p_m_indices), args.num_expert).reg;
       params.sync_out_flag_ptr   = static_cast<int32_t*>(args.p_signal);
       params.mask_blky_per_group = gridy_in_group;
+    } else if constexpr (mode == MoeGemmMode::KContig){
+      params.robust_group_idx    = mute::make_robust_desc(static_cast<int*>(args.p_m_indices), args.num_expert).reg;
+      params.beta = 1.0;
+      params.robust_input_z      = mute::make_robust_desc(static_cast<int*>(args.p_d), args.m * args.n * args.num_expert).reg;
+    } else if constexpr (mode == MoeGemmMode::RaggedPSumLayout){
+      params.robust_group_idx    = mute::make_robust_desc(static_cast<int*>(args.p_m_indices), args.num_expert).reg;
     } else {
       throw std::runtime_error("Get Unsupported MoeGemmMode!");
     }
@@ -522,8 +628,8 @@ class MoeGemmAsmKernel {
     params.fast_macro_tile_size_sft = fast_macro_tile_size.shift_right;
 
     if (args.major_a == TensorMajor::MN) {
-      params.tile_a_dim0 = config.block.tile_m / config.num_squad_m / torch_type_size(args.type_a);
-      params.tile_a_dim1 = config.block.tile_k;
+      params.tile_a_dim0 = config.block.tile_m / config.num_squad_m ;
+      params.tile_a_dim1 = config.block.tile_k / torch_type_size(args.type_a);
     } else {
       params.tile_a_dim0 = config.block.tile_k / torch_type_size(args.type_a);
       params.tile_a_dim1 = config.block.tile_m / config.num_squad_m;
@@ -531,8 +637,8 @@ class MoeGemmAsmKernel {
     params.tile_a_dim2 = 1;
 
     if (args.major_b == TensorMajor::MN) {
-      params.tile_b_dim0 = config.block.tile_n / config.num_squad_n / torch_type_size(args.type_b);
-      params.tile_b_dim1 = config.block.tile_k;
+      params.tile_b_dim0 = config.block.tile_n / config.num_squad_n;
+      params.tile_b_dim1 = config.block.tile_k / torch_type_size(args.type_b);
     } else {
       params.tile_b_dim0 = config.block.tile_k / torch_type_size(args.type_b);
       params.tile_b_dim1 = config.block.tile_n / config.num_squad_n;
@@ -822,6 +928,200 @@ std::optional<std::tuple<int64_t, int64_t>> masked_moe_gemm_8bit(
   }
 }
 
+void m_grouped_contig_gemm_8bit(
+    const std::tuple<at::Tensor, at::Tensor>&    input_a,  // (a, scale_a)
+    const std::tuple<at::Tensor, at::Tensor>&    input_b,  // (b, scale_b)
+    const at::Tensor&                            group_m_idx,
+    const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk,
+    at::Tensor&                                  out,
+    const std::string                            major_mode_a,
+    const std::string                            major_mode_b,
+    const std::optional<int64_t>&                num_mp) {
+  const auto& [a, scale_a] = input_a;
+  const auto& [b, scale_b] = input_b;
+
+  CHECK_MP31("m_grouped_contig_gemm_8bit");
+  at::TensorArg targs[]{{a, "a", 0},
+                        {b, "b", 1},
+                        {scale_a, "scale_a", 2},
+                        {scale_b, "scale_b", 3},
+                        {group_m_idx, "group_m_idx", 4},
+                        {out, "out", 5}};
+  at::checkAllSameGPU(__func__, targs);
+
+  TORCH_CHECK(scale_a.stride(-1) == 1 || scale_a.stride(-2) == 1, "m_grouped_contig_gemm_8bit() scale_a must be contiguous")
+  TORCH_CHECK(scale_a.scalar_type() == at::kFloat, "m_grouped_contig_gemm_8bit() scale_a must be float type");
+  TORCH_CHECK(scale_b.scalar_type() == at::kFloat, "m_grouped_contig_gemm_8bit() scale_b must be float type");
+  TORCH_CHECK(is_fp8_tensor_type(a.scalar_type()), "m_grouped_contig_gemm_8bit() a must be fp8 type");
+  TORCH_CHECK(is_fp8_tensor_type(b.scalar_type()), "m_grouped_contig_gemm_8bit() b must be fp8 type");
+
+  at::musa::OptionalMUSAGuard guard(a.device());
+  auto                        dprops = at::musa::getCurrentDeviceProperties();
+
+  mate::moe_gemm::MoeGemmArgs args;
+  args.type_a = a.scalar_type();
+  args.type_b = b.scalar_type();
+  args.type_d = out.scalar_type();
+
+  args.num_expert = group_m_idx.size(0);
+  args.m          = a.size(0);
+  args.n          = major_mode_b[0] == 'K' ? b.size(-2) : b.size(-1);
+  args.k          = a.size(1);
+
+  if (args.m == 0 || args.n == 0 || args.k == 0)
+    return; //do nothing
+
+  args.quant_tile = std::get<2>(scale_granularity_mnk);
+  if (args.quant_tile != 128) {
+    throw std::runtime_error("m_grouped_contig_gemm_8bit() quant_tile (scale_granularity_k) must be 128!");
+  }
+  args.alignment_m     = 0;
+  args.expected_m      = 0;
+  args.total_mp_count  = dprops->multiProcessorCount;
+  args.target_mp_count = num_mp.has_value() ? num_mp.value() : dprops->multiProcessorCount;
+
+  args.stride_m_a       = args.k;
+  args.stride_k_a       = args.m;
+  args.stride_batch_a   = args.m * args.k;
+  args.stride_n_b       = args.k;
+  args.stride_k_b       = args.n;
+  args.stride_batch_b   = args.n * args.k;
+  args.stride_m_out     = args.n;
+  args.stride_batch_out = args.m * args.n;
+
+  args.major_a = TensorMajor::K;
+  args.major_b = major_mode_b[0] == 'K' ? TensorMajor::K : TensorMajor::MN;
+
+  args.quant_mode_a = TensorQuantMode::GROUP;
+  args.quant_mode_b = TensorQuantMode::BLOCK;
+
+  args.major_scale_a = TensorMajor::K;
+  args.major_scale_b = major_mode_b[0] == 'K' ? TensorMajor::K : TensorMajor::MN;
+
+  CHECK_SHAPE(group_m_idx, args.num_expert);
+
+  args.scale_a_m       = scale_a.size(0);
+  args.scale_a_k       = scale_a.size(-1);
+  args.scale_a_nr_elem = args.scale_a_m * args.scale_a_k;
+  args.scale_b_n       = major_mode_b[0] == 'K' ? scale_b.size(-2) : scale_b.size(-1);
+  args.scale_b_k       = major_mode_b[0] == 'K' ? scale_b.size(-1) : scale_b.size(-2);
+  args.scale_b_nr_elem = args.scale_b_n * args.scale_b_k * args.num_expert;
+
+  args.p_a         = a.data_ptr();
+  args.p_b         = b.data_ptr();
+  args.p_d         = out.data_ptr();
+  args.p_scale_a   = scale_a.data_ptr();
+  args.p_scale_b   = scale_b.data_ptr();
+  args.p_m_indices = group_m_idx.data_ptr();
+  args.p_signal    = nullptr;
+
+  musaStream_t stream = at::musa::getCurrentMUSAStream().stream();
+
+  using Kernel                        = mate::moe_gemm::mubin::MoeGemmAsmKernel<mate::moe_gemm::MoeGemmMode::RaggedPSumLayout>;
+  auto [param, config, launch_config] = Kernel::to_underlying_arguments(args, stream);
+  auto kernel                         = Kernel(param, config, launch_config);
+  kernel.run();
+}
+
+void k_grouped_contig_gemm_8bit(
+    const std::tuple<at::Tensor, at::Tensor>&    input_a,  // (a, scale_a)
+    const std::tuple<at::Tensor, at::Tensor>&    input_b,  // (b, scale_b)
+    const at::Tensor&                            group_k_idx,
+    const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk,
+    at::Tensor&                                  out,
+    const std::optional<int64_t>&                num_mp) {
+  const auto& [a, scale_a] = input_a;
+  const auto& [b, scale_b] = input_b;
+
+  CHECK_MP31("k_grouped_contig_gemm_8bit");
+  at::TensorArg targs[]{{a, "a", 0},
+                        {b, "b", 1},
+                        {scale_a, "scale_a", 2},
+                        {scale_b, "scale_b", 3},
+                        {group_k_idx, "group_k_idx", 4},
+                        {out, "out", 5}};
+  at::checkAllSameGPU(__func__, targs);
+
+  CHECK_TENSOR_AND_LAST_DIM_CONTIGUOUS(a, 2);
+  CHECK_TENSOR_AND_LAST_DIM_CONTIGUOUS(b, 2);
+
+  CHECK_TENSOR(scale_a, 2);
+  TORCH_CHECK(scale_a.stride(-1) == 1 || scale_a.stride(-2) == 1, "k_grouped_contig_gemm_8bit() scale_a must be contiguous")
+  CHECK_TENSOR_AND_CONTIGUOUS(scale_b, 2);
+  TORCH_CHECK(scale_a.scalar_type() == at::kFloat, "k_grouped_contig_gemm_8bit() scale_a must be float type");
+  TORCH_CHECK(scale_b.scalar_type() == at::kFloat, "k_grouped_contig_gemm_8bit() scale_b must be float type");
+  TORCH_CHECK(is_fp8_tensor_type(a.scalar_type()), "k_grouped_contig_gemm_8bit() a must be fp8 type");
+  TORCH_CHECK(is_fp8_tensor_type(b.scalar_type()), "k_grouped_contig_gemm_8bit() b must be fp8 type");
+  TORCH_CHECK(out.scalar_type() == at::kFloat, "k_grouped_contig_gemm_8bit() out must be float");
+
+  at::musa::OptionalMUSAGuard guard(a.device());
+  auto                        dprops = at::musa::getCurrentDeviceProperties();
+
+  mate::moe_gemm::MoeGemmArgs args;
+  args.type_a = a.scalar_type();
+  args.type_b = b.scalar_type();
+  args.type_d = out.scalar_type();
+
+  args.num_expert = group_k_idx.size(0);
+  args.m          = a.size(1);
+  args.n          = b.size(1);
+  args.k          = b.size(0);
+
+  if (args.k == 0)
+    return; //do nothing
+
+  args.quant_tile = std::get<2>(scale_granularity_mnk);
+  if (args.quant_tile != 128) {
+    throw std::runtime_error("k_grouped_contig_gemm_8bit() quant_tile (scale_granularity_k) must 128!");
+  }
+  args.alignment_m     = 0;
+  args.expected_m      = 0;
+  args.total_mp_count  = dprops->multiProcessorCount;
+  args.target_mp_count = num_mp.has_value() ? num_mp.value() : dprops->multiProcessorCount;
+
+  args.stride_m_a       = a.stride(1);
+  args.stride_k_a       = a.stride(0);
+  args.stride_batch_a   = args.m * args.k;
+  args.stride_n_b       = b.stride(1);
+  args.stride_k_b       = b.stride(0);
+  args.stride_batch_b   = args.n * args.k;
+  args.stride_m_out     = args.n;
+  args.stride_batch_out = args.m * args.n;
+
+  args.major_a = TensorMajor::MN;
+  args.major_b = TensorMajor::MN;
+
+  args.quant_mode_a = TensorQuantMode::GROUP;
+  args.quant_mode_b = TensorQuantMode::GROUP;
+
+  args.major_scale_a = TensorMajor::MN;
+  args.major_scale_b = TensorMajor::MN;
+
+  CHECK_SHAPE(group_k_idx, args.num_expert);
+
+  args.scale_a_m       = scale_a.size(1);
+  args.scale_a_k       = scale_a.size(0);
+  args.scale_a_nr_elem = scale_a.numel();
+  args.scale_b_n       = scale_b.size(1);
+  args.scale_b_k       = scale_b.size(0);
+  args.scale_b_nr_elem = scale_b.numel();
+
+  args.p_a         = a.data_ptr();
+  args.p_b         = b.data_ptr();
+  args.p_d         = out.data_ptr();
+  args.p_scale_a   = scale_a.data_ptr();
+  args.p_scale_b   = scale_b.data_ptr();
+  args.p_m_indices = group_k_idx.data_ptr();
+  args.p_signal    = nullptr;
+
+  musaStream_t stream = at::musa::getCurrentMUSAStream().stream();
+
+  using Kernel                        = mate::moe_gemm::mubin::MoeGemmAsmKernel<mate::moe_gemm::MoeGemmMode::KContig>;
+  auto [param, config, launch_config] = Kernel::to_underlying_arguments(args, stream);
+  auto kernel                         = Kernel(param, config, launch_config);
+  kernel.run();
+}
+
 void ragged_moe_gemm_16bit(const at::Tensor& a,
                            const at::Tensor& b,
                            const at::Tensor& ragged_tokens_info,  // m_indices, shape: (m, ) or (nump_group, )
@@ -1030,6 +1330,176 @@ std::optional<std::tuple<int64_t, int64_t>> masked_moe_gemm_16bit(const at::Tens
   }
 }
 
+void m_grouped_contig_gemm_16bit(
+    const at::Tensor&    a,
+    const at::Tensor&    b,
+    const at::Tensor&    group_m_idx,
+    at::Tensor&          out,
+    const std::string    major_mode_a,
+    const std::string    major_mode_b,
+    const std::optional<int64_t>&  num_mp) {
+
+  CHECK_MP31("m_grouped_contig_gemm_8bit");
+  at::TensorArg targs[]{{a, "a", 0},
+                        {b, "b", 1},
+                        {group_m_idx, "group_m_idx", 2},
+                        {out, "out", 3}};
+  at::checkAllSameGPU(__func__, targs);
+
+  TORCH_CHECK(is_bf16_or_fp16_tensor_type(a.scalar_type()), "m_grouped_contig_gemm_16bit() a must be bf16 or fp16 type");
+  TORCH_CHECK(is_bf16_or_fp16_tensor_type(b.scalar_type()), "m_grouped_contig_gemm_16bit() b must be bf16 or fp16 type");
+
+  at::musa::OptionalMUSAGuard guard(a.device());
+  auto                        dprops = at::musa::getCurrentDeviceProperties();
+
+  mate::moe_gemm::MoeGemmArgs args;
+  args.type_a = a.scalar_type();
+  args.type_b = b.scalar_type();
+  args.type_d = out.scalar_type();
+
+  args.num_expert = group_m_idx.size(0);
+  args.m          = a.size(0);
+  args.n          = major_mode_b[0] == 'K' ? b.size(-2) : b.size(-1);
+  args.k          = a.size(1);
+
+  if (args.m == 0 || args.n == 0 || args.k == 0)
+    return; //do nothing
+
+  args.quant_tile = 128;
+  args.alignment_m     = 0;
+  args.expected_m      = 0;
+  args.total_mp_count  = dprops->multiProcessorCount;
+  args.target_mp_count = num_mp.has_value() ? num_mp.value() : dprops->multiProcessorCount;
+
+  args.stride_m_a       = args.k;
+  args.stride_k_a       = args.m;
+  args.stride_batch_a   = args.m * args.k;
+  args.stride_n_b       = args.k;
+  args.stride_k_b       = args.n;
+  args.stride_batch_b   = args.n * args.k;
+  args.stride_m_out     = args.n;
+  args.stride_batch_out = args.m * args.n;
+
+  args.major_a = TensorMajor::K;
+  args.major_b = major_mode_b[0] == 'K' ? TensorMajor::K : TensorMajor::MN;
+
+  args.quant_mode_a = TensorQuantMode::NO_QUANT;
+  args.quant_mode_b = TensorQuantMode::NO_QUANT;
+
+  args.major_scale_a = TensorMajor::K;
+  args.major_scale_b = major_mode_b[0] == 'K' ? TensorMajor::K : TensorMajor::MN;
+
+  CHECK_SHAPE(group_m_idx, args.num_expert);
+
+  args.scale_a_m       = 0;
+  args.scale_a_k       = 0;
+  args.scale_a_nr_elem = 0;
+  args.scale_b_n       = 0;
+  args.scale_b_k       = 0;
+  args.scale_b_nr_elem = 0;
+
+  args.p_a         = a.data_ptr();
+  args.p_b         = b.data_ptr();
+  args.p_d         = out.data_ptr();
+  args.p_m_indices = group_m_idx.data_ptr();
+  args.p_scale_a   = nullptr;
+  args.p_scale_b   = nullptr;
+  args.p_signal    = nullptr;
+
+  musaStream_t stream = at::musa::getCurrentMUSAStream().stream();
+
+  using Kernel                        = mate::moe_gemm::mubin::MoeGemmAsmKernel<mate::moe_gemm::MoeGemmMode::RaggedPSumLayout>;
+  auto [param, config, launch_config] = Kernel::to_underlying_arguments(args, stream);
+  auto kernel                         = Kernel(param, config, launch_config);
+  kernel.run();
+}
+
+void k_grouped_contig_gemm_16bit(
+    const at::Tensor&    a,
+    const at::Tensor&    b,
+    const at::Tensor&    group_k_idx,
+    at::Tensor&          out,
+    const std::optional<int64_t>&  num_mp) {
+
+  CHECK_MP31("k_grouped_contig_gemm_16bit");
+  at::TensorArg targs[]{{a, "a", 0},
+                        {b, "b", 1},
+                        {group_k_idx, "group_k_idx", 2},
+                        {out, "out", 3}};
+  at::checkAllSameGPU(__func__, targs);
+
+  CHECK_TENSOR_AND_LAST_DIM_CONTIGUOUS(a, 2);
+  CHECK_TENSOR_AND_LAST_DIM_CONTIGUOUS(b, 2);
+
+  TORCH_CHECK(is_bf16_or_fp16_tensor_type(a.scalar_type()), "k_grouped_contig_gemm_16bit() a must be bf16 or fp16 type");
+  TORCH_CHECK(is_bf16_or_fp16_tensor_type(b.scalar_type()), "k_grouped_contig_gemm_16bit() b must be bf16 or fp16 type");
+  TORCH_CHECK(out.scalar_type() == at::kFloat, "k_grouped_contig_gemm_16bit() out must be float");
+
+  at::musa::OptionalMUSAGuard guard(a.device());
+  auto                        dprops = at::musa::getCurrentDeviceProperties();
+
+  mate::moe_gemm::MoeGemmArgs args;
+  args.type_a = a.scalar_type();
+  args.type_b = b.scalar_type();
+  args.type_d = out.scalar_type();
+
+  args.num_expert = group_k_idx.size(0);
+  args.m          = a.size(1);
+  args.n          = b.size(1);
+  args.k          = b.size(0);
+
+  if (args.k == 0)
+    return; //do nothing
+
+  args.quant_tile = 128;
+  args.alignment_m     = 0;
+  args.expected_m      = 0;
+  args.total_mp_count  = dprops->multiProcessorCount;
+  args.target_mp_count = num_mp.has_value() ? num_mp.value() : dprops->multiProcessorCount;
+
+  args.stride_m_a       = a.stride(1);
+  args.stride_k_a       = a.stride(0);
+  args.stride_batch_a   = args.m * args.k;
+  args.stride_n_b       = b.stride(1);
+  args.stride_k_b       = b.stride(0);
+  args.stride_batch_b   = args.n * args.k;
+  args.stride_m_out     = args.n;
+  args.stride_batch_out = args.m * args.n;
+
+  args.major_a = TensorMajor::MN;
+  args.major_b = TensorMajor::MN;
+
+  args.quant_mode_a = TensorQuantMode::NO_QUANT;
+  args.quant_mode_b = TensorQuantMode::NO_QUANT;
+
+  args.major_scale_a = TensorMajor::MN;
+  args.major_scale_b = TensorMajor::MN;
+
+  CHECK_SHAPE(group_k_idx, args.num_expert);
+
+  args.scale_a_m       = 0;
+  args.scale_a_k       = 0;
+  args.scale_a_nr_elem = 0;
+  args.scale_b_n       = 0;
+  args.scale_b_k       = 0;
+  args.scale_b_nr_elem = 0;
+
+  args.p_a         = a.data_ptr();
+  args.p_b         = b.data_ptr();
+  args.p_d         = out.data_ptr();
+  args.p_m_indices = group_k_idx.data_ptr();
+  args.p_scale_a   = nullptr;
+  args.p_scale_b   = nullptr;
+  args.p_signal    = nullptr;
+
+  musaStream_t stream = at::musa::getCurrentMUSAStream().stream();
+
+  using Kernel                        = mate::moe_gemm::mubin::MoeGemmAsmKernel<mate::moe_gemm::MoeGemmMode::KContig>;
+  auto [param, config, launch_config] = Kernel::to_underlying_arguments(args, stream);
+  auto kernel                         = Kernel(param, config, launch_config);
+  kernel.run();
+}
+
 TORCH_LIBRARY_FRAGMENT(mate, m) {
   m.def(
       "ragged_moe_gemm_16bit("
@@ -1073,11 +1543,57 @@ TORCH_LIBRARY_FRAGMENT(mate, m) {
       "Tensor? signal=None"
       ")"
       "-> ((int, int)?)");
+  m.def(
+      "k_grouped_contig_gemm_8bit("
+      "(Tensor, Tensor) input_a,"
+      "(Tensor, Tensor) input_b,"
+      "Tensor group_k_idx,"
+      "(int, int, int) scale_granularity_mnk,"
+      "Tensor out,"
+      "int? num_mp"
+      ")"
+      "-> ()");
+  m.def(
+      "k_grouped_contig_gemm_16bit("
+      "Tensor a,"
+      "Tensor b,"
+      "Tensor group_k_idx,"
+      "Tensor out,"
+      "int? num_mp"
+      ")"
+      "-> ()");
+  m.def(
+      "m_grouped_contig_gemm_8bit("
+      "(Tensor, Tensor) input_a,"
+      "(Tensor, Tensor) input_b,"
+      "Tensor group_m_idx,"
+      "(int, int, int) scale_granularity_mnk,"
+      "Tensor out,"
+      "str major_mode_a,"
+      "str major_mode_b,"
+      "int? num_mp"
+      ")"
+      "-> ()");
+  m.def(
+      "m_grouped_contig_gemm_16bit("
+      "Tensor a,"
+      "Tensor b,"
+      "Tensor group_m_idx,"
+      "Tensor out,"
+      "str major_mode_a,"
+      "str major_mode_b,"
+      "int? num_mp"
+      ")"
+      "-> ()");
 }
 
 TORCH_LIBRARY_IMPL(mate, PrivateUse1, m) {
   m.impl("ragged_moe_gemm_16bit", &ragged_moe_gemm_16bit);
   m.impl("masked_moe_gemm_16bit", &masked_moe_gemm_16bit);
+  m.impl("k_grouped_contig_gemm_16bit", &k_grouped_contig_gemm_16bit);
+  m.impl("m_grouped_contig_gemm_16bit", &m_grouped_contig_gemm_16bit);
   m.impl("ragged_moe_gemm_8bit", &ragged_moe_gemm_8bit);
   m.impl("masked_moe_gemm_8bit", &masked_moe_gemm_8bit);
+  m.impl("k_grouped_contig_gemm_8bit", &k_grouped_contig_gemm_8bit);
+  m.impl("m_grouped_contig_gemm_8bit", &m_grouped_contig_gemm_8bit);
 }

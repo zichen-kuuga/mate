@@ -113,6 +113,8 @@ inline int torch_type_size(const at::ScalarType scalar_type) {
     return 1;
   } else if (is_bf16_or_fp16_tensor_type(scalar_type)) {
     return 2;
+  } else if (scalar_type == at::kFloat){
+    return 4;
   } else {
     throw std::runtime_error("torch_type_size() get INVALID Input tensor type!");
   }

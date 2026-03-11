@@ -1,11 +1,12 @@
 import torch
 from typing import Tuple, Optional
 from mate.gemm import (
-    ragged_moe_gemm_16bit,
+    ragged_m_moe_gemm_16bit,
     masked_moe_gemm_16bit,
-    ragged_moe_gemm_8bit,
+    ragged_m_moe_gemm_8bit,
     masked_moe_gemm_8bit,
     gemm_fp8_nt_groupwise,
+    ragged_k_moe_gemm_8bit,
 )
 
 
@@ -16,13 +17,11 @@ def m_grouped_bf16_gemm_nt_contiguous(
     m_indices: torch.Tensor,
     alignment_m: int = 128,
 ):
-    ragged_moe_gemm_16bit(
+    ragged_m_moe_gemm_16bit(
         a,
         b,
         m_indices,
         d,
-        use_psum_layout=False,
-        expected_m_for_psum_layout=None,
         alignment_m=alignment_m,
     )
 
@@ -63,7 +62,7 @@ def m_grouped_fp8_gemm_nt_contiguous(
     if not disable_ue8m0_cast:
         raise Exception("m_grouped_fp8_gemm_nt_contiguous UE8M0 cast is not supported!")
 
-    ragged_moe_gemm_8bit(a, b, m_indices, d, recipe, alignment_m=alignment_m)
+    ragged_m_moe_gemm_8bit(a, b, m_indices, d, scale_granularity_mnk=recipe, alignment_m=alignment_m)
 
 
 def m_grouped_fp8_gemm_nt_masked(
@@ -94,6 +93,18 @@ def m_grouped_fp8_gemm_nt_masked(
 
     return res[2:] if enable_overlap else None
 
+def k_grouped_fp8_gemm_tn_contiguous(
+    a: Tuple[torch.Tensor, torch.Tensor],
+    b: Tuple[torch.Tensor, torch.Tensor],
+    d: torch.Tensor,
+    ks: list[int],
+    ks_tensor: torch.Tensor,
+    c: Optional[torch.Tensor] = None,
+    recipe: Optional[Tuple[int, int, int]] = None,
+    compiled_dims: str = "nk",
+):
+    ragged_k_moe_gemm_8bit(a, b, ks_tensor, d, major_a_mode='M', major_b_mode='N', scale_granularity_mnk=recipe)
+    
 
 # legacy deepgemm api
 fp8_m_grouped_gemm_nt_masked = m_grouped_fp8_gemm_nt_masked

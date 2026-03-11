@@ -44,6 +44,7 @@ from deep_gemm import (
     m_grouped_bf16_gemm_nt_masked,
     m_grouped_fp8_gemm_nt_contiguous,
     m_grouped_fp8_gemm_nt_masked,
+    k_grouped_fp8_gemm_tn_contiguous,
     fp8_gemm_nt,
     get_paged_mqa_logits_metadata,
     fp8_paged_mqa_logits,
@@ -59,6 +60,7 @@ The following APIs are currently exposed:
 - `m_grouped_bf16_gemm_nt_masked`
 - `m_grouped_fp8_gemm_nt_contiguous`
 - `m_grouped_fp8_gemm_nt_masked`
+- `k_grouped_fp8_gemm_tn_contiguous`
 - `fp8_gemm_nt`
 - `get_paged_mqa_logits_metadata`
 - `fp8_paged_mqa_logits`
