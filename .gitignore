@@ -9,6 +9,9 @@ mate/data
 # vscode
 .vscode/
 
+# claude
+.claude
+
 # python
 __pycache__/
 

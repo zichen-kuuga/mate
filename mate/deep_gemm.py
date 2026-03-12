@@ -1,6 +1,7 @@
 import torch
 import mate._C  # noqa: F401
 from typing import Tuple, Optional
+from mate.api_logging import mate_api
 from mate.gemm import (
     ragged_m_moe_gemm_16bit,
     masked_moe_gemm_16bit,
@@ -147,6 +148,7 @@ def k_grouped_bf16_gemm_tn_contiguous(
 fp8_m_grouped_gemm_nt_masked = m_grouped_fp8_gemm_nt_masked
 bf16_m_grouped_gemm_nt_masked = m_grouped_bf16_gemm_nt_masked
 
+
 def fp8_gemm_nt(
     a: Tuple[torch.Tensor, torch.Tensor],
     b: Tuple[torch.Tensor, torch.Tensor],
@@ -163,6 +165,7 @@ def fp8_gemm_nt(
     )
 
 
+@mate_api
 def get_paged_mqa_logits_metadata(
     context_lens: torch.Tensor, block_kv: int, num_mps: int = 0
 ) -> torch.Tensor:
@@ -185,6 +188,7 @@ def get_paged_mqa_logits_metadata(
     return torch.ops.mate.get_paged_mqa_logits_metadata(context_lens, block_kv, num_mps)
 
 
+@mate_api
 def fp8_paged_mqa_logits(
     q: torch.Tensor,
     fused_kv_cache: torch.Tensor,
@@ -244,6 +248,8 @@ def fp8_paged_mqa_logits(
         clean_logits,
     )
 
+
+@mate_api
 def fp8_mqa_logits(
     q: torch.Tensor,
     kv: tuple[torch.Tensor, torch.Tensor],

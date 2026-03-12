@@ -110,6 +110,7 @@ def k_grouped_fp8_gemm_tn_contiguous(
 fp8_m_grouped_gemm_nt_masked = m_grouped_fp8_gemm_nt_masked
 bf16_m_grouped_gemm_nt_masked = m_grouped_bf16_gemm_nt_masked
 
+
 def fp8_gemm_nt(
     a: Tuple[torch.Tensor, torch.Tensor],
     b: Tuple[torch.Tensor, torch.Tensor],
@@ -206,6 +207,7 @@ def fp8_paged_mqa_logits(
         max_context_len,
         clean_logits,
     )
+
 
 def fp8_mqa_logits(
     q: torch.Tensor,

@@ -75,7 +75,7 @@ def build_version_string(
     dev_suffix: str = "",
     local_version: Optional[str] = None,
 ) -> tuple[str, str]:
-    """Build full version string with git and torch info.
+    """Build full version string with torch info (git version separate).
 
     Args:
         base_version: Base version from version.txt (e.g., "0.1.2")
@@ -85,8 +85,8 @@ def build_version_string(
 
     Returns:
         Tuple of (full_version, git_version)
-        - full_version: e.g., "0.1.2+g40c8139.torch2.7"
-        - git_version: full git commit hash
+        - full_version: e.g., "0.1.2+torch2.7" (no git commit in package name)
+        - git_version: full git commit hash for CLI display
     """
     version = base_version
 
@@ -94,20 +94,14 @@ def build_version_string(
     if dev_suffix:
         version = f"{version}.dev{dev_suffix}"
 
-    # Get git version (full hash for metadata)
+    # Get git version (full hash for metadata/CLI display)
     git_version = get_git_version(cwd=cwd)
 
-    # Get short commit hash for version string
-    short_commit = get_git_short_commit(cwd=cwd)
-
     # Build local version parts (use '.' as separator per PEP 440)
+    # Note: git commit is NOT included in package name, only torch version
     local_parts = []
 
-    # Add commit id if available
-    if short_commit:
-        local_parts.append(short_commit)
-
-    # Add torch version
+    # Add torch version only (no git commit in package name)
     torch_suffix = get_torch_version_suffix()
     local_parts.append(torch_suffix)
 

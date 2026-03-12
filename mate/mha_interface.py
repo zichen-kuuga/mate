@@ -2,6 +2,7 @@ import torch
 import mate._C  # noqa: F401
 from typing import Optional, Union, Tuple
 
+from mate.api_logging import mate_api
 from .jit.attention.fmha import _fmha_get_metadata as jit_fmha_get_metadata  # noqa: F401
 from .jit.attention.fmha import _fmha_fwd as jit_fmha_fwd  # noqa: F401
 
@@ -500,6 +501,7 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
         )
 
 
+@mate_api
 def flash_attn_varlen_func(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -624,6 +626,7 @@ def flash_attn_varlen_func(
     )
 
 
+@mate_api
 def flash_attn_with_kvcache(
     q: torch.Tensor,
     k_cache: torch.Tensor,

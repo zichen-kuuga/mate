@@ -1,7 +1,9 @@
 import torch
 import mate._C  # noqa: F401
+from mate.api_logging import mate_api
 
 
+@mate_api
 def moe_fused_gate(
     input: torch.Tensor,
     bias: torch.Tensor,

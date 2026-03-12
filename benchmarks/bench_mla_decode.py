@@ -31,13 +31,16 @@ sm_scale = 1 / ((512 + 64) ** 0.5)
 workspace_buffer = torch.empty(128 * 1024 * 1024, device=device, dtype=torch.uint8)
 scheduler_metadata = (workspace_buffer, False)
 
-PerfCfg = namedtuple( "PerfCfg",[
-    "batch_size",
-    "seqlen_q",
-    "seqlen_kv",
-    "nheads_q",
-    "causal",
-])
+PerfCfg = namedtuple(
+    "PerfCfg",
+    [
+        "batch_size",
+        "seqlen_q",
+        "seqlen_kv",
+        "nheads_q",
+        "causal",
+    ],
+)
 
 nheads_kv = 1
 headdim_rope = 64
@@ -46,18 +49,12 @@ has_qv = headdim_rope == 64 and headdim_latent > 64
 page_size = 64
 
 # Perf Configs
-batch_sizes = [30,36]
+batch_sizes = [30, 36]
 seqlen_qs = [[2, 2]]  # [min, max] for varlen
 seqlen_kvs = [int(s * 1024) for s in [4, 5, 5.5]]
 nheads_qs = [64, 128]  # [8, 16, 32, 64, 128]
 causals = [True]
-perf_configs = product(
-    batch_sizes,
-    seqlen_qs,
-    seqlen_kvs,
-    nheads_qs,
-    causals
-)
+perf_configs = product(batch_sizes, seqlen_qs, seqlen_kvs, nheads_qs, causals)
 for conf_idx, cfg in enumerate(PerfCfg(*perf_config) for perf_config in perf_configs):
     batch_size = cfg.batch_size
     seqlen_q = cfg.seqlen_q
@@ -68,7 +65,9 @@ for conf_idx, cfg in enumerate(PerfCfg(*perf_config) for perf_config in perf_con
     cu_seqlens_q = None
     max_seqlen_q = max(seqlen_q) if varlen_q else seqlen_q
     if varlen_q:
-        seqlen_q = torch.randint(seqlen_q[0], seqlen_q[1]+1, (batch_size,), device=device)
+        seqlen_q = torch.randint(
+            seqlen_q[0], seqlen_q[1] + 1, (batch_size,), device=device
+        )
         cu_seqlens_q = (
             torch.nn.functional.pad(torch.cumsum(seqlen_q, dim=0), (1, 0))
             .to(torch.int32)
@@ -81,17 +80,35 @@ for conf_idx, cfg in enumerate(PerfCfg(*perf_config) for perf_config in perf_con
     )
     if varlen_q:
         q_rope = torch.randn(
-            sum(seqlen_q).item(), nheads_q, headdim_rope, dtype=dtype, device=device,
+            sum(seqlen_q).item(),
+            nheads_q,
+            headdim_rope,
+            dtype=dtype,
+            device=device,
         )
         q_latent = torch.randn(
-            sum(seqlen_q).item(), nheads_q, headdim_latent, dtype=dtype, device=device,
+            sum(seqlen_q).item(),
+            nheads_q,
+            headdim_latent,
+            dtype=dtype,
+            device=device,
         )
     else:
         q_rope = torch.randn(
-            batch_size, seqlen_q, nheads_q, headdim_rope, dtype=dtype, device=device,
+            batch_size,
+            seqlen_q,
+            nheads_q,
+            headdim_rope,
+            dtype=dtype,
+            device=device,
         )
         q_latent = torch.randn(
-            batch_size, seqlen_q, nheads_q, headdim_latent, dtype=dtype, device=device,
+            batch_size,
+            seqlen_q,
+            nheads_q,
+            headdim_latent,
+            dtype=dtype,
+            device=device,
         )
     try:
         v_cache = torch.randn(
@@ -131,7 +148,6 @@ for conf_idx, cfg in enumerate(PerfCfg(*perf_config) for perf_config in perf_con
     except torch.OutOfMemoryError:
         continue
 
-
     q = torch.cat([q_latent, q_rope], dim=-1)
     kv = torch.cat([v_cache, k_cache], dim=-1)
 
@@ -141,7 +157,7 @@ for conf_idx, cfg in enumerate(PerfCfg(*perf_config) for perf_config in perf_con
     tile_scheduler_metadata, num_splits = mate.flashmla.get_mla_metadata(
         cache_seqlens, q_seq_per_hk, nheads_kv
     )
-    tile_scheduler_metadata[:,5:] = 0
+    tile_scheduler_metadata[:, 5:] = 0
 
     time.sleep(1)  # to avoid power throttling
 
@@ -192,16 +208,14 @@ for conf_idx, cfg in enumerate(PerfCfg(*perf_config) for perf_config in perf_con
     size_dtype = torch.finfo(dtype).bits // 8  # 2 for fp16/bf16, 4 for fp32
     size_lse = torch.finfo(torch.float32).bits // 8
     total_seqlen_kv = (
-        seqlen_kv * batch_size
-        if cache_seqlens is None
-        else cache_seqlens.sum().item()
+        seqlen_kv * batch_size if cache_seqlens is None else cache_seqlens.sum().item()
     )
     total_seqlen_q = sum(seqlen_q).item() if varlen_q else seqlen_q * batch_size
     # Split-related
     total_num_splits = batch_size + tile_scheduler_metadata.size(0)
     total_combine_splits, total_combine_batchs = 0, 0
     intact_batchs = []
-    for batch_idx in range(len(num_splits)-1):
+    for batch_idx in range(len(num_splits) - 1):
         splits = num_splits[batch_idx + 1] - num_splits[batch_idx]
         total_combine_splits += splits if splits > 1 else 0
         total_combine_batchs += 1 if splits > 1 else 0
@@ -216,37 +230,49 @@ for conf_idx, cfg in enumerate(PerfCfg(*perf_config) for perf_config in perf_con
         total_intact_seqlen_q = seqlen_q * total_intact_batchs
     # mem io for splitkv kernel. Need to handle differently depending on split case.
     mem_io = (
-        total_seqlen_kv * nheads_kv * (headdim_rope + headdim_latent) * size_dtype  # Load K
+        total_seqlen_kv
+        * nheads_kv
+        * (headdim_rope + headdim_latent)
+        * size_dtype  # Load K
         + q_rope.numel() * size_dtype  # Load q_rope
-        + (q_latent.numel() if q_latent is not None else 0) * size_dtype  # Load q_latent
-        + size_dtype * (
+        + (q_latent.numel() if q_latent is not None else 0)
+        * size_dtype  # Load q_latent
+        + size_dtype
+        * (
             max_seqlen_q * nheads_q * headdim_latent * total_combine_splits  # out_accum
             + total_intact_seqlen_q * nheads_q * headdim_latent  # out
         )  # out / out_accum
-        + size_lse * (
+        + size_lse
+        * (
             max_seqlen_q * nheads_q * total_combine_splits  # lse_accum
             + total_intact_seqlen_q * nheads_q  # lse
         )  # lse / lse_accum
     )  # last term is for the output
     if varlen_q:
         flops = (
-            total_seqlen_q * nheads_q # q
-            * seqlen_kv * (headdim_rope + headdim_latent * (2 if has_qv else 1)) # kv
-            * 2 # dtype
+            total_seqlen_q
+            * nheads_q  # q
+            * seqlen_kv
+            * (headdim_rope + headdim_latent * (2 if has_qv else 1))  # kv
+            * 2  # dtype
         )
     else:
         flops = (
-            seqlen_q * nheads_q # q
-            * total_seqlen_kv * (headdim_rope + headdim_latent * (2 if has_qv else 1)) # kv
-            * 2 # dtype
+            seqlen_q
+            * nheads_q  # q
+            * total_seqlen_kv
+            * (headdim_rope + headdim_latent * (2 if has_qv else 1))  # kv
+            * 2  # dtype
         )
     # Get combine mem io
     mem_io_combine = (
-        total_combine_splits * (
+        total_combine_splits
+        * (
             max_seqlen_q * nheads_q * headdim_latent * size_dtype  # out_accum
             + max_seqlen_q * nheads_q * size_lse  # lse_accum
         )  # Read from accum buffers
-        + total_combine_batchs * (
+        + total_combine_batchs
+        * (
             max_seqlen_q * nheads_q * headdim_latent * size_dtype  # out
             + max_seqlen_q * nheads_q * size_lse  # lse
         )  # Write to output & lse
@@ -257,5 +283,7 @@ for conf_idx, cfg in enumerate(PerfCfg(*perf_config) for perf_config in perf_con
         "splitkv-perf": f"{t_splitkv * 1e6:.2f}     {mem_io * 1e-9 / (t_splitkv):.2f}            {flops * 1e-12 / (t_splitkv):.2f}",
         "combine-perf": f"{t_combine * 1e6:05.2f}      {mem_io_combine * 1e-9 / (t_combine):06.2f}            {'N/A'}",
     }
-    print(f"[PERF {conf_idx:02d} {'VarlenQ' if varlen_q else 'FixedQ'}]" + json.dumps(result, indent=2))
-
+    print(
+        f"[PERF {conf_idx:02d} {'VarlenQ' if varlen_q else 'FixedQ'}]"
+        + json.dumps(result, indent=2)
+    )

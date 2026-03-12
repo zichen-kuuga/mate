@@ -121,8 +121,7 @@ inline int torch_type_size(const at::ScalarType scalar_type) {
 }
 
 inline bool gemm_early_return(const int m, const int n, const int k, at::Tensor& out) {
-  if (m == 0 || n == 0)
-    return true;
+  if (m == 0 || n == 0) return true;
   if (k == 0) {
     out.zero_();
     return true;

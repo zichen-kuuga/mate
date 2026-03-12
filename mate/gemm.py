@@ -1,12 +1,14 @@
 import torch
 import mate._C  # noqa: F401
+from mate.api_logging import mate_api
 from mate.testing.utils import ceil_div
 from typing import Tuple, Optional, Literal
 
 
+@mate_api
 def ragged_m_moe_gemm_16bit(
-    input_a: Tuple[torch.Tensor, torch.Tensor],
-    input_b: Tuple[torch.Tensor, torch.Tensor],
+    input_a: torch.Tensor,
+    input_b: torch.Tensor,
     ragged_tokens_info: torch.Tensor,
     out: torch.Tensor,
     gemm_mode: Optional[Literal["per_token", "psum_expert", "per_expert"]] = "per_token",
@@ -89,6 +91,7 @@ def ragged_m_moe_gemm_16bit(
     return out
 
 
+@mate_api
 def masked_moe_gemm_16bit(
     a: torch.Tensor,
     b: torch.Tensor,
@@ -165,6 +168,7 @@ def masked_moe_gemm_16bit(
     return (out, signal, res[0], res[1]) if enable_overlap else out
 
 
+@mate_api
 def ragged_m_moe_gemm_8bit(
     input_a: Tuple[torch.Tensor, torch.Tensor],
     input_b: Tuple[torch.Tensor, torch.Tensor],
@@ -257,6 +261,7 @@ def ragged_m_moe_gemm_8bit(
     return out
 
 
+@mate_api
 def masked_moe_gemm_8bit(
     input_a: Tuple[torch.Tensor, torch.Tensor],
     input_b: Tuple[torch.Tensor, torch.Tensor],
@@ -344,6 +349,7 @@ def masked_moe_gemm_8bit(
 
     return (out, signal, res[0], res[1]) if enable_overlap else out
 
+@mate_api
 def ragged_k_moe_gemm_8bit(
     input_a: Tuple[torch.Tensor, torch.Tensor],
     input_b: Tuple[torch.Tensor, torch.Tensor],
@@ -420,7 +426,7 @@ def ragged_k_moe_gemm_8bit(
     )
 
     return out
-
+@mate_api
 def ragged_k_moe_gemm_16bit(
     input_a: Tuple[torch.Tensor, torch.Tensor],
     input_b: Tuple[torch.Tensor, torch.Tensor],
@@ -485,6 +491,7 @@ def ragged_k_moe_gemm_16bit(
 
     return out
 
+@mate_api
 def bmm_fp8(
     a: torch.Tensor,
     b: torch.Tensor,
@@ -556,6 +563,7 @@ def bmm_fp8(
     )
 
 
+@mate_api
 def bmm_fp16(
     a: torch.Tensor,
     b: torch.Tensor,
@@ -575,6 +583,7 @@ def bmm_fp16(
     return torch.ops.mate.bmm_fp16(a, b, out, backend)
 
 
+@mate_api
 def gemm_fp8_nt_groupwise(
     a: torch.Tensor,
     b: torch.Tensor,

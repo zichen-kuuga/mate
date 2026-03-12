@@ -90,4 +90,3 @@ Run the FP8 grouped GEMM example only:
 ```bash
 python examples/run_deep_gemm.py --example fp8_gemm
 ```
-

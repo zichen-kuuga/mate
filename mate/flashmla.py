@@ -3,8 +3,10 @@ from typing import Optional, Tuple
 import torch
 
 import mate._C  # noqa: F401
+from mate.api_logging import mate_api
 
 
+@mate_api
 def get_mla_metadata(
     cache_seqlens: torch.Tensor,
     num_q_tokens_per_head_k: int,
@@ -49,6 +51,7 @@ def get_mla_metadata(
     )
 
 
+@mate_api
 def flash_mla_with_kvcache(
     q: torch.Tensor,
     k_cache: torch.Tensor,

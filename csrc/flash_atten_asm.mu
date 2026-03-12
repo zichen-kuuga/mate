@@ -660,7 +660,7 @@ std::tuple<at::Tensor, at::Tensor> dispatch_flash_atten_asm(const at::Tensor& q,
 
   args.headdim_v = v.size(3);
 
-  bool is_192_128 = args.headdim_qk == 192 && args.headdim_v == 128;
+  bool is_192_128         = args.headdim_qk == 192 && args.headdim_v == 128;
   bool is_128_128_or_less = args.headdim_qk == args.headdim_v && args.headdim_qk <= 128;
   TORCH_CHECK(is_192_128 || is_128_128_or_less, "HeadDim unsupported!");
 
@@ -772,7 +772,7 @@ std::tuple<at::Tensor, at::Tensor> dispatch_flash_atten_varlen_asm(const at::Ten
 
   args.headdim_v = v.size(2);
 
-  bool is_192_128 = args.headdim_qk == 192 && args.headdim_v == 128;
+  bool is_192_128         = args.headdim_qk == 192 && args.headdim_v == 128;
   bool is_128_128_or_less = args.headdim_qk == args.headdim_v && args.headdim_qk <= 128;
   TORCH_CHECK(is_192_128 || is_128_128_or_less, "HeadDim unsupported!");
   TORCH_CHECK(args.nr_heads >= args.nr_heads_kv,

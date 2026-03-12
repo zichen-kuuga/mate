@@ -7,6 +7,8 @@ from mate.testing.utils import (
     ceil_div,
     group_quantize_fp8,
 )
+
+
 def run_fp8_grouped_gemm_example():
     print("=" * 80)
     print("FP8 grouped GEMM example")
@@ -83,6 +85,7 @@ def run_fp8_grouped_gemm_example():
 
 def main():
     run_fp8_grouped_gemm_example()
+
 
 if __name__ == "__main__":
     main()
