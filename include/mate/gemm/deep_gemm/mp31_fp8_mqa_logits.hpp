@@ -688,6 +688,7 @@ struct Mp31Fp8NonPagedMqaLogits {
             scales_kv[i] = sSFK(i * kKVPack + sfk_lane, _0{}, kv_stage_idx, kv_group_idx);
           }
 
+          warpsquad_commit_batch();
           warpsquad_wait();
 
           pipeline_k.consumer_release(pipe_k_read);

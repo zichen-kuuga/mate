@@ -66,6 +66,9 @@ def _get_tile_m(m: int, head_ratio: int, enable_packgqa: bool = None):
         else enable_packgqa
     )
 
+    assert m is not None
+    assert head_ratio is not None
+
     m = m * head_ratio if enable_packgqa else m
     if m <= 32:
         tile_m = 32

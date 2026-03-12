@@ -845,8 +845,7 @@ std::tuple<at::Tensor, at::Tensor> flash_atten_varlen_asm(const at::Tensor&     
 
   c10::musa::OptionalMUSAGuard guard(q.device());
 
-  bool is_varlen = input_cu_seqlen_q.has_value() || input_cu_seqlen_k.has_value() || max_seqlen_q.has_value() ||
-                   max_seqlen_kv.has_value();
+  bool is_varlen = input_cu_seqlen_q.has_value() || input_cu_seqlen_k.has_value();
 
   if (is_varlen) {
     TORCH_CHECK(input_cu_seqlen_q.has_value(),

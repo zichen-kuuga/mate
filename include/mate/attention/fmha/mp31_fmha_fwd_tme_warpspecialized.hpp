@@ -87,16 +87,15 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
   static constexpr bool UseLSULoadQ = !UseTMELoadQ;
 
   static constexpr bool ForceLSULoadKV = ForceLSULoadKV_ && IsPagedKV;
-  static constexpr bool UseLSULoadK    = ForceLSULoadKV || (!IsPagedKV && HasCuseqlensK) || (!IsPagedKV && HasSequsedK);
+  static constexpr bool UseLSULoadK    = ForceLSULoadKV || (!IsPagedKV && HasCuseqlensK);
   static constexpr bool UseLSULoadV    = ForceLSULoadKV;
 
   static_assert(IsPagedKV || (!IsPagedKV && !ForceLSULoadKV), "ForceLSULoadKV is only supported for paged KV");
   static_assert(!IsPagedKV || (UseLSULoadK && UseLSULoadV) || (!UseLSULoadK && !UseLSULoadV),
                 "KV Load methods must be same if paged KV is enabled!");
-  static_assert(IsPagedKV || (HasCuseqlensK && UseLSULoadK) || (HasSequsedK && UseLSULoadK),
+  static_assert(IsPagedKV || (HasCuseqlensK && UseLSULoadK) || !HasCuseqlensK,
                 "Load K support LSU Only if ragged KV is enabled!");
-  static_assert(IsPagedKV || (HasCuseqlensK && !UseLSULoadV) || (HasSequsedK && !UseLSULoadV),
-                "Load V support TME Only if ragged KV is enabled!");
+  static_assert(IsPagedKV || !UseLSULoadV, "Load V support TME Only if paged kv is disabled!");
 
   static constexpr int NumProducerThreads =
       UseLSULoadQ || UseLSULoadK || UseLSULoadV ? mutlass::NumThreadsPerWarpSquad : mutlass::NumThreadsPerWarp;
@@ -870,6 +869,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       // MMA QK
       mute::gemm(tiled_mma_qk, tSrQ, tSrK(_, _, _, smem_pipe_read_k.index()), acc_qk);
 
+      warpsquad_commit_batch();
       warpsquad_wait();
 
       pipeline_k.consumer_release(smem_pipe_read_k);
@@ -977,6 +977,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       pipeline_v.consumer_wait(smem_pipe_read_v);
       mute::gemm(tiled_mma_pv, tOrP, tOrV(_, _, _, smem_pipe_read_v.index()), acc_pv);
 
+      warpsquad_commit_batch();
       warpsquad_wait();
       pipeline_v.consumer_release(smem_pipe_read_v);
       ++smem_pipe_read_v;
@@ -994,6 +995,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
         // MMA QK
         mute::gemm(tiled_mma_qk, tSrQ, tSrK(_, _, _, smem_pipe_read_k.index()), acc_qk);
 
+        warpsquad_commit_batch();
         warpsquad_wait();
         pipeline_k.consumer_release(smem_pipe_read_k);
         ++smem_pipe_read_k;
@@ -1021,6 +1023,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
         // MMA PV
         mute::gemm(tiled_mma_pv, tOrP, tOrV(_, _, _, smem_pipe_read_v.index()), acc_pv);
 
+        warpsquad_commit_batch();
         warpsquad_wait();
         pipeline_v.consumer_release(smem_pipe_read_v);
         ++smem_pipe_read_v;

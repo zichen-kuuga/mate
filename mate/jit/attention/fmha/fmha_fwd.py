@@ -513,7 +513,7 @@ def _fmha_fwd(
     )
 
     if out is None:
-        out = torch.zeros(
+        out = torch.empty(
             *q_batch_seqlen_shape,
             num_head,
             head_dim_v,
@@ -526,7 +526,7 @@ def _fmha_fwd(
         assert out.device == q.device
 
     if lse is None:
-        lse = torch.zeros(lse_shape, dtype=torch.float32, device=q.device)
+        lse = torch.empty(lse_shape, dtype=torch.float32, device=q.device)
     else:
         assert lse.shape == lse_shape
         assert lse.dtype == torch.float32

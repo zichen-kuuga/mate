@@ -508,6 +508,7 @@ struct Mp31Fp8PagedMqaLogits {
           scales_kv[i] = sSFK(i * 16 + thread_idx_in_warp_squad / 8, _0{}, kv_stage_idx, kv_group_idx);
         }
 
+        warpsquad_commit_batch();
         warpsquad_wait();
 
         pipeline_k.consumer_release(pipeline_k_consumer_state);

@@ -19,7 +19,6 @@ def _check_valid_asm_input(
     seqused_k,
     window_size,
     learnable_sink,
-    num_splits,
 ):
     enable_mubin = True
 
@@ -55,7 +54,8 @@ def _check_valid_asm_input(
 
     enable_mubin &= learnable_sink is None
 
-    enable_mubin &= num_splits <= 0
+    if not enable_mubin:
+        return enable_mubin
 
     if q.dim() == 3:
         total_seq_q, nr_heads, headdim_qk = q.shape
@@ -137,10 +137,6 @@ def _flash_attn_forward(
     ]
     rotary_cos, rotary_sin = [maybe_contiguous(x) for x in (rotary_cos, rotary_sin)]
     seqlens_rotary = maybe_contiguous(seqlens_rotary)
-
-    # FIXME: Tmp disable split
-    num_splits = -1
-    scheduler_metadata = None
 
     out, softmax_lse, *rest = jit_fmha_fwd(
         q=q,
@@ -261,6 +257,14 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
         return_softmax_lse: bool = False,
         backend: str = "auto",  # "auto", "mutlass", "mubin"
     ):
+        assert qv is None, "qv parameter is not supported yet"
+        assert q_descale is None, "q_descale parameter is not supported yet"
+        assert k_descale is None, "k_descale parameter is not supported yet"
+        assert v_descale is None, "v_descale parameter is not supported yet"
+        assert attention_chunk == 0, "attention_chunk parameter is not supported yet"
+        assert softcap == 0.0, "softcap parameter is not supported yet"
+        assert deterministic is False, "deterministic parameter is not supported yet"
+
         select_backend = backend
         if select_backend == "auto":
             enable_mubin = _check_valid_asm_input(
@@ -275,13 +279,14 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
                 seqused_k=seqused_k,
                 window_size=window_size,
                 learnable_sink=learnable_sink,
-                num_splits=num_splits,
             )
 
             if enable_mubin:
                 select_backend = "mubin"
             else:
                 select_backend = "mutlass"
+
+            # assert not enable_mubin
 
         if softmax_scale is None:
             softmax_scale = (q.shape[-1] + (qv.shape[-1] if qv is not None else 0)) ** (
@@ -327,22 +332,16 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
             )
 
         elif select_backend == "mubin":
-            is_varlen = (
-                cu_seqlens_q is not None
-                or cu_seqlens_k is not None
-                or max_seqlen_k is not None
-                or max_seqlen_q is not None
-                or seqused_q is not None
-                or seqused_k is not None
-            )
+            is_varlen = cu_seqlens_q is not None and cu_seqlens_k is not None
 
             window_size_left, window_size_right = window_size
+            assert seqused_q is None
+            assert seqused_k is None
+
             assert window_size_left is None or window_size_left < 0
             assert window_size_right is None or window_size_right < 0
 
             assert learnable_sink is None
-
-            assert num_splits <= 0
 
             if is_varlen:
                 assert cu_seqlens_q is not None
@@ -595,6 +594,14 @@ def flash_attn_varlen_func(
         * The log sum exp value, shape ``(nheads, total_q)``
     """
 
+    assert qv is None, "qv parameter is not supported yet"
+    assert q_descale is None, "q_descale parameter is not supported yet"
+    assert k_descale is None, "k_descale parameter is not supported yet"
+    assert v_descale is None, "v_descale parameter is not supported yet"
+    assert attention_chunk == 0, "attention_chunk parameter is not supported yet"
+    assert softcap == 0.0, "softcap parameter is not supported yet"
+    assert deterministic is False, "deterministic parameter is not supported yet"
+
     return FlashAttnVarlenFunc.apply(
         q,
         k,
@@ -754,6 +761,21 @@ def flash_attn_with_kvcache(
           or ``(nheads, total_q)`` if cu_seqlens_q is not None
 
     """
+    # unsupport cases
+    assert k is None, "k parameter is not supported yet"
+    assert v is None, "v parameter is not supported yet"
+    assert rotary_cos is None, "rotary_cos parameter is not supported yet"
+    assert rotary_sin is None, "rotary_sin parameter is not supported yet"
+    assert cache_batch_idx is None, "cache_batch_idx parameter is not supported yet"
+    assert cache_leftpad is None, "cache_leftpad parameter is not supported yet"
+    assert cu_seqlens_k_new is None, "cu_seqlens_k_new parameter is not supported yet"
+    assert rotary_seqlens is None, "rotary_seqlens parameter is not supported yet"
+    assert q_descale is None, "q_descale parameter is not supported yet"
+    assert k_descale is None, "k_descale parameter is not supported yet"
+    assert v_descale is None, "v_descale parameter is not supported yet"
+    assert attention_chunk == 0, "attention_chunk parameter is not supported yet"
+    assert softcap == 0.0, "softcap parameter is not supported yet"
+
     assert k_cache.stride(-1) == 1, "k_cache must have contiguous last dimension"
     assert v_cache.stride(-1) == 1, "v_cache must have contiguous last dimension"
     if softmax_scale is None:
@@ -817,12 +839,15 @@ def get_scheduler_metadata(
     num_heads_q,
     num_heads_kv,
     headdim,
-    cache_seqlens: torch.Tensor,
+    seqused_q: Optional[torch.Tensor] = None,
+    seqused_k: Optional[torch.Tensor] = None,
     qkv_dtype=torch.bfloat16,
     headdim_v=None,
     cu_seqlens_q: Optional[torch.Tensor] = None,
+    cu_seqlens_k: Optional[torch.Tensor] = None,
     cu_seqlens_k_new: Optional[torch.Tensor] = None,
     cache_leftpad: Optional[torch.Tensor] = None,
+    page_size=None,
     max_seqlen_k_new=0,
     causal=False,
     window_size=(-1, -1),  # -1 means infinite context window
@@ -832,21 +857,31 @@ def get_scheduler_metadata(
     pack_gqa=None,  # Can be tuned for speed
     mp_margin=0,  # Can be tuned if some MPs are used for communication):
 ):
-    cache_seqlens = maybe_contiguous(cache_seqlens)
+    # unsupport cases
+    assert cu_seqlens_k_new is None, "cu_seqlens_k_new is not supported yet"
+    assert cache_leftpad is None, "cache_leftpad is not supported yet"
+    assert max_seqlen_k_new == 0 or max_seqlen_k_new is None, (
+        "max_seqlen_k_new > 0 is not supported yet"
+    )
+    assert attention_chunk == 0, "attention_chunk != 0 is not supported yet"
+    assert has_softcap is False, "softcap != 0 is not supported yet"
+
+    seqused_q = maybe_contiguous(seqused_q)
+    seqused_k = maybe_contiguous(seqused_k)
     if headdim_v is None:
         headdim_v = headdim
     scheduler_metadata = jit_fmha_get_metadata(
-        batch_size,
-        max_seqlen_q,
-        max_seqlen_k,
-        num_heads_q,
-        num_heads_kv,
-        headdim,
-        headdim_v,
-        cu_seqlens_q,
-        cu_seqlens_k=None,
-        seqused_q=None,
-        seqused_k=cache_seqlens,
+        batch_size=batch_size,
+        max_seqlen_q=max_seqlen_q,
+        max_seqlen_k=max_seqlen_k,
+        num_heads_q=num_heads_q,
+        num_heads_kv=num_heads_kv,
+        headdim=headdim,
+        headdim_v=headdim_v,
+        cu_seqlens_q=cu_seqlens_q,
+        cu_seqlens_k=cu_seqlens_k,
+        seqused_q=seqused_q,
+        seqused_k=seqused_k,
         causal=causal,
         num_splits=num_splits,
         packgqa=pack_gqa,

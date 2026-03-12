@@ -8,16 +8,219 @@ from typing import Optional, Tuple
 from .utils import ceil_div
 
 
-def gen_padding_mask_from_seqlens(seqlen, batch_size, device="musa"):
+def _get_seqlen(batch_idx, seqused, cu_seqlens, seqlen):
+    if seqused is not None:
+        return seqused[batch_idx]
+
+    if cu_seqlens is not None:
+        return cu_seqlens[batch_idx + 1] - cu_seqlens[batch_idx]
+
+    return seqlen
+
+
+def mask_unused(out, seqused):
+    if seqused is None:
+        return out
+
+    assert out.shape[0] == seqused.shape[0]
+
+    batch_size = out.shape[0]
+    for b in range(batch_size):
+        out[b, seqused[b] :, :, :] = 0.0
+
+    return out
+
+
+def gen_seqlen_data(seqlens, device):
+    assert len(seqlens) > 0
+
+    is_used_seqlen = len(seqlens[0]) == 4
+    if is_used_seqlen:
+        assert all([len(s) == 4 for s in seqlens])
+    else:
+        assert all([len(s) == 2 for s in seqlens])
+
+    seqused_q = None
+    seqused_k = None
+
+    seqlen_q = [s[0] for s in seqlens]
+    cu_seqlens_q = torch.tensor(
+        [0] + seqlen_q, dtype=torch.int32, device=device
+    ).cumsum(dim=0, dtype=torch.int32)
+
+    seqlen_k = [s[1] for s in seqlens]
+    cu_seqlens_k = torch.tensor(
+        [0] + seqlen_k, dtype=torch.int32, device=device
+    ).cumsum(dim=0, dtype=torch.int32)
+
+    if is_used_seqlen:
+        used_q_ = [s[2] for s in seqlens]
+        invalid_used_q = all([s == -1 for s in used_q_])
+        if not invalid_used_q:
+            used_q = list(
+                map(
+                    lambda x: min(x[0], x[1]) if x[1] >= 0 else x[0],
+                    zip(seqlen_q, used_q_),
+                )
+            )
+            seqused_q = torch.tensor(used_q, dtype=torch.int32, device=device)
+
+        used_k_ = [s[3] for s in seqlens]
+        invalid_used_k = all([s == -1 for s in used_k_])
+        if not invalid_used_k:
+            used_k = list(
+                map(
+                    lambda x: min(x[0], x[1]) if x[1] >= 0 else x[0],
+                    zip(seqlen_k, used_k_),
+                )
+            )
+            seqused_k = torch.tensor(used_k, dtype=torch.int32, device=device)
+
+    return seqlen_q, seqlen_k, cu_seqlens_q, cu_seqlens_k, seqused_q, seqused_k
+
+
+def gen_padding_mask_from_seqlens(seqlen, batch_size, seqused=None, device="musa"):
     max_seqlen = max(seqlen)
     lengths = torch.tensor(seqlen, dtype=torch.int32, device=device).reshape(
         batch_size, 1
     )
+    if seqused is not None:
+        lengths = torch.min(lengths, seqused.reshape(batch_size, 1))
+
     padding_mask = (
         repeat(torch.arange(max_seqlen, device=device), "s -> b s", b=batch_size)
         < lengths
     )
     return padding_mask
+
+
+def gen_input_tensor(
+    batch_size,
+    seqlens,
+    num_head,
+    headdim,
+    use_cu_seqlens,
+    datatype,
+    device,
+    randop=torch.randn,
+):
+    data = None
+    cu_seqlens = None
+    seqused = None
+
+    if isinstance(seqlens, int):
+        # bshd
+        data = randop(
+            batch_size, seqlens, num_head, headdim, device=device, dtype=datatype
+        )
+
+    elif isinstance(seqlens, list):
+        # use cu_seqlen/seqused
+        if use_cu_seqlens:
+            total_seqlen = sum(seqlens)
+            data = randop(
+                total_seqlen, num_head, headdim, device=device, dtype=datatype
+            )
+            cu_seqlens = torch.tensor(
+                [0] + seqlens, dtype=torch.int32, device=device
+            ).cumsum(dim=0, dtype=torch.int32)
+        else:
+            data = randop(
+                batch_size, seqlens, num_head, headdim, device=device, dtype=datatype
+            )
+            seqused = torch.tensor(seqlens, dtype=torch.int32, device=device)
+    else:
+        raise TypeError(f"seqlens must be either int or list, got {type(seqlens)}")
+
+    return data, cu_seqlens, seqused
+
+
+def gen_page_table(num_page, batch_size, device, mode="fa"):
+    assert num_page % batch_size == 0
+    page_per_batch = num_page // batch_size
+
+    page_table = None
+    if mode == "fa":
+        page_table = rearrange(
+            torch.randperm(num_page, dtype=torch.int32, device=device),
+            "(b p) -> b p",
+            b=batch_size,
+        )
+    elif mode == "arange":
+        page_table = repeat(
+            torch.arange(page_per_batch, dtype=torch.int32, device=device),
+            "p -> b p",
+            b=batch_size,
+        )
+    else:
+        raise ValueError(f"Unsupported mode: {mode}")
+
+    return page_table
+
+
+def gen_kvcache_tensor(
+    num_page,
+    page_size,
+    batch_size,
+    max_seqlen_kv,
+    head_kv,
+    headdim_vo,
+    datatype,
+    device,
+    page_mode="fa",
+    init_page_table=None,
+):
+    assert max_seqlen_kv // page_size == 0
+
+    min_page_per_batch = max_seqlen_kv // page_size
+    min_page = min_page_per_batch * batch_size
+
+    assert num_page >= min_page
+
+    k_paged, _, _ = gen_input_tensor(
+        batch_size=num_page,
+        seqlens=page_size,
+        num_head=head_kv,
+        headdim=headdim_vo,
+        use_cu_seqlens=False,
+        datatype=datatype,
+        device=device,
+        randop=torch.randn,
+    )
+    v_paged, _, _ = gen_input_tensor(
+        batch_size=num_page,
+        seqlens=page_size,
+        num_head=head_kv,
+        headdim=headdim_vo,
+        use_cu_seqlens=False,
+        datatype=datatype,
+        device=device,
+        randop=torch.randn,
+    )
+    page_table = (
+        gen_page_table(
+            num_page=num_page, batch_size=batch_size, device=device, mode=page_mode
+        )
+        if init_page_table is None
+        else init_page_table
+    )
+
+    assert page_table.shape[0] == batch_size
+    assert page_table.shape[1] >= min_page_per_batch
+
+    k = rearrange(
+        k_paged[page_table.flatten()],
+        "(b p) ps ... -> b (p ps) ...",
+        b=batch_size,
+    )[:, :max_seqlen_kv]
+
+    v = rearrange(
+        v_paged[page_table.flatten()],
+        "(b p) ps ... -> b (p ps) ...",
+        b=batch_size,
+    )[:, :max_seqlen_kv]
+
+    return k_paged, v_paged, page_table, k, v
 
 
 def _mask_score(
@@ -34,24 +237,20 @@ def _mask_score(
         and seqused_q is None
         and seqused_k is None
     ):
-        return score
+        return score[batch_idx], score.shape[2], score.shape[3]
 
-    assert not (cu_seqlens_q is not None and seqused_q is not None)
-    assert not (cu_seqlens_k is not None and seqused_k is not None)
-
-    if cu_seqlens_q is not None:
-        seqlen_q = cu_seqlens_q[batch_idx + 1] - cu_seqlens_q[batch_idx]
-    elif seqused_q is not None:
-        seqlen_q = seqused_q[batch_idx]
-    else:
-        seqlen_q = score.shape[2]
-
-    if cu_seqlens_k is not None:
-        seqlen_k = cu_seqlens_k[batch_idx + 1] - cu_seqlens_k[batch_idx]
-    elif seqused_k is not None:
-        seqlen_k = seqused_k[batch_idx]
-    else:
-        seqlen_k = score.shape[3]
+    seqlen_q = _get_seqlen(
+        batch_idx=batch_idx,
+        seqused=seqused_q,
+        cu_seqlens=cu_seqlens_q,
+        seqlen=score.shape[2],
+    )
+    seqlen_k = _get_seqlen(
+        batch_idx=batch_idx,
+        seqused=seqused_k,
+        cu_seqlens=cu_seqlens_k,
+        seqlen=score.shape[3],
+    )
 
     return score[batch_idx, :, :seqlen_q, :seqlen_k], seqlen_q, seqlen_k
 
@@ -435,16 +634,6 @@ def attention_ref(
         output.masked_fill_(rearrange(~query_padding_mask, "b s -> b s 1 1"), 0.0)
 
     return output.to(dtype=dtype_og), attention.to(dtype=dtype_og), scores
-
-
-def _get_seqlen(batch_idx, seqused, cu_seqlens, seqlen):
-    if seqused is not None:
-        return seqused[batch_idx]
-
-    if cu_seqlens is not None:
-        return cu_seqlens[batch_idx + 1] - cu_seqlens[batch_idx]
-
-    return seqlen
 
 
 def attention_accum_ref(

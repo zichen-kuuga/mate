@@ -50,7 +50,7 @@ page_size = 64
 
 # Perf Config
 batch_size = 56
-seqlens_q = [[4096 for _ in range(batch_size)]]
+seqlens_q = [[1 for _ in range(batch_size)]]
 head_q = [64]
 seqlens_kv = [[4096 for _ in range(batch_size)]]
 head_kv = [4]
@@ -99,10 +99,8 @@ for conf_idx, cfg in enumerate(PerfCfg(*perf_config) for perf_config in perf_con
     is_local = False
     is_paged_kv = page_size is not None
 
-    # TODO: verbose warning for unsupported cases
-    if is_varlen_q and (is_paged_kv or is_varlen_kv):
+    if is_varlen_q and is_paged_kv:
         if len(seqlen_q) != len(seqlen_kv):
-            # print(f"Get Q Len: {len(seqlen_q)} KV Len: {len(seqlen_kv)}!")
             continue
 
     # TODO: FP8
@@ -112,6 +110,7 @@ for conf_idx, cfg in enumerate(PerfCfg(*perf_config) for perf_config in perf_con
 
     # gen Q data
     max_seqlen_q = max(seqlen_q)
+    cu_seqlens_q = None
     if is_varlen_q:
         q = torch.randn(
             batch_size,
@@ -137,6 +136,7 @@ for conf_idx, cfg in enumerate(PerfCfg(*perf_config) for perf_config in perf_con
 
     # gen KV data
     max_seqlen_kv = max(seqlen_kv)
+    seqused_k = None
     if is_paged_kv:
         (
             k,
@@ -191,14 +191,17 @@ for conf_idx, cfg in enumerate(PerfCfg(*perf_config) for perf_config in perf_con
         num_heads_q=head_q,
         num_heads_kv=head_kv,
         headdim=headdim_qk,
-        cache_seqlens=seqused_k,
+        seqused_q=None,
+        seqused_k=seqused_k,
         headdim_v=headdim_vo,
+        qkv_dtype=dtype,
         cu_seqlens_q=cu_seqlens_q,
+        cu_seqlens_k=None,
         cu_seqlens_k_new=None,
         cache_leftpad=None,
         max_seqlen_k_new=None,
         causal=is_causal,
-        window_size=(-1, -1),
+        window_size=window_size,
         attention_chunk=0,
         has_softcap=False,
         num_splits=num_splits,
@@ -211,7 +214,7 @@ for conf_idx, cfg in enumerate(PerfCfg(*perf_config) for perf_config in perf_con
 
     def fn():
         return flash_attn_with_kvcache(
-            q=q if not varlen_q else q_unpad,
+            q=q if not is_varlen_q else q_unpad,
             k_cache=k if not is_paged_kv else k_paged,
             v_cache=v if not is_paged_kv else v_paged,
             k=None,
@@ -270,7 +273,7 @@ for conf_idx, cfg in enumerate(PerfCfg(*perf_config) for perf_config in perf_con
     elif is_local:
         bench_avg_seqlens_kv = []
         for b in range(batch_size):
-            row_idx = torch.arange(seqlen_q[b], device="musa")
+            row_idx = torch.arange(seqlen_q[b])
             col_left = torch.maximum(
                 row_idx + seqlen_kv[b] - seqlen_q[b] - window_size[0], torch.tensor(0)
             )
@@ -307,7 +310,7 @@ for conf_idx, cfg in enumerate(PerfCfg(*perf_config) for perf_config in perf_con
     # print(f"SeqlenQ: {seqlen_q}")
     # print(f"SeqlenKV: {seqlen_kv}")
     print(
-        f"BatchSize: {batch_size} TotalSeqlenQ: {sum(seqlen_q)} MaxSeqlenQ: {max(seqlen_q)} HeadQ: {head_q} HeadDimQK: {headdim_qk} TotalSeqlenKV: {sum(seqlen_kv)} MaxSeqlenQ: {max(seqlen_q)} HeadKV: {head_kv} HeadDimVO: {headdim_vo}"
+        f"BatchSize: {batch_size} TotalSeqlenQ: {sum(seqlen_q)} MaxSeqlenQ: {max(seqlen_q)} HeadQ: {head_q} HeadDimQK: {headdim_qk} TotalSeqlenKV: {sum(seqlen_kv)} MaxSeqlenKV: {max(seqlen_kv)} HeadKV: {head_kv} HeadDimVO: {headdim_vo}"
     )
     print(f"Time (ms): {t * 1000}")
     print(f"FLOP: {flops}")

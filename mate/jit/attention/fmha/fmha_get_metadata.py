@@ -102,8 +102,8 @@ _create_aot_metadata_set()
 
 def _fmha_get_metadata(
     batch_size: int,
-    max_seqlen_q: Optional[int],
-    max_seqlen_k: Optional[int],
+    max_seqlen_q: int,
+    max_seqlen_k: int,
     num_heads_q: int,
     num_heads_kv: int,
     headdim: int,
