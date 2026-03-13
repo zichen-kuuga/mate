@@ -125,7 +125,7 @@ def ref_fp8_paged_mqa_logits(
     return logits
 
 
-@pytest.mark.parametrize("batch_size, next_n", [(64, 1), (64, 2), (128, 1)])
+@pytest.mark.parametrize("batch_size, next_n", [(64, 1), (64, 4), (64, 2), (128, 1)])
 @pytest.mark.parametrize("avg_kv", [8192, 32768])
 @pytest.mark.parametrize("is_context_lens_2d", [False, True])
 def test_paged_mqa_logits(batch_size, next_n, avg_kv, is_context_lens_2d):

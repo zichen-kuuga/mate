@@ -48,6 +48,15 @@ void mpxx_clean_logits(const torch::Tensor&                logits,
         cu_seq_len_k_start.has_value() ? static_cast<uint32_t*>(cu_seq_len_k_start.value().data_ptr()) : nullptr,
         static_cast<uint32_t*>(cu_seq_len_k_end.data_ptr()),
         logits.data_ptr<float>());
+  } else if (next_n == 4) {
+    constexpr int kNextN = 4;
+    mate::deep_gemm::mpxx_clean_logits<kNextN, BLOCK_KV, NUM_WARPS><<<num_mps, NUM_WARPS * 32, SMEM_SIZE, stream>>>(
+        seq_len,
+        seq_len_kv,
+        stride_kv,
+        cu_seq_len_k_start.has_value() ? static_cast<uint32_t*>(cu_seq_len_k_start.value().data_ptr()) : nullptr,
+        static_cast<uint32_t*>(cu_seq_len_k_end.data_ptr()),
+        logits.data_ptr<float>());
   }
 
   MATE_MUSA_RUNTIME_CHECK(musaGetLastError());
@@ -68,7 +77,9 @@ torch::Tensor get_paged_mqa_logits_metadata(const torch::Tensor& context_lens, i
   const int  next_n             = is_context_lens_2d ? static_cast<int>(context_lens.size(1)) : 1;
 
   TORCH_CHECK(
-      !is_context_lens_2d || next_n == 1 || next_n == 2, "2D context_lens: next_n must be 1 or 2, got ", next_n);
+      !is_context_lens_2d || next_n == 1 || next_n == 2 || next_n == 4,
+      "2D context_lens: next_n must be 1, 2 or 4, got ",
+      next_n);
 
   auto dprops = at::musa::getCurrentDeviceProperties();
   num_mps     = num_mps <= 0 ? dprops->multiProcessorCount : num_mps;
@@ -99,8 +110,10 @@ torch::Tensor get_paged_mqa_logits_metadata(const torch::Tensor& context_lens, i
   auto dispatch_next_n = [&](auto AlignedBatchSizeTag, auto IsContextLens2DTag) {
     if (next_n == 1) {
       launch(AlignedBatchSizeTag, IsContextLens2DTag, mute::_1{});
-    } else {
+    } else if (next_n == 2) {
       launch(AlignedBatchSizeTag, IsContextLens2DTag, mute::_2{});
+    } else {
+      launch(AlignedBatchSizeTag, IsContextLens2DTag, mute::_4{});
     }
   };
 
@@ -174,7 +187,7 @@ torch::Tensor fp8_paged_mqa_logits(const torch::Tensor& q,
   TORCH_CHECK(schedule_meta_size == num_mps + 1 && meta_info_size == 2);
 
   TORCH_CHECK(q.is_contiguous());
-  TORCH_CHECK(next_n == 1 or next_n == 2);
+  TORCH_CHECK(next_n == 1 or next_n == 2 or next_n == 4);
   TORCH_CHECK(block_kv == 64);
   TORCH_CHECK(num_heads == 32 || num_heads == 64, "Unsupported num_heads=", num_heads);
   TORCH_CHECK(kv_cache_stride_bytes % sizeof(float) == 0);
@@ -301,8 +314,10 @@ torch::Tensor fp8_paged_mqa_logits(const torch::Tensor& q,
     dispatch_is_2d(mute::_1{});
   } else if (next_n == 2) {
     dispatch_is_2d(mute::_2{});
+  } else if (next_n == 4) {
+    dispatch_is_2d(mute::_4{});
   } else {
-    TORCH_CHECK(false, "Unsupported next_n=", next_n, " (supported: 1/2)");
+    TORCH_CHECK(false, "Unsupported next_n=", next_n, " (supported: 1/2/4)");
   }
 
   if (clean_logits) {
