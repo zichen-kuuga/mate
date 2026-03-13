@@ -1,10 +1,6 @@
 import tvm_ffi.cpp  # noqa: F401
 
-from jit.attention.fmha import (
-    gen_fmha_metadata_aot,
-    gen_fmha_fwd_aot,
-    gen_fmha_fwd_combine_aot,
-)
+from jit.attention.fmha import gen_fmha_aot
 from jit import env as jit_env
 
 from jinja2 import Template
@@ -33,7 +29,9 @@ TVM_FFI_DLL_EXPORT_TYPED_FUNC({{func_name}}, {{func_name}});
 
 
 def compile_and_package_aot(
-    output_dir: Path, build_dir: Path, project_root: Path, aot_level: int
+    output_dir: Path,
+    build_dir: Path,
+    project_root: Path,
 ) -> None:
     # Override JIT ENV
     jit_env.MATE_INCLUDE_DIR = project_root / "include"
@@ -43,17 +41,20 @@ def compile_and_package_aot(
     jit_env.MATE_AOT_DIR.mkdir(parents=True, exist_ok=True)
     jit_env.MATE_GEN_SRC_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Write the AOT level to a file
-    aot_level_file = jit_env.MATE_AOT_DIR / "aot-level.py"
-    # Delete the file if it exists
-    aot_level_file.unlink(missing_ok=True)
-    with open(aot_level_file, "w") as f:
-        f.write(f"{aot_level}\n")
+    gen_fmha_aot()
 
-    gen_fmha_metadata_aot()
-    gen_fmha_fwd_combine_aot()
-    if aot_level > 0:
-        gen_fmha_fwd_aot()
+
+def setup_aot_levels(args) -> None:
+    aot_config_path = Path(__file__).parent / "jit" / "aot-levels.json"
+    configs = {
+        "attention": {
+            "flash_mla": {key: 1 for key in ["metadata", "fwd", "combine"]},
+            "fmha": {key: 1 for key in ["metadata", "fwd", "combine"]},
+        }
+    }
+    configs["attention"]["fmha"]["fwd"] = args.fmha_fwd_aot_level
+    with open(aot_config_path.resolve(), "w") as f:
+        json.dump(configs, f, indent=4)
 
 
 def main() -> None:
@@ -63,16 +64,16 @@ def main() -> None:
     parser.add_argument("--out-dir", type=Path, help="Output directory")
     parser.add_argument("--build-dir", type=Path, help="Build directory")
 
-    def validate_fmha_aot_level(value):
+    def validate_fmha_fwd_aot_level(value):
         ivalue = int(value)
         if ivalue not in [0, 1, 2]:
             raise argparse.ArgumentTypeError("FMHA AOT level must be one of: 0, 1, 2")
         return ivalue
 
     parser.add_argument(
-        "--fmha-aot-level",
-        type=validate_fmha_aot_level,
-        help="FMHA AOT level",
+        "--fmha-fwd-aot-level",
+        type=validate_fmha_fwd_aot_level,
+        help="FMHA FWD AOT level",
         default=0,
     )
 
@@ -88,7 +89,8 @@ def main() -> None:
     if args.build_dir:
         build_dir = Path(args.build_dir)
 
-    compile_and_package_aot(out_dir, build_dir, project_root, args.fmha_aot_level)
+    setup_aot_levels(args)
+    compile_and_package_aot(out_dir, build_dir, project_root)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-import os  # noqa: F401
+import pathlib
 import torch
 from typing import Optional, Dict, Any
 import math
@@ -335,11 +335,13 @@ def _gen_specs_from_config(cfg_level: int):
 
 
 def _get_aot_configs():
-    # Read config_level from aot-level.py file
+    cfg_level_key = "attention.fmha.fwd".split(".")
     try:
-        aot_level_file = jit_env.MATE_AOT_DIR / "aot-level.py"
-        with open(aot_level_file, "r") as f:
-            config_level = int(f.read().strip())
+        aot_level_file = pathlib.Path(__file__).parents[2] / "aot-levels.json"
+        with open(aot_level_file.resolve(), "r") as f:
+            config_level = json.load(f)
+        for key in cfg_level_key:
+            config_level = config_level[key]
     except FileNotFoundError:
         # Default to 0 if file doesn't exist
         config_level = 0
