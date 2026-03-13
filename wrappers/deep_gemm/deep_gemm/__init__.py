@@ -12,15 +12,19 @@ from .interface import (
     bf16_m_grouped_gemm_nt_masked,
 )
 
-from .utils import (
-    get_num_sms,
-    set_num_sms,
-    get_tc_util,
-    set_tc_util,
-    get_mk_alignment_for_contiguous_layout,
-    get_col_major_tma_aligned_tensor,
-    get_mn_major_tma_aligned_tensor,
-)
+
+from . import utils
+from .utils import *
+# utilities
+# "get_num_sms",
+# "set_num_sms",
+# "get_tc_util",
+# "set_tc_util",
+# "get_mk_alignment_for_contiguous_layout",
+# "get_col_major_tma_aligned_tensor",
+# "get_mn_major_tma_aligned_tensor",
+
+      
 
 __all__ = [
     # GEMM
@@ -33,14 +37,6 @@ __all__ = [
     "get_paged_mqa_logits_metadata",
     "fp8_paged_mqa_logits",
     "fp8_mqa_logits",
-    # utilities
-    "get_num_sms",
-    "set_num_sms",
-    "get_tc_util",
-    "set_tc_util",
-    "get_mk_alignment_for_contiguous_layout",
-    "get_col_major_tma_aligned_tensor",
-    "get_mn_major_tma_aligned_tensor",
     # legacy aliases
     "fp8_m_grouped_gemm_nt_masked",
     "bf16_m_grouped_gemm_nt_masked",

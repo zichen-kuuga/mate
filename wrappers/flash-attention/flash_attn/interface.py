@@ -181,5 +181,5 @@ def get_scheduler_metadata(
         has_softcap=has_softcap,
         num_splits=num_splits,
         pack_gqa=pack_gqa,
-        sm_margin=sm_margin,
+        mp_margin=sm_margin,
     )
