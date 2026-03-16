@@ -1,5 +1,5 @@
-#include <mudnn_xmma.h>
 #include <musa.h>
+#include <mudnn_xmma.h>
 #include <musa_runtime.h>
 #include <torch/torch.h>
 

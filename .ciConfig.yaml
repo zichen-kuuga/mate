@@ -51,5 +51,5 @@ tests:
         runCmd: "python -m pytest -v ."
         containerImage: "sh-harbor.mthreads.com/qa/ubuntu-22-04-mudnn-test-image:v2"
         cluster: "cdfarm"
-        podNodeSelector: "In=GPU_TYPE=S5000_4.3.0"
+        podNodeSelector: "In=GPU_CHIP=ph1"
         podResources: "requests=ephemeral-storage=50Gi;limits=ephemeral-storage=50Gi;requests=cpu=24;limits=cpu=24;requests=memory=80Gi;limits=memory=80Gi;requests=mthreads.com/gpu=1;limits=mthreads.com/gpu=1;"
