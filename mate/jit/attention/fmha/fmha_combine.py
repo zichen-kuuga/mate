@@ -1,17 +1,13 @@
 import torch
-from typing import Optional
+from typing import Optional, Dict, Any
 from functools import lru_cache
-from itertools import product
 
-try:
-    import tvm_ffi.cpp
-    from tvm_ffi.module import Module
-except ImportError:
-    pass
+import tvm_ffi.cpp
 
 from ... import env as jit_env
 from .fmha_utils import fmha_template_env
-from ...utils import dtype_torch2mutlass_map, TVM_HEADER, EXPORT_FUNC
+from ...utils import dtype_torch2mutlass_map, TVM_HEADER, EXPORT_FUNC, update_aot_mod
+from ...configs import KernelConfigGraph, ParamSpec
 
 
 kern_fwd_combine = fmha_template_env.get_template("combine_kern.j2")
@@ -74,44 +70,61 @@ def _get_fwd_combine_kernel_config(tile_n: int, num_split: int):
     return tile_m, max_splits
 
 
-# AOT configs
-FMHA_FWD_COMBINE_AOT_SET = set()
+# module cache: dispatch_name -> compiled module
+_FMHA_FWD_COMBINE_MOD_CACHE: Dict[str, Any] = {}
 
-aot_fwd_combine_config_options = {
-    "has_cu_seqlens_q": [False, True],
-    "has_seqused_q": [False],
-    "element": [dtype_torch2mutlass_map[x] for x in [torch.bfloat16]],
-    "tile_n": [64],
-    "num_split": [16, 32, 64, 128],
-}
-
-
-@jit_env.check_force_jit()
-def _create_aot_fwd_combine_set():
-    keys = list(aot_fwd_combine_config_options.keys())
-    values = list(aot_fwd_combine_config_options.values())
-    configs = list(product(*values))
-
-    for config_vals in configs:
-        current_config = dict(zip(keys, config_vals))
-
-        tile_m, max_splits = _get_fwd_combine_kernel_config(
-            current_config["tile_n"], current_config["num_split"]
-        )
-        current_config.pop("num_split")
-        current_config.update(
-            {
-                "tile_m": tile_m,
-                "max_splits": max_splits,
-            }
-        )
-
-        dispatch_name = _fmha_fwd_combine_encode(tuple(current_config.items()))
-
-        FMHA_FWD_COMBINE_AOT_SET.add(dispatch_name)
-
-
-_create_aot_fwd_combine_set()
+specs = []
+mode_q = [
+    ParamSpec(
+        name="mode_q",
+        domain=["padded", "ragged", "normal"],
+        default="normal",
+        export=False,
+    ),
+    ParamSpec(
+        name="has_cu_seqlens_q",
+        default=False,
+        compute=lambda cfg: cfg["mode_q"] == "ragged",
+        depends_on=("mode_q",),
+        sweep=False,
+    ),
+    ParamSpec(
+        name="has_seqused_q",
+        default=False,
+        compute=lambda cfg: cfg["mode_q"] == "padded",
+        depends_on=("mode_q",),
+        sweep=False,
+    ),
+]
+specs.append(
+    ParamSpec(
+        name="element",
+        domain=[dtype_torch2mutlass_map[x] for x in [torch.bfloat16]],
+    )
+)
+specs_select = [
+    ParamSpec(
+        name="tile_n",
+        domain=[64],
+    ),
+    ParamSpec(
+        name="tile_m",
+        domain=[16],
+    ),
+    ParamSpec(
+        name="max_splits",
+        domain=[16, 32, 64, 128],
+    ),
+]
+specs.extend(mode_q)
+specs.extend(specs_select)
+aot_combine_configs = KernelConfigGraph(specs).resolve_and_expand()
+update_aot_mod(
+    aot_combine_configs,
+    _fmha_fwd_combine_encode,
+    jit_env.MATE_AOT_DIR / "fmha_fwd_combine_aot.so",
+    _FMHA_FWD_COMBINE_MOD_CACHE,
+)
 
 
 def _fmha_fwd_combine(
@@ -157,14 +170,11 @@ def _fmha_fwd_combine(
 
     dispatch_name = _fmha_fwd_combine_encode(tuple(constexpr_dict.items()))
 
-    if dispatch_name in FMHA_FWD_COMBINE_AOT_SET:
-        # print("Getting combine kernel from AOT set...", end="", flush=True)
-        mod: Module = tvm_ffi.load_module(
-            jit_env.MATE_AOT_DIR / "fmha_fwd_combine_aot.so"
-        )  # type: ignore[no-redef]
+    if dispatch_name in _FMHA_FWD_COMBINE_MOD_CACHE:
+        mod = _FMHA_FWD_COMBINE_MOD_CACHE[dispatch_name]
     else:
         constexpr_dict["func_name"] = dispatch_name
-        # print("Compiling combine kernel JIT...", end="", flush=True)
+        # print("Compiling combine kernel JIT...", flush=True)
         mod = tvm_ffi.cpp.load_inline(
             name="fmha_fwd_combine",
             cuda_sources=kern_fwd_combine.render(constexpr_dict),
@@ -184,12 +194,9 @@ def _fmha_fwd_combine(
                 "-mtgpu-load-cluster-mutation=1",
                 "-mllvm",
                 "--num-dwords-of-load-in-mutation=64",
-                # "-mllvm",
-                # "--mtgpu-enable-extend-live-range=1",
-                # "-mllvm",
-                # "--mtgpu-extend-liverange-sl=1",
             ],
         )
+        _FMHA_FWD_COMBINE_MOD_CACHE[dispatch_name] = mod
         # print("Done.")
 
     fmha_fwd_combine_impl = mod.get_function(dispatch_name)
@@ -209,47 +216,31 @@ def _fmha_fwd_combine(
 
 
 def gen_fmha_fwd_combine_aot():
-    keys = list(aot_fwd_combine_config_options.keys())
-    values = list(aot_fwd_combine_config_options.values())
-
-    configs = list(product(*values))
+    configs = aot_combine_configs
 
     musa_instances = []
     musa_set = set()
 
-    for config_vals in configs:
-        current_config = dict(zip(keys, config_vals))
-        render_config = current_config
-        tile_n, num_split = current_config["tile_n"], current_config["num_split"]
-        tile_m, max_splits = _get_fwd_combine_kernel_config(tile_n, num_split)
-        render_config.update(
-            {
-                "tile_m": tile_m,
-                "max_splits": max_splits,
-            }
-        )
-        render_config.pop("num_split")
-
-        dispatch_name = _fmha_fwd_combine_encode(tuple(render_config.items()))
-        render_config["func_name"] = dispatch_name
-        if dispatch_name not in musa_set:
-            musa_set.add(dispatch_name)
-        else:
+    for config in configs:
+        dispatch_name = _fmha_fwd_combine_encode(tuple(config.items()))
+        if dispatch_name in musa_set:
             continue
+        musa_set.add(dispatch_name)
+        config["func_name"] = dispatch_name
 
-        with open(jit_env.MATE_GEN_SRC_DIR / f"{dispatch_name}.mu", "w") as f:
+        mu_path = jit_env.MATE_GEN_SRC_DIR / f"{dispatch_name}.mu"
+        with open(mu_path, "w") as f:
             f.write(
                 TVM_HEADER
-                + kern_fwd_combine.render(render_config)
-                + EXPORT_FUNC.render(render_config)
+                + kern_fwd_combine.render(config)
+                + EXPORT_FUNC.render(config)
             )
+        musa_instances.append(mu_path)
 
-        musa_instances.append(jit_env.MATE_GEN_SRC_DIR / f"{dispatch_name}.mu")
-    print(
-        f"MATE AOT Building {len(musa_instances)} fmha_fwd_combine...",
-        end="",
-        flush=True,
-    )
+    if not musa_instances:
+        return
+
+    print(f"MATE AOT Building {len(musa_instances)} fmha_fwd_combine instances...")
     tvm_ffi.cpp.build(
         name="fmha_fwd_combine_aot",
         cuda_files=musa_instances,
@@ -258,7 +249,6 @@ def gen_fmha_fwd_combine_aot():
             jit_env.MATE_CSRC_DIR.as_posix(),
             jit_env.MUTLASS_INCLUDE_DIR.as_posix(),
         ],
-        extra_ldflags=["-lmusa"],
         extra_cuda_cflags=[
             "-Od3",
             "-DNDEBUG",
@@ -268,11 +258,10 @@ def gen_fmha_fwd_combine_aot():
             "-mtgpu-load-cluster-mutation=1",
             "-mllvm",
             "--num-dwords-of-load-in-mutation=64",
-            # "-mllvm",
-            # "--mtgpu-enable-extend-live-range=1",
-            # "-mllvm",
-            # "--mtgpu-extend-liverange-sl=1",
         ],
+        extra_ldflags=["-lmusa"],
         build_directory=jit_env.MATE_AOT_DIR.as_posix(),
     )
-    print("Done.")
+    print(
+        f"MATE AOT fmha_fwd_combine Done -> {(jit_env.MATE_AOT_DIR / 'fmha_fwd_combine_aot.so').as_posix()}."
+    )

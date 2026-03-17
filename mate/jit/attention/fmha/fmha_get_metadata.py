@@ -1,40 +1,20 @@
+import json
 import math
+import pathlib
 import torch
-from typing import Optional
+from typing import Optional, Dict, Any
 from functools import lru_cache
-from itertools import product
 
-try:
-    import tvm_ffi.cpp
-    from tvm_ffi.module import Module
-except ImportError:
-    pass
+import tvm_ffi.cpp
 
 from ... import env as jit_env
 from .fmha_utils import fmha_template_env
 from .fmha_utils import _get_fwd_kernel_config as _get_metadata_kernel_config
-from ...utils import TVM_HEADER, EXPORT_FUNC
+from ...utils import TVM_HEADER, EXPORT_FUNC, update_aot_mod
+from ...configs import KernelConfigGraph, ParamSpec, domain_by_case
 
 
 kern_metadata = fmha_template_env.get_template("metadata_kern.j2")
-
-
-# AOT configs
-FMHA_METADATA_AOT_SET = set()
-
-aot_metadata_config_options = {
-    "has_cu_seqlens_q": [False, True],
-    "has_cu_seqlens_k": [False],
-    "has_seqused_q": [False],
-    "has_seqused_k": [True],
-    "has_cu_seqlens_k_new": [False],
-    "has_leftpad_k": [False],
-    "is_causal": [True, False],
-    "is_packgqa": [False, True],
-    "head_ratio": [1, 2, 4, 5, 8, 12, 16],
-    "sort": [True],
-    "num_warps": list(range(1, 6)),  # batch 1 - 31 * 5
-}
 
 
 @lru_cache()
@@ -69,35 +49,180 @@ def _fmha_get_metadata_encode(config_tuple: tuple) -> str:
     return name
 
 
-@jit_env.check_force_jit()
-def _create_aot_metadata_set():
-    keys = list(aot_metadata_config_options.keys())
-    values = list(aot_metadata_config_options.values())
-    configs = list(product(*values))
-
-    for config_vals in configs:
-        current_config = dict(zip(keys, config_vals))
-
-        render_config = {
-            "has_cu_seqlens_q": current_config["has_cu_seqlens_q"],
-            "has_cu_seqlens_k": current_config["has_cu_seqlens_k"],
-            "has_seqused_q": current_config["has_seqused_q"],
-            "has_seqused_k": current_config["has_seqused_k"],
-            "has_cu_seqlens_k_new": current_config["has_cu_seqlens_k_new"],
-            "has_leftpad_k": current_config["has_leftpad_k"],
-            "is_causal": current_config["is_causal"],
-            "head_ratio": current_config["head_ratio"],
-            "is_packgqa": current_config["is_packgqa"],
-            "num_warps": current_config["num_warps"],
-            "sort": current_config["sort"],
-        }
-
-        dispatch_name = _fmha_get_metadata_encode(tuple(render_config.items()))
-
-        FMHA_METADATA_AOT_SET.add(dispatch_name)
+# module cache: dispatch_name -> compiled module
+_FMHA_METADATA_MOD_CACHE: Dict[str, Any] = {}
 
 
-_create_aot_metadata_set()
+def config_selector(cfg):
+    return cfg["config_level"]
+
+
+_CONFIG_TABLE: Dict[int, Dict[str, Any]] = {
+    1: {
+        "mode_q": ["normal", "ragged"],
+        "mode_k": ["padded"],
+    },
+    2: {
+        "mode_q": ["normal", "ragged"],
+        "mode_k": ["normal", "ragged", "padded"],
+    },
+}
+
+base_specs = []
+mode_q = [
+    ParamSpec(
+        name="mode_q",
+        domain=domain_by_case(config_selector, _CONFIG_TABLE, "mode_q"),
+        default="normal",
+        depends_on=("config_level",),
+        export=False,
+    ),
+    ParamSpec(
+        name="has_cu_seqlens_q",
+        default=False,
+        compute=lambda cfg: cfg["mode_q"] == "ragged",
+        depends_on=("mode_q",),
+        sweep=False,
+    ),
+    ParamSpec(
+        name="has_seqused_q",
+        default=False,
+        compute=lambda cfg: cfg["mode_q"] == "padded",
+        depends_on=("mode_q",),
+        sweep=False,
+    ),
+]
+mode_k = [
+    ParamSpec(
+        name="mode_k",
+        domain=domain_by_case(config_selector, _CONFIG_TABLE, "mode_k"),
+        default="normal",
+        depends_on=("config_level",),
+        export=False,
+    ),
+    ParamSpec(
+        name="has_cu_seqlens_k",
+        default=False,
+        compute=lambda cfg: cfg["mode_k"] == "ragged",
+        depends_on=("mode_k",),
+        sweep=False,
+    ),
+    ParamSpec(
+        name="has_seqused_k",
+        default=False,
+        compute=lambda cfg: cfg["mode_k"] == "padded",
+        depends_on=("mode_k",),
+        sweep=False,
+    ),
+    ParamSpec(  # NOTE:  Change me when supported.
+        name="has_cu_seqlens_k_new",
+        domain=[False],
+        default=False,
+    ),
+    ParamSpec(  # NOTE:  Change me when supported.
+        name="has_leftpad_k",
+        domain=[False],
+        default=False,
+    ),
+]
+mode_mask = [
+    ParamSpec(
+        name="mode_mask",
+        domain=["none", "causal"],
+        default="none",
+        export=False,
+    ),
+    ParamSpec(
+        name="is_causal",
+        default=False,
+        compute=lambda cfg: cfg["mode_mask"] == "causal",
+        depends_on=("mode_mask",),
+        sweep=False,
+    ),
+]
+score_mode = [
+    ParamSpec(  # NOTE:  Change me when supported.
+        name="has_softcap",
+        domain=[False],
+    ),
+]
+specs_attn = [
+    ParamSpec(
+        name="is_packgqa",
+        domain=[False, True],
+    ),
+    ParamSpec(
+        name="head_ratio",
+        domain=[1, 2, 4, 5, 8, 12, 16],
+    ),
+]
+specs_metadata = [
+    ParamSpec(
+        name="sort",
+        domain=[True],
+        default=True,
+    ),
+    ParamSpec(
+        name="num_warps",
+        domain=list(range(1, 6)),  # batch 1 - 31 * 5
+        default=1,
+    ),
+]
+base_specs.extend(mode_q)
+base_specs.extend(mode_k)
+base_specs.extend(mode_mask)
+base_specs.extend(score_mode)
+base_specs.extend(specs_attn)
+base_specs.extend(specs_metadata)
+
+
+def _gen_specs_from_config(cfg_level: int):
+    config = [
+        ParamSpec(
+            name="config_level",
+            domain=[cfg_level],
+            default=1,
+            export=False,
+        ),
+    ]
+
+    specs = []
+    specs.extend(base_specs)
+    specs.extend(config)
+
+    config_graph = KernelConfigGraph(specs)
+    aot_fwd_configs = config_graph.resolve_and_expand()
+
+    return aot_fwd_configs
+
+
+def _get_aot_configs():
+    cfg_level_key = "attention.fmha.metadata".split(".")
+    try:
+        aot_level_file = pathlib.Path(__file__).parents[2] / "aot-levels.json"
+        with open(aot_level_file.resolve(), "r") as f:
+            config_level = json.load(f)
+        for key in cfg_level_key:
+            config_level = config_level[key]
+    except FileNotFoundError:
+        # Default to 0 if file doesn't exist
+        config_level = 0
+
+    if config_level == 0:
+        return []
+
+    configs = _gen_specs_from_config(config_level)
+
+    return configs
+
+
+aot_metadata_configs = _get_aot_configs()
+update_aot_mod(
+    aot_metadata_configs,
+    _fmha_get_metadata_encode,
+    jit_env.MATE_AOT_DIR / "fmha_get_metadata_aot.so",
+    _FMHA_METADATA_MOD_CACHE,
+)
 
 
 def _fmha_get_metadata(
@@ -206,14 +331,11 @@ def _fmha_get_metadata(
 
     dispatch_name = _fmha_get_metadata_encode(tuple(constexpr_dict.items()))
 
-    if dispatch_name in FMHA_METADATA_AOT_SET:
-        # print("Getting metadata kernel in AOT set...", end="", flush=True)
-        mod: Module = tvm_ffi.load_module(
-            jit_env.MATE_AOT_DIR / "fmha_get_metadata_aot.so"
-        )  # type: ignore[no-redef]
+    if dispatch_name in _FMHA_METADATA_MOD_CACHE:
+        mod = _FMHA_METADATA_MOD_CACHE[dispatch_name]
     else:
         constexpr_dict["func_name"] = dispatch_name
-        # print("Compiling metadata kernel JIT...", end="", flush=True)
+        # print("Compiling metadata kernel JIT...", flush=True)
         mod = tvm_ffi.cpp.load_inline(
             name="fmha_get_metadata",
             cuda_sources=kern_metadata.render(constexpr_dict),
@@ -233,12 +355,9 @@ def _fmha_get_metadata(
                 "-mtgpu-load-cluster-mutation=1",
                 "-mllvm",
                 "--num-dwords-of-load-in-mutation=64",
-                # "-mllvm",
-                # "--mtgpu-enable-extend-live-range=1",
-                # "-mllvm",
-                # "--mtgpu-extend-liverange-sl=1",
             ],
         )
+        _FMHA_METADATA_MOD_CACHE[dispatch_name] = mod
         # print("Done.")
 
     fmha_metadata_impl = mod.get_function(dispatch_name)
@@ -268,35 +387,29 @@ def _fmha_get_metadata(
 
 
 def gen_fmha_metadata_aot():
-    keys = list(aot_metadata_config_options.keys())
-    values = list(aot_metadata_config_options.values())
-
-    configs = list(product(*values))
+    configs = _get_aot_configs()
 
     musa_instances = []
+    musa_set = set()
 
-    for config_vals in configs:
-        current_config = dict(zip(keys, config_vals))
+    for config in configs:
+        dispatch_name = _fmha_get_metadata_encode(tuple(config.items()))
+        if dispatch_name in musa_set:
+            continue
+        musa_set.add(dispatch_name)
+        config["func_name"] = dispatch_name
 
-        render_config = current_config
-
-        dispatch_name = _fmha_get_metadata_encode(tuple(render_config.items()))
-        render_config["func_name"] = dispatch_name
-
-        with open(jit_env.MATE_GEN_SRC_DIR / f"{dispatch_name}.mu", "w") as f:
+        mu_path = jit_env.MATE_GEN_SRC_DIR / f"{dispatch_name}.mu"
+        with open(mu_path, "w") as f:
             f.write(
-                TVM_HEADER
-                + kern_metadata.render(render_config)
-                + EXPORT_FUNC.render(render_config)
+                TVM_HEADER + kern_metadata.render(config) + EXPORT_FUNC.render(config)
             )
+        musa_instances.append(mu_path)
 
-        musa_instances.append(jit_env.MATE_GEN_SRC_DIR / f"{dispatch_name}.mu")
+    if not musa_instances:
+        return
 
-    print(
-        f"MATE AOT Building {len(musa_instances)} fmha_get_metadata...",
-        end="",
-        flush=True,
-    )
+    print(f"MATE AOT Building {len(musa_instances)} fmha_get_metadata...")
     tvm_ffi.cpp.build(
         name="fmha_get_metadata_aot",
         cuda_files=musa_instances,
@@ -305,7 +418,6 @@ def gen_fmha_metadata_aot():
             jit_env.MATE_CSRC_DIR.as_posix(),
             jit_env.MUTLASS_INCLUDE_DIR.as_posix(),
         ],
-        extra_ldflags=["-lmusa"],
         extra_cuda_cflags=[
             "-Od3",
             "-DNDEBUG",
@@ -315,11 +427,10 @@ def gen_fmha_metadata_aot():
             "-mtgpu-load-cluster-mutation=1",
             "-mllvm",
             "--num-dwords-of-load-in-mutation=64",
-            # "-mllvm",
-            # "--mtgpu-enable-extend-live-range=1",
-            # "-mllvm",
-            # "--mtgpu-extend-liverange-sl=1",
         ],
+        extra_ldflags=["-lmusa"],
         build_directory=jit_env.MATE_AOT_DIR.as_posix(),
     )
-    print("Done.")
+    print(
+        f"MATE AOT fmha_get_metadata Done -> {(jit_env.MATE_AOT_DIR / 'fmha_get_metadata_aot.so').as_posix()}."
+    )

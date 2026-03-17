@@ -51,3 +51,21 @@ def check_force_jit():
         return wrapper
 
     return decorator
+
+
+def check_no_aot_build():
+    """
+    Decorator to check if AOT build should be enforced.
+    """
+
+    def decorator(func):
+        @functools.wraps(func)
+        def wrapper(*args, **kwargs):
+            if os.environ.get("MATE_AOT_BUILD", "0") == "0":
+                return func(*args, **kwargs)
+            else:
+                return None
+
+        return wrapper
+
+    return decorator
