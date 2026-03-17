@@ -10,6 +10,7 @@
 #include "mask.hpp"
 #include "pack_gqa.hpp"
 #include "paged_kv.hpp"
+#include "pipeline_ws.hpp"
 #include "seqlen.hpp"
 #include "softmax.hpp"
 #include "utils.hpp"
@@ -105,6 +106,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
   static constexpr bool IsMmaPvRS = false;
 
+  static constexpr int StagesQ = 1;
   static constexpr int StagesK = StagesK_;
   static constexpr int StagesV = StagesV_;
 
@@ -242,12 +244,15 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
   using PermuteTileK   = Tile<Underscore, typename LsuLoadKeyBuilder::PermuteTileN, Underscore>;
   using FragmentTypeK  = typename LsuLoadKeyBuilder::FragmentType;
 
-  using MainloopPipelineQ =
-      std::conditional_t<!UseTMELoadQ, mutlass::Mp31PipelineAsync<1>, mutlass::Mp31PipelineTmeAsync<1>>;
-  using MainloopPipelineK =
-      std::conditional_t<UseLSULoadK, mutlass::Mp31PipelineAsync<StagesK>, mutlass::Mp31PipelineTmeAsync<StagesK>>;
-  using MainloopPipelineV =
-      std::conditional_t<UseLSULoadV, mutlass::Mp31PipelineAsync<StagesV>, mutlass::Mp31PipelineTmeAsync<StagesV>>;
+  using MainloopPipelineQ = std::conditional_t<!UseTMELoadQ,
+                                               mutlass::Mp31PipelineAsyncWarpsepcialized<StagesQ>,
+                                               mutlass::Mp31PipelineTmeAsyncWarpsepcialized<StagesQ>>;
+  using MainloopPipelineK = std::conditional_t<UseLSULoadK,
+                                               mutlass::Mp31PipelineAsyncWarpsepcialized<StagesK>,
+                                               mutlass::Mp31PipelineTmeAsyncWarpsepcialized<StagesK>>;
+  using MainloopPipelineV = std::conditional_t<UseLSULoadV,
+                                               mutlass::Mp31PipelineAsyncWarpsepcialized<StagesV>,
+                                               mutlass::Mp31PipelineTmeAsyncWarpsepcialized<StagesV>>;
 
   using PipelineQState = typename MainloopPipelineQ::PipelineState;
   using PipelineKState = typename MainloopPipelineK::PipelineState;

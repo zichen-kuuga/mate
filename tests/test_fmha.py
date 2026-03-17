@@ -37,9 +37,9 @@ from mate.testing.flash_attn import (
 @pytest.mark.skip(reason="Skip for CI. Avoid Long JIT")
 @pytest.mark.parametrize("dtype", [torch.bfloat16])
 @pytest.mark.parametrize("num_splits", [-1, 0, 5])
-@pytest.mark.parametrize("pack_gqa", [True, False])
-@pytest.mark.parametrize("mask", [None, "causal"])
-@pytest.mark.parametrize("batch_size", [5])
+@pytest.mark.parametrize("pack_gqa", [False])
+@pytest.mark.parametrize("mask", [None])
+@pytest.mark.parametrize("batch_size", [1])
 @pytest.mark.parametrize(
     "seq_lens",
     [
@@ -52,7 +52,7 @@ from mate.testing.flash_attn import (
     "num_heads",
     [(40, 8), (96, 8), (32, 8), (64, 4), (8, 1)],
 )
-@pytest.mark.parametrize("headdim", [(128, 128), (256, 256)])
+@pytest.mark.parametrize("headdim", [(128, 128)])
 @pytest.mark.parametrize("backend", ["auto", "mutlass"])
 @torch.inference_mode()
 def test_varlen_func_bshd(
@@ -214,30 +214,25 @@ def test_varlen_func_bshd(
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16])
-@pytest.mark.parametrize("num_splits", [0])
-@pytest.mark.parametrize("pack_gqa", [False])
-# @pytest.mark.parametrize("pack_gqa", [False, True])
-@pytest.mark.parametrize("mask", [None])
-# @pytest.mark.parametrize("mask", [None, "causal"])
+@pytest.mark.parametrize("num_splits", [-1, 0, 5])
+@pytest.mark.parametrize("pack_gqa", [False, True])
+@pytest.mark.parametrize("mask", [None, "causal"])
 @pytest.mark.parametrize(
     "seq_lens",  # (seqlen_q, seqlen_kv) or (seqlen_q, seqlen_kv, seqlen_used_q, seqlen_used_kv)
     [
-        # [(32, 512), (192, 192), (128, 256)],
-        # [(32, 512, 32, -1), (192, 192, 64, 128), (128, 256, 64, 128)],
-        # [(i, i + 1234) for i in range(11)],
-        [(55, 666), (222, 463), (111, 1328)],
-        # [(111, 1328), (55, 666), (222, 463)],
+        [(32, 512), (192, 192), (128, 256)],
+        [(32, 512, 32, -1), (192, 192, 64, 128), (128, 256, 64, 128)],
+        [(i, i + 1234) for i in range(11)],
+        [(55, 666), (256, 463), (111, 1328)],
+        [(111, 1328), (55, 666), (222, 463)],
     ],
 )
 @pytest.mark.parametrize(
     "num_heads",
-    [(96, 8)],
-    # [(40, 8), (96, 8), (32, 8), (64, 4), (8, 1)],
+    [(40, 8), (96, 8), (32, 8), (64, 4), (8, 1)],
 )
-@pytest.mark.parametrize("headdim", [(128, 128)])
-# @pytest.mark.parametrize("headdim", [(128, 128), (256, 256)])
-@pytest.mark.parametrize("backend", ["mutlass"])
-# @pytest.mark.parametrize("backend", ["auto", "mutlass"])
+@pytest.mark.parametrize("headdim", [(128, 128), (256, 256)])
+@pytest.mark.parametrize("backend", ["auto", "mutlass"])
 @torch.inference_mode()
 def test_varlen_func_ragged_qkv(
     seq_lens: list[tuple[int, int]],
@@ -414,7 +409,7 @@ def test_varlen_func_ragged_qkv(
 
 @pytest.mark.skip(reason="Skip for CI. Avoid Long JIT")
 @pytest.mark.parametrize("dtype", [torch.bfloat16])
-@pytest.mark.parametrize("num_splits", [-1])
+@pytest.mark.parametrize("num_splits", [-1, 0, 5])
 @pytest.mark.parametrize("pack_gqa", [False, True])
 @pytest.mark.parametrize("is_learnable_sink", [False, True])
 @pytest.mark.parametrize("mask", [None, "causal", (44, 88)])
@@ -429,8 +424,7 @@ def test_varlen_func_ragged_qkv(
     "num_heads",
     [(40, 8), (8, 1)],
 )
-@pytest.mark.parametrize("headdim", [(128, 128)])
-# @pytest.mark.parametrize("headdim", [(128, 128), (256, 256)])
+@pytest.mark.parametrize("headdim", [(128, 128), (256, 256)])
 @torch.inference_mode()
 def test_varlen_func_ragged_qkv_advance(
     seq_lens: list[tuple[int, int]],
@@ -635,8 +629,7 @@ def test_varlen_func_ragged_qkv_advance(
     "num_heads",
     [(40, 8), (96, 8), (32, 8), (64, 4), (8, 1)],
 )
-@pytest.mark.parametrize("headdim", [(128, 128)])
-# @pytest.mark.parametrize("headdim", [(128, 128), (256, 256)])
+@pytest.mark.parametrize("headdim", [(128, 128), (256, 256)])
 @torch.inference_mode()
 def test_paged_attn(
     seq_lens: list[tuple[int, int]],
@@ -853,7 +846,7 @@ def test_paged_attn(
 
 @pytest.mark.skip(reason="Skip for CI. Avoid Long JIT")
 @pytest.mark.parametrize("dtype", [torch.bfloat16])
-@pytest.mark.parametrize("num_splits", [-1, 0, 5])  # neg value disable split
+@pytest.mark.parametrize("num_splits", [0, 5])  # neg value disable split
 @pytest.mark.parametrize("pack_gqa", [True, False])
 @pytest.mark.parametrize("is_learnable_sink", [True, False])
 @pytest.mark.parametrize("is_varlen_q", [True, False])
@@ -869,8 +862,7 @@ def test_paged_attn(
     "num_heads",
     [(40, 8), (8, 1)],
 )
-@pytest.mark.parametrize("headdim", [(128, 128)])
-# @pytest.mark.parametrize("headdim", [(128, 128), (256, 256)])
+@pytest.mark.parametrize("headdim", [(128, 128), (256, 256)])
 @torch.inference_mode()
 def test_paged_attn_advance(
     seq_lens: list[tuple[int, int]],

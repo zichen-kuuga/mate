@@ -759,6 +759,17 @@ std::tuple<at::Tensor, at::Tensor> dispatch_flash_atten_varlen_asm(const at::Ten
 
   args.batch = input_cu_seqlen_q.size(0) - 1;
 
+  // bypass bs=1
+  if (args.batch == 1) {
+    auto q_view       = q.unsqueeze(0);
+    auto k_view       = k.unsqueeze(0);
+    auto v_view       = v.unsqueeze(0);
+    auto out_view     = out.unsqueeze(0);
+    auto out_lse_view = out_lse.unsqueeze(0);
+    dispatch_flash_atten_asm(q_view, k_view, v_view, softmax_scale, out_view, out_lse_view, is_causal);
+    return std::make_tuple(out, out_lse);
+  }
+
   auto dprops = at::musa::getCurrentDeviceProperties();
   args.num_mp = dprops->multiProcessorCount;
 

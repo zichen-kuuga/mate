@@ -5,6 +5,7 @@
 #include <mutlass/pipeline/pipeline.hpp>
 
 #include "named_barrier.hpp"
+#include "pipeline_ws.hpp"
 
 namespace mate::attention::fmha {
 
@@ -45,6 +46,10 @@ struct FmhaFwdKernelWarpSpecialized {
   using MainloopPipelineQParams = typename MainloopPipelineQ::Params;
   using MainloopPipelineKParams = typename MainloopPipelineK::Params;
   using MainloopPipelineVParams = typename MainloopPipelineV::Params;
+
+  static constexpr int StagesQ = CollectiveMainloop::StagesQ;
+  static constexpr int StagesK = CollectiveMainloop::StagesK;
+  static constexpr int StagesV = CollectiveMainloop::StagesV;
 
   using SeqlenInfo = typename CollectiveMainloop::SeqlenInfo;
 
@@ -128,7 +133,8 @@ struct FmhaFwdKernelWarpSpecialized {
       pipeline_params_q.num_consumers     = NumQKMmaWarps;
     }
     MainloopPipelineQ      pipeline_q(pipeline_params_q, reinterpret_cast<uint64_t>(&barrier_storage->PipelineQ));
-    MainloopPipelineQState mainloop_pipe_q_producer_state = mutlass::make_producer_start_state<MainloopPipelineQ>();
+    MainloopPipelineQState mainloop_pipe_q_producer_state;
+    // MainloopPipelineQState mainloop_pipe_q_producer_state = mutlass::make_producer_start_state<MainloopPipelineQ>();
     MainloopPipelineQState mainloop_pipe_q_consumer_state;
 
     MainloopPipelineKParams pipeline_params_k;
@@ -140,7 +146,8 @@ struct FmhaFwdKernelWarpSpecialized {
       pipeline_params_k.num_consumers     = NumQKMmaWarps;
     }
     MainloopPipelineK      pipeline_k(pipeline_params_k, reinterpret_cast<uint64_t>(&barrier_storage->PipelineK));
-    MainloopPipelineKState mainloop_pipe_k_producer_state = mutlass::make_producer_start_state<MainloopPipelineK>();
+    MainloopPipelineKState mainloop_pipe_k_producer_state;
+    // MainloopPipelineKState mainloop_pipe_k_producer_state = mutlass::make_producer_start_state<MainloopPipelineK>();
     MainloopPipelineKState mainloop_pipe_k_consumer_state;
 
     MainloopPipelineVParams pipeline_params_v;
@@ -152,7 +159,8 @@ struct FmhaFwdKernelWarpSpecialized {
       pipeline_params_v.num_consumers     = NumPVMmaWarps;
     }
     MainloopPipelineV      pipeline_v(pipeline_params_v, reinterpret_cast<uint64_t>(&barrier_storage->PipelineV));
-    MainloopPipelineVState mainloop_pipe_v_producer_state = mutlass::make_producer_start_state<MainloopPipelineV>();
+    MainloopPipelineVState mainloop_pipe_v_producer_state;
+    // MainloopPipelineVState mainloop_pipe_v_producer_state = mutlass::make_producer_start_state<MainloopPipelineV>();
     MainloopPipelineVState mainloop_pipe_v_consumer_state;
 
     NamedBarrier consumer_sync(reinterpret_cast<uint64_t>(&barrier_storage->ConsumerSync));
@@ -223,6 +231,27 @@ struct FmhaFwdKernelWarpSpecialized {
                       num_splits);
       }
     } else {
+      // dummy
+      auto state_q = mainloop_pipe_q_consumer_state;
+      auto state_k = mainloop_pipe_k_consumer_state;
+      auto state_v = mainloop_pipe_v_consumer_state;
+
+      MUTE_UNROLL
+      for (int i = 0; i < StagesQ; ++i) {
+        pipeline_q.consumer_release(state_q);
+        ++state_q;
+      }
+      MUTE_UNROLL
+      for (int i = 0; i < StagesK; ++i) {
+        pipeline_k.consumer_release(state_k);
+        ++state_k;
+      }
+      MUTE_UNROLL
+      for (int i = 0; i < StagesV; ++i) {
+        pipeline_v.consumer_release(state_v);
+        ++state_v;
+      }
+
       // Consumer
       MUTLASS_PRAGMA_NO_UNROLL
       for (auto work_tile_info = scheduler.get_initial_work(params.scheduler);

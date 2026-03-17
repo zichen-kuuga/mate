@@ -59,8 +59,8 @@ def config_selector(cfg):
 
 _CONFIG_TABLE: Dict[int, Dict[str, Any]] = {
     1: {
-        "mode_q": ["normal", "ragged"],
-        "mode_k": ["padded"],
+        "mode_q": ["ragged"],
+        "mode_k": ["ragged", "padded"],
     },
     2: {
         "mode_q": ["normal", "ragged"],
