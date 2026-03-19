@@ -831,7 +831,7 @@ def flash_attn_with_kvcache(
 
     return (out, softmax_lse, *rest) if return_softmax_lse else out
 
-
+@mate_api
 def get_scheduler_metadata(
     batch_size,
     max_seqlen_q,

@@ -72,7 +72,7 @@ ENV_VARS = {
     "MATE_DUMP_SAFETENSORS": "Use safetensors format (0/1)",
     "MATE_DUMP_INCLUDE": "Include patterns for dumping",
     "MATE_DUMP_EXCLUDE": "Exclude patterns for dumping",
-    "TVM_FFI_MUSA_ARCH_LIST": "MUSA architecture list for compilation",
+    "TVM_FFI_MUSA_ARCH_LIST": "MUSA architecture list for JIT compilation",
     "MATE_AOT_BUILD": "AOT build mode flag",
 }
 

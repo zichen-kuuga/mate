@@ -1,8 +1,41 @@
 """Build utilities for version management and git operations."""
 
+import os
 import subprocess
 from pathlib import Path
 from typing import Optional
+
+
+def get_musa_version_suffix() -> str:
+    """Get MUSA version suffix for wheel name.
+
+    Returns:
+        MUSA version string like "mu436" for MUSA 4.3.6 or "mu-unknown".
+    """
+    musa_path = os.environ.get("MUSA_PATH", "/usr/local/musa")
+    musa_header = os.path.join(musa_path, "include", "musa.h")
+
+    if not os.path.exists(musa_header):
+        return "mu-unknown"
+
+    try:
+        with open(musa_header, "r") as f:
+            for line in f:
+                if "MUSA_VERSION" in line and "define" in line:
+                    parts = line.split()
+                    if len(parts) >= 3 and parts[1] == "MUSA_VERSION":
+                        try:
+                            version_int = int(parts[2])
+                            # Convert version integer (e.g., 50100 for 5.1.0) to suffix
+                            major = version_int // 10000
+                            minor = (version_int % 10000) // 100
+                            patch = version_int % 100
+                            return f"mu{major}{minor}{patch}"
+                        except ValueError:
+                            continue
+    except Exception:
+        pass
+    return "mu-unknown"
 
 
 def get_git_version(cwd: Optional[Path] = None) -> str:
@@ -98,12 +131,16 @@ def build_version_string(
     git_version = get_git_version(cwd=cwd)
 
     # Build local version parts (use '.' as separator per PEP 440)
-    # Note: git commit is NOT included in package name, only torch version
+    # Note: git commit is NOT included in package name, only torch and musa version
     local_parts = []
 
-    # Add torch version only (no git commit in package name)
+    # Add torch version
     torch_suffix = get_torch_version_suffix()
     local_parts.append(torch_suffix)
+
+    # Add MUSA version
+    musa_suffix = get_musa_version_suffix()
+    local_parts.append(musa_suffix)
 
     # Append additional local version suffix if available
     if local_version:
