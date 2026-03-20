@@ -429,7 +429,9 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     Tensor mQ = make_tensor(make_gmem_ptr(args.ptr_Q), shape_Q_packed, stride_Q_packed);
     TME_Q  tme_load_Q =
         make_tme_copy<TmeQInnerHint, TmeQOuterHint>(MP31_TME_LOAD{}, mQ, SmemLayoutTMELoadQ{}, TileShapeQ{});
-    auto desc_Q = make_robust_desc(args.ptr_Q, cosize(make_layout(shape_Q_packed, stride_Q_packed)));
+    
+    int cosize_q = get<0>(args.shape_Q) == 0 ? 0 : cosize(make_layout(shape_Q_packed, stride_Q_packed));
+    auto desc_Q = make_robust_desc(args.ptr_Q, cosize_q);
 
     // print("TME_Q:");
     // print(tme_load_Q);
@@ -438,8 +440,9 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     Tensor         mK               = make_tensor(make_gmem_ptr(args.ptr_K), args.shape_K, args.stride_K);
     TME_K          tme_load_K       = TmeLoadKeyBuilder::make_tme_copy(mK);
     PermutedShapeK permuted_shape_K = TmeLoadKeyBuilder::get_permuted_shape(mK);
+    int cosize_k = get<0>(args.shape_K) == 0 ? 0 : cosize(make_layout(args.shape_K, args.stride_K));
 
-    RobustDescriptor desc_K = make_robust_desc(args.ptr_K, cosize(make_layout(args.shape_K, args.stride_K)));
+    RobustDescriptor desc_K = make_robust_desc(args.ptr_K, cosize_k);
 
     // print("TME_K:");
     // print(tme_load_K);
@@ -449,7 +452,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     Tensor mV         = make_tensor(make_gmem_ptr(args.ptr_V), shape_V, select<1, 0, 2, 3>(args.stride_V));
     TME_V  tme_load_V = make_tme_copy<TmeVInnerHint, TmeVOuterHint>(MP31_TME_LOAD{}, mV, take<0, 2>(SmemLayoutV{}));
 
-    RobustDescriptor desc_V = make_robust_desc(args.ptr_V, cosize(make_layout(args.shape_K, args.stride_V)));
+    RobustDescriptor desc_V = make_robust_desc(args.ptr_V, cosize_k);
 
     // print("TME_V:");
     // print(tme_load_V);
