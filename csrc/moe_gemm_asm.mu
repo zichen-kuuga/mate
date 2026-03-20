@@ -335,19 +335,21 @@ class MoeGemmAsmKernel {
     mute::RobustReg robust_input_z{};
     mute::RobustReg robust_input_a_scale{};
     mute::RobustReg robust_input_b_scale{};
+    mute::RobustReg robust_input_a_scale1{};
+    mute::RobustReg robust_input_b_scale1{};
     mute::RobustReg robust_input_d_scale{};
-    mute::RobustReg robust_group_idx{};
-    mute::RobustReg robust_group_scale_idx{};
-
+    float rcp_scale_o{1.0f};
     void*    k_part_buffer{};
     int32_t* k_part_flag{};
 
+    mute::RobustReg robust_group_idx{};
+    mute::RobustReg robust_group_scale_idx{};
+
     int32_t* group_scale_a_robust_vec{};
     int32_t* group_scale_b_robust_vec{};
-
     int32_t* sync_out_flag_ptr{};
 
-    float rcp_scale_o{1.0f};
+    
 
     int32_t mask_blky_per_group{};
 
@@ -378,6 +380,12 @@ class MoeGemmAsmKernel {
 
     int32_t ldd{};
     int32_t ldc{};
+
+    int32_t out_trans_stride{0};
+    int32_t fast_out_trans_ori{0};
+    int32_t fast_out_trans_mul{0};
+    int32_t fast_out_trans_sft{0};
+
     int32_t total_tile{};
 
     int32_t mask_m_max{};
@@ -675,7 +683,159 @@ class MoeGemmAsmKernel {
   }  // to_underlying_arguments
 
   void run() {
-    launch_asm(*config.asm_func, launch_config, params);
+    void* kernel_params[] = {
+      // 1-2: 输出指针
+      &params.output_ptr,
+      &params.amax_ptr,
+      
+      // 3-5: Tensor描述符 (对象地址)
+      &params.a_desc,
+      &params.b_desc,
+      &params.c_desc,
+      
+      // 6-12: RobustReg输入参数 (对象地址)
+      &params.robust_input_bias,
+      &params.robust_input_z,
+      &params.robust_input_a_scale,
+      &params.robust_input_b_scale,
+      &params.robust_input_a_scale1,
+      &params.robust_input_b_scale1,
+      &params.robust_input_d_scale,
+      
+      // 13-15: 浮点参数与缓冲区指针
+      &params.rcp_scale_o,
+      &params.k_part_buffer,
+      &params.k_part_flag,
+      
+      // 16-17: Group索引RobustReg (对象地址)
+      &params.robust_group_idx,
+      &params.robust_group_scale_idx,
+      
+      // 18-20: Group缩放向量指针
+      &params.group_scale_a_robust_vec,
+      &params.group_scale_b_robust_vec,
+      &params.sync_out_flag_ptr,
+      
+      // 21-24: 基础掩码与缩放系数
+      &params.mask_blky_per_group,
+      &params.alpha,
+      &params.beta,
+      &params.gamma,
+      
+      // 25-27: 缩放模式
+      &params.scale_a_mode,
+      &params.scale_b_mode,
+      &params.scale_d_mode,
+      
+      // 28-31: 缩放维度
+      &params.scale_a_m,
+      &params.scale_a_k,
+      &params.scale_b_k,
+      &params.scale_b_n,
+      
+      // 32-33: 缩放步幅
+      &params.batch_stride_scale_a,
+      &params.batch_stride_scale_b,
+      
+      // 34-36: 量化与激活配置
+      &params.quant_tile,
+      &params.amax_mode,
+      &params.act_mode,
+      
+      // 37-40: 核心矩阵维度
+      &params.m,
+      &params.n,
+      &params.k,
+      &params.num_expert,
+      
+      // 41-42: leading dimension
+      &params.ldd,
+      &params.ldc,
+      
+      // 43-46: 输出转置快速计算参数
+      &params.out_trans_stride,
+      &params.fast_out_trans_ori,
+      &params.fast_out_trans_mul,
+      &params.fast_out_trans_sft,
+      
+      // 47-49: Tile与掩码配置
+      &params.total_tile,
+      &params.mask_m_max,
+      &params.macro_bidx_max,
+      
+      // 50-51: Batch步幅 (int64)
+      &params.batch_stride_d,
+      &params.batch_stride_c,
+      
+      // 52-55: K-partition相关
+      &params.k_part,
+      &params.k_part_block,
+      &params.ldkpart,
+      &params.kpart_batch_stride_c,
+      
+      // 56-58: XY-Tile快速计算
+      &params.fast_xytile_ori,
+      &params.fast_xytile_mul,
+      &params.fast_xytile_sft,
+      
+      // 59-61: Batch快速计算
+      &params.fast_batch_ori,
+      &params.fast_batch_mul,
+      &params.fast_batch_sft,
+      
+      // 62-64: NR Block Group快速计算
+      &params.fast_nr_block_group_ori,
+      &params.fast_nr_block_group_mul,
+      &params.fast_nr_block_group_sft,
+      
+      // 65-67: Grid X快速计算
+      &params.fast_gridx_ori,
+      &params.fast_gridx_mul,
+      &params.fast_gridx_sft,
+      
+      // 68-71: 集群与Swizzle配置
+      &params.cluster_dimx,
+      &params.macro_bid_max,
+      &params.switch_swizzle,
+      &params.max_tile_y,
+      
+      // 72-74: Macro Tile X快速计算
+      &params.fast_macro_tile_x_ori,
+      &params.fast_macro_tile_x_mul,
+      &params.fast_macro_tile_x_sft,
+      
+      // 75-77: Res Tile X快速计算
+      &params.fast_res_tile_x_ori,
+      &params.fast_res_tile_x_mul,
+      &params.fast_res_tile_x_sft,
+      
+      // 78-80: Macro Tile Size快速计算
+      &params.fast_macro_tile_size_ori,
+      &params.fast_macro_tile_size_mul,
+      &params.fast_macro_tile_size_sft,
+      
+      // 81-83: Tile A维度
+      &params.tile_a_dim0,
+      &params.tile_a_dim1,
+      &params.tile_a_dim2,
+      
+      // 84-86: Tile B维度
+      &params.tile_b_dim0,
+      &params.tile_b_dim1,
+      &params.tile_b_dim2,
+      
+      // 87-89: Tile C维度
+      &params.tile_c_dim0,
+      &params.tile_c_dim1,
+      &params.tile_c_dim2,
+      
+      // 90-92: Tile X1维度
+      &params.tile_x1_dim0,
+      &params.tile_x1_dim1,
+      &params.tile_x1_dim2,
+  };
+    MATE_MUSA_DRIVER_CHECK(muLaunchKernelEx(&launch_config, *config.asm_func, kernel_params, nullptr));
+
   }
 
  protected:

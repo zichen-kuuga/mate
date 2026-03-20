@@ -119,6 +119,16 @@ inline void init_moe_gemm_asm_kern_registry() {
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
       3, 2, 0,
+      1,
+      1, 2, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      e5m2e4m3bf16bf16ssgemm_gm1_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 0,
       3,
       1, 2, 0,
       0, 1,
@@ -135,6 +145,16 @@ inline void init_moe_gemm_asm_kern_registry() {
       0, 0,
       0, 0,
       e5m2e4m3bf16bf16ssgemm_gm4_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 0,
+      1,
+      1, 2, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      e5m2e4m3bf16bf16ssgemm_gm1_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2_btmenc
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -178,6 +198,36 @@ inline void init_moe_gemm_asm_kern_registry() {
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 0,
+      1,
+      1, 2, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      e5m2e4m3bf16bf16ssgemm_gm1_nn_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 0,
+      1,
+      1, 2, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      e5m2e4m3bf16bf16ssgemm_gm1_nn_tce_512_256x256B128_epilogue_group_block_128_persis_stage2_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 1,
+      1,
+      1, 2, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      e5m2e4m3hhssgemm_gm1_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
       3, 2, 1,
       3,
       1, 2, 0,
@@ -195,6 +245,16 @@ inline void init_moe_gemm_asm_kern_registry() {
       0, 0,
       0, 0,
       e5m2e4m3hhssgemm_gm4_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 1,
+      1,
+      1, 2, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      e5m2e4m3hhssgemm_gm1_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2_btmenc
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -238,6 +298,26 @@ inline void init_moe_gemm_asm_kern_registry() {
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 1,
+      1,
+      1, 2, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      e5m2e4m3hhssgemm_gm1_nn_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 1,
+      1,
+      1, 2, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      e5m2e4m3hhssgemm_gm1_nn_tce_512_256x256B128_epilogue_group_block_128_persis_stage2_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
       3, 2, 2,
       6,
       1, 2, 0,
@@ -252,9 +332,39 @@ inline void init_moe_gemm_asm_kern_registry() {
       6,
       1, 2, 0,
       1, 0,
+      0, 1,
+      0, 0,
+      e5m2e4m3ssssgemm_gm6_tn_tce_512_256x256B128_epilogue_mldz_group_group_128_persis_stage2_btmenc_scaledualbuffer
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 2,
+      6,
+      1, 2, 0,
+      1, 0,
       0, 0,
       1, 0,
       e5m2e4m3ssssgemm_gm6_tn_tce_512_256x256B128_epilogue_mldz_group_group_128_fsla_persis_stage2_scaledualbuffer
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 2,
+      6,
+      1, 2, 0,
+      1, 0,
+      0, 1,
+      1, 0,
+      e5m2e4m3ssssgemm_gm6_tn_tce_512_256x256B128_epilogue_mldz_group_group_128_fsla_persis_stage2_btmenc_scaledualbuffer
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 0,
+      1,
+      1, 2, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      e5m2e5m2bf16bf16ssgemm_gm1_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -275,6 +385,16 @@ inline void init_moe_gemm_asm_kern_registry() {
       0, 0,
       0, 0,
       e5m2e5m2bf16bf16ssgemm_gm4_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 0,
+      1,
+      1, 2, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      e5m2e5m2bf16bf16ssgemm_gm1_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2_btmenc
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -318,6 +438,36 @@ inline void init_moe_gemm_asm_kern_registry() {
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 0,
+      1,
+      1, 2, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      e5m2e5m2bf16bf16ssgemm_gm1_nn_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 0,
+      1,
+      1, 2, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      e5m2e5m2bf16bf16ssgemm_gm1_nn_tce_512_256x256B128_epilogue_group_block_128_persis_stage2_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 1,
+      1,
+      1, 2, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      e5m2e5m2hhssgemm_gm1_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
       3, 3, 1,
       3,
       1, 2, 0,
@@ -335,6 +485,16 @@ inline void init_moe_gemm_asm_kern_registry() {
       0, 0,
       0, 0,
       e5m2e5m2hhssgemm_gm4_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 1,
+      1,
+      1, 2, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      e5m2e5m2hhssgemm_gm1_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2_btmenc
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -378,6 +538,26 @@ inline void init_moe_gemm_asm_kern_registry() {
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 1,
+      1,
+      1, 2, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      e5m2e5m2hhssgemm_gm1_nn_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 1,
+      1,
+      1, 2, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      e5m2e5m2hhssgemm_gm1_nn_tce_512_256x256B128_epilogue_group_block_128_persis_stage2_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
       3, 3, 2,
       6,
       1, 2, 0,
@@ -392,9 +572,39 @@ inline void init_moe_gemm_asm_kern_registry() {
       6,
       1, 2, 0,
       1, 0,
+      0, 1,
+      0, 0,
+      e5m2e5m2ssssgemm_gm6_tn_tce_512_256x256B128_epilogue_mldz_group_group_128_persis_stage2_btmenc_scaledualbuffer
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 2,
+      6,
+      1, 2, 0,
+      1, 0,
       0, 0,
       1, 0,
       e5m2e5m2ssssgemm_gm6_tn_tce_512_256x256B128_epilogue_mldz_group_group_128_fsla_persis_stage2_scaledualbuffer
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 2,
+      6,
+      1, 2, 0,
+      1, 0,
+      0, 1,
+      1, 0,
+      e5m2e5m2ssssgemm_gm6_tn_tce_512_256x256B128_epilogue_mldz_group_group_128_fsla_persis_stage2_btmenc_scaledualbuffer
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 0,
+      1,
+      1, 2, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      e4m3e4m3bf16bf16ssgemm_gm1_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -415,6 +625,16 @@ inline void init_moe_gemm_asm_kern_registry() {
       0, 0,
       0, 0,
       e4m3e4m3bf16bf16ssgemm_gm4_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 0,
+      1,
+      1, 2, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      e4m3e4m3bf16bf16ssgemm_gm1_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2_btmenc
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -458,6 +678,36 @@ inline void init_moe_gemm_asm_kern_registry() {
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 0,
+      1,
+      1, 2, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      e4m3e4m3bf16bf16ssgemm_gm1_nn_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 0,
+      1,
+      1, 2, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      e4m3e4m3bf16bf16ssgemm_gm1_nn_tce_512_256x256B128_epilogue_group_block_128_persis_stage2_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 1,
+      1,
+      1, 2, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      e4m3e4m3hhssgemm_gm1_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
       2, 2, 1,
       3,
       1, 2, 0,
@@ -475,6 +725,16 @@ inline void init_moe_gemm_asm_kern_registry() {
       0, 0,
       0, 0,
       e4m3e4m3hhssgemm_gm4_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 1,
+      1,
+      1, 2, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      e4m3e4m3hhssgemm_gm1_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2_btmenc
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -518,6 +778,26 @@ inline void init_moe_gemm_asm_kern_registry() {
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 1,
+      1,
+      1, 2, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      e4m3e4m3hhssgemm_gm1_nn_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 1,
+      1,
+      1, 2, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      e4m3e4m3hhssgemm_gm1_nn_tce_512_256x256B128_epilogue_group_block_128_persis_stage2_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
       2, 2, 2,
       6,
       1, 2, 0,
@@ -532,9 +812,39 @@ inline void init_moe_gemm_asm_kern_registry() {
       6,
       1, 2, 0,
       1, 0,
+      0, 1,
+      0, 0,
+      e4m3e4m3ssssgemm_gm6_tn_tce_512_256x256B128_epilogue_mldz_group_group_128_persis_stage2_btmenc_scaledualbuffer
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 2,
+      6,
+      1, 2, 0,
+      1, 0,
       0, 0,
       1, 0,
       e4m3e4m3ssssgemm_gm6_tn_tce_512_256x256B128_epilogue_mldz_group_group_128_fsla_persis_stage2_scaledualbuffer
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 2,
+      6,
+      1, 2, 0,
+      1, 0,
+      0, 1,
+      1, 0,
+      e4m3e4m3ssssgemm_gm6_tn_tce_512_256x256B128_epilogue_mldz_group_group_128_fsla_persis_stage2_btmenc_scaledualbuffer
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 0,
+      1,
+      1, 2, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      e4m3e5m2bf16bf16ssgemm_gm1_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -555,6 +865,16 @@ inline void init_moe_gemm_asm_kern_registry() {
       0, 0,
       0, 0,
       e4m3e5m2bf16bf16ssgemm_gm4_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 0,
+      1,
+      1, 2, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      e4m3e5m2bf16bf16ssgemm_gm1_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2_btmenc
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -598,6 +918,36 @@ inline void init_moe_gemm_asm_kern_registry() {
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 0,
+      1,
+      1, 2, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      e4m3e5m2bf16bf16ssgemm_gm1_nn_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 0,
+      1,
+      1, 2, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      e4m3e5m2bf16bf16ssgemm_gm1_nn_tce_512_256x256B128_epilogue_group_block_128_persis_stage2_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 1,
+      1,
+      1, 2, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      e4m3e5m2hhssgemm_gm1_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
       2, 3, 1,
       3,
       1, 2, 0,
@@ -615,6 +965,16 @@ inline void init_moe_gemm_asm_kern_registry() {
       0, 0,
       0, 0,
       e4m3e5m2hhssgemm_gm4_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 1,
+      1,
+      1, 2, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      e4m3e5m2hhssgemm_gm1_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2_btmenc
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -658,6 +1018,26 @@ inline void init_moe_gemm_asm_kern_registry() {
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 1,
+      1,
+      1, 2, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      e4m3e5m2hhssgemm_gm1_nn_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 1,
+      1,
+      1, 2, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      e4m3e5m2hhssgemm_gm1_nn_tce_512_256x256B128_epilogue_group_block_128_persis_stage2_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
       2, 3, 2,
       6,
       1, 2, 0,
@@ -672,9 +1052,39 @@ inline void init_moe_gemm_asm_kern_registry() {
       6,
       1, 2, 0,
       1, 0,
+      0, 1,
+      0, 0,
+      e4m3e5m2ssssgemm_gm6_tn_tce_512_256x256B128_epilogue_mldz_group_group_128_persis_stage2_btmenc_scaledualbuffer
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 2,
+      6,
+      1, 2, 0,
+      1, 0,
       0, 0,
       1, 0,
       e4m3e5m2ssssgemm_gm6_tn_tce_512_256x256B128_epilogue_mldz_group_group_128_fsla_persis_stage2_scaledualbuffer
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 2,
+      6,
+      1, 2, 0,
+      1, 0,
+      0, 1,
+      1, 0,
+      e4m3e5m2ssssgemm_gm6_tn_tce_512_256x256B128_epilogue_mldz_group_group_128_fsla_persis_stage2_btmenc_scaledualbuffer
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 0,
+      1,
+      0, 2, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      e5m2e4m3bf16bf16ssgemm_gm1_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -695,6 +1105,16 @@ inline void init_moe_gemm_asm_kern_registry() {
       0, 0,
       0, 0,
       e5m2e4m3bf16bf16ssgemm_gm4_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 0,
+      1,
+      0, 2, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      e5m2e4m3bf16bf16ssgemm_gm1_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4_btmenc
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -738,6 +1158,36 @@ inline void init_moe_gemm_asm_kern_registry() {
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 0,
+      1,
+      0, 2, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      e5m2e4m3bf16bf16ssgemm_gm1_nn_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 0,
+      1,
+      0, 2, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      e5m2e4m3bf16bf16ssgemm_gm1_nn_tce_256_128x256B128_epilogue_group_block_128_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 1,
+      1,
+      0, 2, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      e5m2e4m3hhssgemm_gm1_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
       3, 2, 1,
       3,
       0, 2, 0,
@@ -755,6 +1205,16 @@ inline void init_moe_gemm_asm_kern_registry() {
       0, 0,
       0, 0,
       e5m2e4m3hhssgemm_gm4_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 1,
+      1,
+      0, 2, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      e5m2e4m3hhssgemm_gm1_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4_btmenc
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -798,6 +1258,36 @@ inline void init_moe_gemm_asm_kern_registry() {
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 1,
+      1,
+      0, 2, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      e5m2e4m3hhssgemm_gm1_nn_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 1,
+      1,
+      0, 2, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      e5m2e4m3hhssgemm_gm1_nn_tce_256_128x256B128_epilogue_group_block_128_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 0,
+      1,
+      0, 2, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      e5m2e5m2bf16bf16ssgemm_gm1_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
       3, 3, 0,
       3,
       0, 2, 0,
@@ -815,6 +1305,16 @@ inline void init_moe_gemm_asm_kern_registry() {
       0, 0,
       0, 0,
       e5m2e5m2bf16bf16ssgemm_gm4_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 0,
+      1,
+      0, 2, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      e5m2e5m2bf16bf16ssgemm_gm1_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4_btmenc
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -858,6 +1358,36 @@ inline void init_moe_gemm_asm_kern_registry() {
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 0,
+      1,
+      0, 2, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      e5m2e5m2bf16bf16ssgemm_gm1_nn_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 0,
+      1,
+      0, 2, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      e5m2e5m2bf16bf16ssgemm_gm1_nn_tce_256_128x256B128_epilogue_group_block_128_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 1,
+      1,
+      0, 2, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      e5m2e5m2hhssgemm_gm1_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
       3, 3, 1,
       3,
       0, 2, 0,
@@ -875,6 +1405,16 @@ inline void init_moe_gemm_asm_kern_registry() {
       0, 0,
       0, 0,
       e5m2e5m2hhssgemm_gm4_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 1,
+      1,
+      0, 2, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      e5m2e5m2hhssgemm_gm1_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4_btmenc
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -918,6 +1458,36 @@ inline void init_moe_gemm_asm_kern_registry() {
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 1,
+      1,
+      0, 2, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      e5m2e5m2hhssgemm_gm1_nn_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 1,
+      1,
+      0, 2, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      e5m2e5m2hhssgemm_gm1_nn_tce_256_128x256B128_epilogue_group_block_128_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 0,
+      1,
+      0, 2, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      e4m3e4m3bf16bf16ssgemm_gm1_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
       2, 2, 0,
       3,
       0, 2, 0,
@@ -935,6 +1505,16 @@ inline void init_moe_gemm_asm_kern_registry() {
       0, 0,
       0, 0,
       e4m3e4m3bf16bf16ssgemm_gm4_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 0,
+      1,
+      0, 2, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      e4m3e4m3bf16bf16ssgemm_gm1_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4_btmenc
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -978,6 +1558,36 @@ inline void init_moe_gemm_asm_kern_registry() {
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 0,
+      1,
+      0, 2, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      e4m3e4m3bf16bf16ssgemm_gm1_nn_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 0,
+      1,
+      0, 2, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      e4m3e4m3bf16bf16ssgemm_gm1_nn_tce_256_128x256B128_epilogue_group_block_128_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 1,
+      1,
+      0, 2, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      e4m3e4m3hhssgemm_gm1_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
       2, 2, 1,
       3,
       0, 2, 0,
@@ -995,6 +1605,16 @@ inline void init_moe_gemm_asm_kern_registry() {
       0, 0,
       0, 0,
       e4m3e4m3hhssgemm_gm4_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 1,
+      1,
+      0, 2, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      e4m3e4m3hhssgemm_gm1_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4_btmenc
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -1038,6 +1658,36 @@ inline void init_moe_gemm_asm_kern_registry() {
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 1,
+      1,
+      0, 2, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      e4m3e4m3hhssgemm_gm1_nn_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 1,
+      1,
+      0, 2, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      e4m3e4m3hhssgemm_gm1_nn_tce_256_128x256B128_epilogue_group_block_128_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 0,
+      1,
+      0, 2, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      e4m3e5m2bf16bf16ssgemm_gm1_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
       2, 3, 0,
       3,
       0, 2, 0,
@@ -1055,6 +1705,16 @@ inline void init_moe_gemm_asm_kern_registry() {
       0, 0,
       0, 0,
       e4m3e5m2bf16bf16ssgemm_gm4_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 0,
+      1,
+      0, 2, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      e4m3e5m2bf16bf16ssgemm_gm1_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4_btmenc
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -1098,6 +1758,36 @@ inline void init_moe_gemm_asm_kern_registry() {
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 0,
+      1,
+      0, 2, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      e4m3e5m2bf16bf16ssgemm_gm1_nn_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 0,
+      1,
+      0, 2, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      e4m3e5m2bf16bf16ssgemm_gm1_nn_tce_256_128x256B128_epilogue_group_block_128_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 1,
+      1,
+      0, 2, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      e4m3e5m2hhssgemm_gm1_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
       2, 3, 1,
       3,
       0, 2, 0,
@@ -1115,6 +1805,16 @@ inline void init_moe_gemm_asm_kern_registry() {
       0, 0,
       0, 0,
       e4m3e5m2hhssgemm_gm4_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 1,
+      1,
+      0, 2, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      e4m3e5m2hhssgemm_gm1_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4_btmenc
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -1158,6 +1858,356 @@ inline void init_moe_gemm_asm_kern_registry() {
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 1,
+      1,
+      0, 2, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      e4m3e5m2hhssgemm_gm1_nn_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 1,
+      1,
+      0, 2, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      e4m3e5m2hhssgemm_gm1_nn_tce_256_128x256B128_epilogue_group_block_128_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 0,
+      1,
+      1, 0, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      e5m2e4m3bf16bf16ssgemm_gm1_nt_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 0,
+      1,
+      1, 0, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      e5m2e4m3bf16bf16ssgemm_gm1_nt_tce_256_256x128B128_epilogue_group_block_128_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 0,
+      1,
+      1, 0, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      e5m2e4m3bf16bf16ssgemm_gm1_nn_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 0,
+      1,
+      1, 0, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      e5m2e4m3bf16bf16ssgemm_gm1_nn_tce_256_256x128B128_epilogue_group_block_128_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 1,
+      1,
+      1, 0, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      e5m2e4m3hhssgemm_gm1_nt_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 1,
+      1,
+      1, 0, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      e5m2e4m3hhssgemm_gm1_nt_tce_256_256x128B128_epilogue_group_block_128_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 1,
+      1,
+      1, 0, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      e5m2e4m3hhssgemm_gm1_nn_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 2, 1,
+      1,
+      1, 0, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      e5m2e4m3hhssgemm_gm1_nn_tce_256_256x128B128_epilogue_group_block_128_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 0,
+      1,
+      1, 0, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      e5m2e5m2bf16bf16ssgemm_gm1_nt_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 0,
+      1,
+      1, 0, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      e5m2e5m2bf16bf16ssgemm_gm1_nt_tce_256_256x128B128_epilogue_group_block_128_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 0,
+      1,
+      1, 0, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      e5m2e5m2bf16bf16ssgemm_gm1_nn_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 0,
+      1,
+      1, 0, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      e5m2e5m2bf16bf16ssgemm_gm1_nn_tce_256_256x128B128_epilogue_group_block_128_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 1,
+      1,
+      1, 0, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      e5m2e5m2hhssgemm_gm1_nt_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 1,
+      1,
+      1, 0, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      e5m2e5m2hhssgemm_gm1_nt_tce_256_256x128B128_epilogue_group_block_128_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 1,
+      1,
+      1, 0, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      e5m2e5m2hhssgemm_gm1_nn_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      3, 3, 1,
+      1,
+      1, 0, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      e5m2e5m2hhssgemm_gm1_nn_tce_256_256x128B128_epilogue_group_block_128_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 0,
+      1,
+      1, 0, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      e4m3e4m3bf16bf16ssgemm_gm1_nt_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 0,
+      1,
+      1, 0, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      e4m3e4m3bf16bf16ssgemm_gm1_nt_tce_256_256x128B128_epilogue_group_block_128_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 0,
+      1,
+      1, 0, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      e4m3e4m3bf16bf16ssgemm_gm1_nn_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 0,
+      1,
+      1, 0, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      e4m3e4m3bf16bf16ssgemm_gm1_nn_tce_256_256x128B128_epilogue_group_block_128_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 1,
+      1,
+      1, 0, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      e4m3e4m3hhssgemm_gm1_nt_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 1,
+      1,
+      1, 0, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      e4m3e4m3hhssgemm_gm1_nt_tce_256_256x128B128_epilogue_group_block_128_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 1,
+      1,
+      1, 0, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      e4m3e4m3hhssgemm_gm1_nn_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 2, 1,
+      1,
+      1, 0, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      e4m3e4m3hhssgemm_gm1_nn_tce_256_256x128B128_epilogue_group_block_128_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 0,
+      1,
+      1, 0, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      e4m3e5m2bf16bf16ssgemm_gm1_nt_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 0,
+      1,
+      1, 0, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      e4m3e5m2bf16bf16ssgemm_gm1_nt_tce_256_256x128B128_epilogue_group_block_128_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 0,
+      1,
+      1, 0, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      e4m3e5m2bf16bf16ssgemm_gm1_nn_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 0,
+      1,
+      1, 0, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      e4m3e5m2bf16bf16ssgemm_gm1_nn_tce_256_256x128B128_epilogue_group_block_128_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 1,
+      1,
+      1, 0, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      e4m3e5m2hhssgemm_gm1_nt_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 1,
+      1,
+      1, 0, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      e4m3e5m2hhssgemm_gm1_nt_tce_256_256x128B128_epilogue_group_block_128_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 1,
+      1,
+      1, 0, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      e4m3e5m2hhssgemm_gm1_nn_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      2, 3, 1,
+      1,
+      1, 0, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      e4m3e5m2hhssgemm_gm1_nn_tce_256_256x128B128_epilogue_group_block_128_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      0, 0, 1,
+      1,
+      1, 2, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      hhhhssgemm_gm1_nt_tce_512_256x256B128_epilogue_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
       0, 0, 1,
       3,
       1, 2, 0,
@@ -1179,6 +2229,16 @@ inline void init_moe_gemm_asm_kern_registry() {
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
       0, 0, 1,
+      1,
+      1, 2, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      hhhhssgemm_gm1_nt_tce_512_256x256B128_epilogue_persis_stage2_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      0, 0, 1,
       3,
       1, 2, 0,
       0, 1,
@@ -1195,6 +2255,36 @@ inline void init_moe_gemm_asm_kern_registry() {
       0, 1,
       0, 0,
       hhhhssgemm_gm4_nt_tce_512_256x256B128_epilogue_persis_stage2_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      0, 0, 1,
+      1,
+      1, 2, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      hhhhssgemm_gm1_nn_tce_512_256x256B128_epilogue_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      0, 0, 1,
+      1,
+      1, 2, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      hhhhssgemm_gm1_nn_tce_512_256x256B128_epilogue_persis_stage2_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      1, 1, 0,
+      1,
+      1, 2, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      bf16bf16bf16bf16ssgemm_gm1_nt_tce_512_256x256B128_epilogue_persis_stage2
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -1219,6 +2309,16 @@ inline void init_moe_gemm_asm_kern_registry() {
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
       1, 1, 0,
+      1,
+      1, 2, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      bf16bf16bf16bf16ssgemm_gm1_nt_tce_512_256x256B128_epilogue_persis_stage2_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      1, 1, 0,
       3,
       1, 2, 0,
       0, 1,
@@ -1238,6 +2338,26 @@ inline void init_moe_gemm_asm_kern_registry() {
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
+      1, 1, 0,
+      1,
+      1, 2, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      bf16bf16bf16bf16ssgemm_gm1_nn_tce_512_256x256B128_epilogue_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      1, 1, 0,
+      1,
+      1, 2, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      bf16bf16bf16bf16ssgemm_gm1_nn_tce_512_256x256B128_epilogue_persis_stage2_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
       1, 1, 2,
       6,
       1, 2, 0,
@@ -1248,6 +2368,16 @@ inline void init_moe_gemm_asm_kern_registry() {
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
+      1, 1, 2,
+      6,
+      1, 2, 0,
+      1, 0,
+      0, 1,
+      0, 0,
+      bf16bf16ssssgemm_gm6_tn_tce_512_256x256B128_epilogue_mldz_persis_stage2_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
       0, 0, 2,
       6,
       1, 2, 0,
@@ -1255,6 +2385,26 @@ inline void init_moe_gemm_asm_kern_registry() {
       0, 0,
       0, 0,
       hhssssgemm_gm6_tn_tce_512_256x256B128_epilogue_mldz_persis_stage2
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      0, 0, 2,
+      6,
+      1, 2, 0,
+      1, 0,
+      0, 1,
+      0, 0,
+      hhssssgemm_gm6_tn_tce_512_256x256B128_epilogue_mldz_persis_stage2_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      0, 0, 1,
+      1,
+      0, 2, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      hhhhssgemm_gm1_nt_tce_256_128x256B128_epilogue_persis_stage4
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -1279,6 +2429,16 @@ inline void init_moe_gemm_asm_kern_registry() {
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
       0, 0, 1,
+      1,
+      0, 2, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      hhhhssgemm_gm1_nt_tce_256_128x256B128_epilogue_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      0, 0, 1,
       3,
       0, 2, 0,
       0, 1,
@@ -1295,6 +2455,36 @@ inline void init_moe_gemm_asm_kern_registry() {
       0, 1,
       0, 0,
       hhhhssgemm_gm4_nt_tce_256_128x256B128_epilogue_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      0, 0, 1,
+      1,
+      0, 2, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      hhhhssgemm_gm1_nn_tce_256_128x256B128_epilogue_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      0, 0, 1,
+      1,
+      0, 2, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      hhhhssgemm_gm1_nn_tce_256_128x256B128_epilogue_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      1, 1, 0,
+      1,
+      0, 2, 0,
+      0, 1,
+      0, 0,
+      0, 0,
+      bf16bf16bf16bf16ssgemm_gm1_nt_tce_256_128x256B128_epilogue_persis_stage4
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -1319,6 +2509,16 @@ inline void init_moe_gemm_asm_kern_registry() {
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
       1, 1, 0,
+      1,
+      0, 2, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      bf16bf16bf16bf16ssgemm_gm1_nt_tce_256_128x256B128_epilogue_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      1, 1, 0,
       3,
       0, 2, 0,
       0, 1,
@@ -1338,6 +2538,26 @@ inline void init_moe_gemm_asm_kern_registry() {
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
+      1, 1, 0,
+      1,
+      0, 2, 0,
+      0, 0,
+      0, 0,
+      0, 0,
+      bf16bf16bf16bf16ssgemm_gm1_nn_tce_256_128x256B128_epilogue_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      1, 1, 0,
+      1,
+      0, 2, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      bf16bf16bf16bf16ssgemm_gm1_nn_tce_256_128x256B128_epilogue_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
       1, 1, 2,
       6,
       0, 2, 0,
@@ -1345,6 +2565,16 @@ inline void init_moe_gemm_asm_kern_registry() {
       0, 0,
       0, 0,
       bf16bf16ssssgemm_gm6_tn_tce_256_128x256B128_epilogue_mldz_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      1, 1, 2,
+      6,
+      0, 2, 0,
+      1, 0,
+      0, 1,
+      0, 0,
+      bf16bf16ssssgemm_gm6_tn_tce_256_128x256B128_epilogue_mldz_persis_stage4_btmenc
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -1357,564 +2587,14 @@ inline void init_moe_gemm_asm_kern_registry() {
       hhssssgemm_gm6_tn_tce_256_128x256B128_epilogue_mldz_persis_stage4
     )
 
-        REGISTER_MOE_GEMM_ASM_KERNEL(
-      3, 2, 0,
-      1,
-      1, 2, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      e5m2e4m3bf16bf16ssgemm_gm1_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
-    )
-
     REGISTER_MOE_GEMM_ASM_KERNEL(
-      3, 2, 0,
-      1,
-      1, 2, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      e5m2e4m3bf16bf16ssgemm_gm1_nn_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      3, 2, 1,
-      1,
-      1, 2, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      e5m2e4m3hhssgemm_gm1_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      3, 2, 1,
-      1,
-      1, 2, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      e5m2e4m3hhssgemm_gm1_nn_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      3, 3, 0,
-      1,
-      1, 2, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      e5m2e5m2bf16bf16ssgemm_gm1_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      3, 3, 0,
-      1,
-      1, 2, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      e5m2e5m2bf16bf16ssgemm_gm1_nn_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      3, 3, 1,
-      1,
-      1, 2, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      e5m2e5m2hhssgemm_gm1_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      3, 3, 1,
-      1,
-      1, 2, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      e5m2e5m2hhssgemm_gm1_nn_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      2, 2, 0,
-      1,
-      1, 2, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      e4m3e4m3bf16bf16ssgemm_gm1_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      2, 2, 0,
-      1,
-      1, 2, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      e4m3e4m3bf16bf16ssgemm_gm1_nn_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      2, 2, 1,
-      1,
-      1, 2, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      e4m3e4m3hhssgemm_gm1_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      2, 2, 1,
-      1,
-      1, 2, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      e4m3e4m3hhssgemm_gm1_nn_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      2, 3, 0,
-      1,
-      1, 2, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      e4m3e5m2bf16bf16ssgemm_gm1_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      2, 3, 0,
-      1,
-      1, 2, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      e4m3e5m2bf16bf16ssgemm_gm1_nn_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      2, 3, 1,
-      1,
-      1, 2, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      e4m3e5m2hhssgemm_gm1_nt_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      2, 3, 1,
-      1,
-      1, 2, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      e4m3e5m2hhssgemm_gm1_nn_tce_512_256x256B128_epilogue_group_block_128_persis_stage2
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      3, 2, 0,
-      1,
+      0, 0, 2,
+      6,
       0, 2, 0,
+      1, 0,
       0, 1,
       0, 0,
-      0, 0,
-      e5m2e4m3bf16bf16ssgemm_gm1_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      3, 2, 0,
-      1,
-      0, 2, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      e5m2e4m3bf16bf16ssgemm_gm1_nn_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      3, 2, 1,
-      1,
-      0, 2, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      e5m2e4m3hhssgemm_gm1_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      3, 2, 1,
-      1,
-      0, 2, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      e5m2e4m3hhssgemm_gm1_nn_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      3, 3, 0,
-      1,
-      0, 2, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      e5m2e5m2bf16bf16ssgemm_gm1_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      3, 3, 0,
-      1,
-      0, 2, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      e5m2e5m2bf16bf16ssgemm_gm1_nn_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      3, 3, 1,
-      1,
-      0, 2, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      e5m2e5m2hhssgemm_gm1_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      3, 3, 1,
-      1,
-      0, 2, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      e5m2e5m2hhssgemm_gm1_nn_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      2, 2, 0,
-      1,
-      0, 2, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      e4m3e4m3bf16bf16ssgemm_gm1_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      2, 2, 0,
-      1,
-      0, 2, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      e4m3e4m3bf16bf16ssgemm_gm1_nn_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      2, 2, 1,
-      1,
-      0, 2, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      e4m3e4m3hhssgemm_gm1_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      2, 2, 1,
-      1,
-      0, 2, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      e4m3e4m3hhssgemm_gm1_nn_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      2, 3, 0,
-      1,
-      0, 2, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      e4m3e5m2bf16bf16ssgemm_gm1_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      2, 3, 0,
-      1,
-      0, 2, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      e4m3e5m2bf16bf16ssgemm_gm1_nn_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      2, 3, 1,
-      1,
-      0, 2, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      e4m3e5m2hhssgemm_gm1_nt_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      2, 3, 1,
-      1,
-      0, 2, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      e4m3e5m2hhssgemm_gm1_nn_tce_256_128x256B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      3, 2, 0,
-      1,
-      1, 0, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      e5m2e4m3bf16bf16ssgemm_gm1_nt_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      3, 2, 0,
-      1,
-      1, 0, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      e5m2e4m3bf16bf16ssgemm_gm1_nn_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      3, 2, 1,
-      1,
-      1, 0, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      e5m2e4m3hhssgemm_gm1_nt_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      3, 2, 1,
-      1,
-      1, 0, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      e5m2e4m3hhssgemm_gm1_nn_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      3, 3, 0,
-      1,
-      1, 0, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      e5m2e5m2bf16bf16ssgemm_gm1_nt_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      3, 3, 0,
-      1,
-      1, 0, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      e5m2e5m2bf16bf16ssgemm_gm1_nn_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      3, 3, 1,
-      1,
-      1, 0, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      e5m2e5m2hhssgemm_gm1_nt_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      3, 3, 1,
-      1,
-      1, 0, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      e5m2e5m2hhssgemm_gm1_nn_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      2, 2, 0,
-      1,
-      1, 0, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      e4m3e4m3bf16bf16ssgemm_gm1_nt_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      2, 2, 0,
-      1,
-      1, 0, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      e4m3e4m3bf16bf16ssgemm_gm1_nn_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      2, 2, 1,
-      1,
-      1, 0, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      e4m3e4m3hhssgemm_gm1_nt_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      2, 2, 1,
-      1,
-      1, 0, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      e4m3e4m3hhssgemm_gm1_nn_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      2, 3, 0,
-      1,
-      1, 0, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      e4m3e5m2bf16bf16ssgemm_gm1_nt_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      2, 3, 0,
-      1,
-      1, 0, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      e4m3e5m2bf16bf16ssgemm_gm1_nn_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      2, 3, 1,
-      1,
-      1, 0, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      e4m3e5m2hhssgemm_gm1_nt_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      2, 3, 1,
-      1,
-      1, 0, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      e4m3e5m2hhssgemm_gm1_nn_tce_256_256x128B128_epilogue_group_block_128_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      0, 0, 1,
-      1,
-      1, 2, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      hhhhssgemm_gm1_nt_tce_512_256x256B128_epilogue_persis_stage2
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      0, 0, 1,
-      1,
-      1, 2, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      hhhhssgemm_gm1_nn_tce_512_256x256B128_epilogue_persis_stage2
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      1, 1, 0,
-      1,
-      1, 2, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      bf16bf16bf16bf16ssgemm_gm1_nt_tce_512_256x256B128_epilogue_persis_stage2
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      1, 1, 0,
-      1,
-      1, 2, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      bf16bf16bf16bf16ssgemm_gm1_nn_tce_512_256x256B128_epilogue_persis_stage2
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      0, 0, 1,
-      1,
-      0, 2, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      hhhhssgemm_gm1_nt_tce_256_128x256B128_epilogue_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      0, 0, 1,
-      1,
-      0, 2, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      hhhhssgemm_gm1_nn_tce_256_128x256B128_epilogue_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      1, 1, 0,
-      1,
-      0, 2, 0,
-      0, 1,
-      0, 0,
-      0, 0,
-      bf16bf16bf16bf16ssgemm_gm1_nt_tce_256_128x256B128_epilogue_persis_stage4
-    )
-
-    REGISTER_MOE_GEMM_ASM_KERNEL(
-      1, 1, 0,
-      1,
-      0, 2, 0,
-      0, 0,
-      0, 0,
-      0, 0,
-      bf16bf16bf16bf16ssgemm_gm1_nn_tce_256_128x256B128_epilogue_persis_stage4
+      hhssssgemm_gm6_tn_tce_256_128x256B128_epilogue_mldz_persis_stage4_btmenc
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -1931,10 +2611,30 @@ inline void init_moe_gemm_asm_kern_registry() {
       0, 0, 1,
       1,
       1, 0, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      hhhhssgemm_gm1_nt_tce_256_256x128B128_epilogue_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      0, 0, 1,
+      1,
+      1, 0, 0,
       0, 0,
       0, 0,
       0, 0,
       hhhhssgemm_gm1_nn_tce_256_256x128B128_epilogue_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      0, 0, 1,
+      1,
+      1, 0, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      hhhhssgemm_gm1_nn_tce_256_256x128B128_epilogue_persis_stage4_btmenc
     )
 
     REGISTER_MOE_GEMM_ASM_KERNEL(
@@ -1951,10 +2651,30 @@ inline void init_moe_gemm_asm_kern_registry() {
       1, 1, 0,
       1,
       1, 0, 0,
+      0, 1,
+      0, 1,
+      0, 0,
+      bf16bf16bf16bf16ssgemm_gm1_nt_tce_256_256x128B128_epilogue_persis_stage4_btmenc
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      1, 1, 0,
+      1,
+      1, 0, 0,
       0, 0,
       0, 0,
       0, 0,
       bf16bf16bf16bf16ssgemm_gm1_nn_tce_256_256x128B128_epilogue_persis_stage4
+    )
+
+    REGISTER_MOE_GEMM_ASM_KERNEL(
+      1, 1, 0,
+      1,
+      1, 0, 0,
+      0, 0,
+      0, 1,
+      0, 0,
+      bf16bf16bf16bf16ssgemm_gm1_nn_tce_256_256x128B128_epilogue_persis_stage4_btmenc
     )
 
 // clang-format on

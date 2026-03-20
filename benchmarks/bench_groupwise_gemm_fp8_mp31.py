@@ -7,7 +7,7 @@ from mate.testing.utils import (
     make_deepgemm_contig_m_indices,
     make_deepgemm_masked_m,
 )
-from mate.gemm import ragged_moe_gemm_8bit, masked_moe_gemm_8bit, k_grouped_contig_gemm_8bit, k_grouped_contig_gemm_16bit
+from mate.deep_gemm import m_grouped_fp8_gemm_nt_contiguous, m_grouped_fp8_gemm_nt_masked, k_grouped_fp8_gemm_tn_contiguous, k_grouped_bf16_gemm_tn_contiguous
 
 
 def bench_group_deepgemm_fp8_nt_groupwise(
@@ -37,11 +37,11 @@ def bench_group_deepgemm_fp8_nt_groupwise(
     )
 
     measurements = bench_gpu_time(
-        lambda: ragged_moe_gemm_8bit(
+        lambda: m_grouped_fp8_gemm_nt_contiguous(
             (fp8_a, scale_a),
             (fp8_b, scale_b),
-            m_indices,
             d,
+            m_indices,
             scale_granularity_mnk,
             alignment_m=select_tile_m,
         ),
@@ -108,13 +108,13 @@ def bench_batch_deepgemm_fp8_nt_groupwise(
     )
 
     measurements = bench_gpu_time(
-        lambda: masked_moe_gemm_8bit(
+        lambda: m_grouped_fp8_gemm_nt_masked(
             (fp8_a, scale_a),
             (fp8_b, scale_b),
-            masked_m,
             d,
-            scale_granularity_mnk,
+            masked_m,
             expected_m_per_group,
+            scale_granularity_mnk,
         ),
         dry_run_time_ms=100,
         repeat_time_ms=1000,
@@ -187,12 +187,12 @@ def bench_k_grouped_contig_fp8_tn_groupwise(
     scale_b = torch.cat(scale_b_, dim=0).contiguous()
 
     measurements = bench_gpu_time(
-        lambda: k_grouped_contig_gemm_8bit(
+        lambda: k_grouped_fp8_gemm_tn_contiguous(
             (fp8_a, scale_a),
             (fp8_b, scale_b),
             d,
+            None,
             group_k_idx,
-            'TN',
             scale_granularity_mnk,
         ),
         dry_run_time_ms=100,
@@ -240,12 +240,12 @@ def bench_k_grouped_contig_bf16_tn_groupwise(
     b_bf16 = b_fp32.clone().to(in_dtype)
 
     measurements = bench_gpu_time(
-        lambda: k_grouped_contig_gemm_16bit(
+        lambda: k_grouped_bf16_gemm_tn_contiguous(
             a_bf16,
             b_bf16,
             d,
+            None,
             group_k_idx,
-            'TN',
         ),
         dry_run_time_ms=100,
         repeat_time_ms=1000,
