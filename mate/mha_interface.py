@@ -142,26 +142,40 @@ def _flash_attn_forward(
         q=q,
         k=k,
         v=v,
+        k_new=k_new,
+        v_new=v_new,
+        q_v=qv,
         cu_seqlens_q=cu_seqlens_q,
         cu_seqlens_k=cu_seqlens_k,
+        cu_seqlens_k_new=cu_seqlens_k_new,
         seqused_q=seqused_q,
         seqused_k=seqused_k,
-        page_table=page_table,
         max_seqlen_q=max_seqlen_q,
-        max_seqlen_kv=max_seqlen_k,
+        max_seqlen_k=max_seqlen_k,
+        page_table=page_table,
+        kv_batch_idx=kv_batch_idx,
+        leftpad_k=leftpad_k,
+        rotary_cos=rotary_cos,
+        rotary_sin=rotary_sin,
+        seqlens_rotary=seqlens_rotary,
+        q_descale=q_descale,
+        k_descale=k_descale,
+        v_descale=v_descale,
         softmax_scale=softmax_scale,
-        causal=causal,
-        softcap=None,
+        is_causal=causal,
         window_size_left=window_size[0],
         window_size_right=window_size[1],
+        attention_chunk=attention_chunk,
         learnable_sink=learnable_sink,
-        packgqa=pack_gqa,
-        return_lse=True,
-        out=out,
-        lse=None,
+        softcap=softcap,
+        is_rotary_interleaved=rotary_interleaved,
+        scheduler_metadata=scheduler_metadata,
+        num_splits=num_splits,
+        pack_gqa=pack_gqa,
         mp_margin=sm_margin,
-        num_split=num_splits,
-        metadata=scheduler_metadata,
+        return_lse=True,
+        lse=None,
+        out=out,
     )
 
     return out, softmax_lse, *rest
@@ -257,14 +271,6 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
         return_softmax_lse: bool = False,
         backend: str = "auto",  # "auto", "mutlass", "mubin"
     ):
-        assert qv is None, "qv parameter is not supported yet"
-        assert q_descale is None, "q_descale parameter is not supported yet"
-        assert k_descale is None, "k_descale parameter is not supported yet"
-        assert v_descale is None, "v_descale parameter is not supported yet"
-        assert attention_chunk == 0, "attention_chunk parameter is not supported yet"
-        assert softcap == 0.0, "softcap parameter is not supported yet"
-        assert deterministic is False, "deterministic parameter is not supported yet"
-
         select_backend = backend
         if select_backend == "auto":
             enable_mubin = _check_valid_asm_input(
@@ -324,7 +330,7 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
                 learnable_sink=learnable_sink,
                 attention_chunk=attention_chunk,
                 softcap=softcap,
-                rotary_interleaved=None,
+                rotary_interleaved=True,
                 scheduler_metadata=scheduler_metadata,
                 num_splits=num_splits,
                 pack_gqa=pack_gqa,
@@ -594,14 +600,6 @@ def flash_attn_varlen_func(
         * The log sum exp value, shape ``(nheads, total_q)``
     """
 
-    assert qv is None, "qv parameter is not supported yet"
-    assert q_descale is None, "q_descale parameter is not supported yet"
-    assert k_descale is None, "k_descale parameter is not supported yet"
-    assert v_descale is None, "v_descale parameter is not supported yet"
-    assert attention_chunk == 0, "attention_chunk parameter is not supported yet"
-    assert softcap == 0.0, "softcap parameter is not supported yet"
-    assert deterministic is False, "deterministic parameter is not supported yet"
-
     return FlashAttnVarlenFunc.apply(
         q,
         k,
@@ -761,21 +759,6 @@ def flash_attn_with_kvcache(
           or ``(nheads, total_q)`` if cu_seqlens_q is not None
 
     """
-    # unsupport cases
-    assert k is None, "k parameter is not supported yet"
-    assert v is None, "v parameter is not supported yet"
-    assert rotary_cos is None, "rotary_cos parameter is not supported yet"
-    assert rotary_sin is None, "rotary_sin parameter is not supported yet"
-    assert cache_batch_idx is None, "cache_batch_idx parameter is not supported yet"
-    assert cache_leftpad is None, "cache_leftpad parameter is not supported yet"
-    assert cu_seqlens_k_new is None, "cu_seqlens_k_new parameter is not supported yet"
-    assert rotary_seqlens is None, "rotary_seqlens parameter is not supported yet"
-    assert q_descale is None, "q_descale parameter is not supported yet"
-    assert k_descale is None, "k_descale parameter is not supported yet"
-    assert v_descale is None, "v_descale parameter is not supported yet"
-    assert attention_chunk == 0, "attention_chunk parameter is not supported yet"
-    assert softcap == 0.0, "softcap parameter is not supported yet"
-
     assert k_cache.stride(-1) == 1, "k_cache must have contiguous last dimension"
     assert v_cache.stride(-1) == 1, "v_cache must have contiguous last dimension"
     if softmax_scale is None:
@@ -810,26 +793,44 @@ def flash_attn_with_kvcache(
             q=q,
             k=k_cache,
             v=v_cache,
+            k_new=None,
+            v_new=None,
+            q_v=qv,
             cu_seqlens_q=cu_seqlens_q,
             cu_seqlens_k=None,
+            cu_seqlens_k_new=cu_seqlens_k_new,
             seqused_q=None,
             seqused_k=cache_seqlens,
-            page_table=page_table,
             max_seqlen_q=max_seqlen_q,
-            max_seqlen_kv=None,
+            max_seqlen_k=None,
+            page_table=page_table,
+            kv_batch_idx=cache_batch_idx,
+            leftpad_k=cache_leftpad,
+            rotary_cos=rotary_cos,
+            rotary_sin=rotary_sin,
+            seqlens_rotary=rotary_seqlens,
+            q_descale=q_descale,
+            k_descale=k_descale,
+            v_descale=v_descale,
             softmax_scale=softmax_scale,
-            causal=causal,
+            is_causal=causal,
             window_size_left=window_size[0],
             window_size_right=window_size[1],
+            attention_chunk=attention_chunk,
             learnable_sink=learnable_sink,
-            packgqa=pack_gqa,
-            return_lse=return_softmax_lse,
+            softcap=softcap,
+            is_rotary_interleaved=rotary_interleaved,
+            scheduler_metadata=scheduler_metadata,
+            num_splits=num_splits,
+            pack_gqa=pack_gqa,
             mp_margin=sm_margin,
-            num_split=num_splits,
-            metadata=scheduler_metadata,
+            return_lse=return_softmax_lse,
+            lse=None,
+            out=None,
         )
 
     return (out, softmax_lse, *rest) if return_softmax_lse else out
+
 
 @mate_api
 def get_scheduler_metadata(
@@ -857,15 +858,6 @@ def get_scheduler_metadata(
     pack_gqa=None,  # Can be tuned for speed
     mp_margin=0,  # Can be tuned if some MPs are used for communication):
 ):
-    # unsupport cases
-    assert cu_seqlens_k_new is None, "cu_seqlens_k_new is not supported yet"
-    assert cache_leftpad is None, "cache_leftpad is not supported yet"
-    assert max_seqlen_k_new == 0 or max_seqlen_k_new is None, (
-        "max_seqlen_k_new > 0 is not supported yet"
-    )
-    assert attention_chunk == 0, "attention_chunk != 0 is not supported yet"
-    assert has_softcap is False, "softcap != 0 is not supported yet"
-
     seqused_q = maybe_contiguous(seqused_q)
     seqused_k = maybe_contiguous(seqused_k)
     if headdim_v is None:

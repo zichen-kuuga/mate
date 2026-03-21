@@ -13,6 +13,7 @@
 #include "mate/attention/fmha/metadata.hpp"
 
 #include "mate_utils.muh"
+#include "tvm_ffi_utils.hpp"
 
 using namespace mute;
 using namespace tvm;
@@ -21,24 +22,40 @@ ffi::Array<ffi::Any> {{ func_name }} (
   ffi::TensorView q,
   ffi::TensorView k,
   ffi::TensorView v,
+  ffi::Optional<ffi::TensorView> k_new,
+  ffi::Optional<ffi::TensorView> v_new,
+  ffi::Optional<ffi::TensorView> q_v,
   ffi::Optional<ffi::TensorView> cu_seqlens_q,
   ffi::Optional<ffi::TensorView> cu_seqlens_k,
+  ffi::Optional<ffi::TensorView> cu_seqlens_k_new,
   ffi::Optional<ffi::TensorView> seqused_q,
   ffi::Optional<ffi::TensorView> seqused_k,
-  ffi::Optional<ffi::TensorView> page_table,
   ffi::Optional<int> max_seqlen_q,
   ffi::Optional<int> max_seqlen_kv,
+  ffi::Optional<ffi::TensorView> page_table,
+  ffi::Optional<ffi::TensorView> kv_batch_idx,
+  ffi::Optional<ffi::TensorView> leftpad_k,
+  ffi::Optional<ffi::TensorView> rotary_cos,
+  ffi::Optional<ffi::TensorView> rotary_sin,
+  ffi::Optional<ffi::TensorView> seqlens_rotary,
+  ffi::Optional<ffi::TensorView> q_descale,
+  ffi::Optional<ffi::TensorView> k_descale,
+  ffi::Optional<ffi::TensorView> v_descale,
   float const softmax_scale,
+  bool const is_causal,
   int const window_size_left,
   int const window_size_right,
-  ffi::Optional<ffi::TensorView> learnable_sink,
-  ffi::TensorView out,
-  ffi::TensorView lse,
-  int mp_margin,
+  int const attention_chunk,
+  float const softcap,
+  bool const is_rotary_interleaved,
+  int const mp_margin,
+  int const num_splits,
   ffi::Optional<ffi::TensorView> num_splits_dynamic,
   ffi::Optional<ffi::TensorView> batch_table,
   ffi::Optional<ffi::TensorView> num_m_blocks,
-  ffi::Optional<int> num_split_
+  ffi::Optional<ffi::TensorView> learnable_sink,
+  ffi::TensorView out,
+  ffi::TensorView lse
 ) {
   // FMHA config
   constexpr bool HasCuseqlensQ = {{ 'true' if has_cu_seqlens_q else 'false' }};
@@ -69,7 +86,7 @@ ffi::Array<ffi::Any> {{ func_name }} (
 
   // If no metadata, fallback to SingleTileScheduler without split.
   constexpr bool IsSplit = HasMetadata;
-  int num_split = IsSplit ? num_split_.value() : 1;
+  int num_split = IsSplit ? num_splits : 1;
 
   using Element = {{ element }};
   using ElementAccumulator = float;

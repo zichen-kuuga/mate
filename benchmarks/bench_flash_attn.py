@@ -1,319 +1,300 @@
-from itertools import product
-from collections import namedtuple
-from einops import repeat
-
 import torch
+from typing import cast, List, Tuple, Union, Optional
 
+from bench_flash_attn_config import FlashAttnBenchConfig
+from bench_utils import print_flash_attn_benchmark
 from mate.testing.utils import bench_kineto
-from mate.testing.flash_attn import unpad_input, generate_block_kvcache
-from mate import flash_attn_with_kvcache
+from mate import flash_attn_varlen_func, flash_attn_with_kvcache
 from mate.mha_interface import get_scheduler_metadata
 
+MATE_BENCH_FMHA_DTYPE = torch.bfloat16
+MATE_BENCH_FMHA_DEVICE = "musa"
 
-def gen_padding_mask_from_seqlen(seqlen, batch_size, device="musa"):
-    max_seqlen = max(seqlen)
-    lengths = torch.tensor(seqlen, dtype=torch.int32, device=device).reshape(
-        batch_size, 1
-    )
-    padding_mask = (
-        repeat(torch.arange(max_seqlen, device=device), "s -> b s", b=batch_size)
-        < lengths
-    )
-    return padding_mask
+MATE_BENCH_FMHA_ENABLE_TRACE = False
+MATE_BENCH_FMHA_FLUSH_L2 = True
 
 
-PerfCfg = namedtuple(
-    "PerfCfg",
-    [
-        "seqlen_q",
-        "head_q",
-        "headdim_qk",
-        "seqlen_kv",
-        "head_kv",
-        "headdim_vo",
-        "is_varlen_q",
-        "is_packgqa",
-        "is_causal",
-        "window_size",
-    ],
-)
+def gen_bench_config() -> List[dict]:
+    cases = [
+        {
+            "name": "prefill",
+            "batch_size": 56,
+            "seqlen_q": [4096] * 56,
+            "seqlen_kv": [4096] * 56,
+            "head_q": 64,
+            "head_kv": 4,
+            "headdim_qk": 128,
+            "headdim_vo": 128,
+            "is_packgqa": True,
+            "is_causal": False,
+            "window_size": (None, None),
+            "page_size": None,
+            "num_splits": 0,
+            "backend": "mutlass",
+            "dtype": MATE_BENCH_FMHA_DTYPE,
+            "device": MATE_BENCH_FMHA_DEVICE,
+            "force_flash_attn_with_kvcache": False,
+            "seqused_q": None,
+            "seqused_kv": None,
+        },
+        {
+            "name": "decode",
+            "batch_size": 56,
+            "seqlen_q": [1] * 56,
+            "seqlen_kv": [4096] * 56,
+            "head_q": 64,
+            "head_kv": 4,
+            "headdim_qk": 128,
+            "headdim_vo": 128,
+            "is_packgqa": True,
+            "is_causal": True,
+            "window_size": (None, None),
+            "page_size": 64,
+            "num_splits": 0,
+            "backend": "mutlass",
+            "dtype": MATE_BENCH_FMHA_DTYPE,
+            "device": MATE_BENCH_FMHA_DEVICE,
+            "force_flash_attn_with_kvcache": False,
+            "seqused_q": None,
+            "seqused_kv": None,
+        },
+        {
+            "name": "mubin-bshd",
+            "batch_size": 56,
+            "seqlen_q": 1024,
+            "seqlen_kv": 4096,
+            "head_q": 16,
+            "head_kv": 1,
+            "headdim_qk": 128,
+            "headdim_vo": 128,
+            "is_packgqa": True,
+            "is_causal": False,
+            "window_size": (None, None),
+            "page_size": None,
+            "num_splits": 0,
+            "backend": "mubin",
+            "dtype": MATE_BENCH_FMHA_DTYPE,
+            "device": MATE_BENCH_FMHA_DEVICE,
+            "force_flash_attn_with_kvcache": False,
+            "seqused_q": None,
+            "seqused_kv": None,
+        },
+        {
+            "name": "mubin-raggqkv",
+            "batch_size": 56,
+            "seqlen_q": [1024] * 56,
+            "seqlen_kv": [4096] * 56,
+            "head_q": 32,
+            "head_kv": 2,
+            "headdim_qk": 128,
+            "headdim_vo": 128,
+            "is_packgqa": True,
+            "is_causal": True,
+            "window_size": (None, None),
+            "page_size": None,
+            "num_splits": 0,
+            "backend": "mubin",
+            "dtype": MATE_BENCH_FMHA_DTYPE,
+            "device": MATE_BENCH_FMHA_DEVICE,
+            "force_flash_attn_with_kvcache": False,
+            "seqused_q": None,
+            "seqused_kv": None,
+        },
+    ]
 
-gen_trace = True
-verbose = False
+    return cases
 
-device = "musa"
 
-dtype = torch.bfloat16
-dtype_gen = torch.bfloat16 if dtype == torch.float8_e4m3fn else dtype
-
-page_size = 64
-
-# Perf Config
-batch_size = 56
-seqlens_q = [[1 for _ in range(batch_size)]]
-head_q = [64]
-seqlens_kv = [[4096 for _ in range(batch_size)]]
-head_kv = [4]
-
-# batch_size = 2
-# seqlens_q = [[4 for _ in range(batch_size)]]
-# head_q = [12]
-# seqlens_kv = [[65536 for _ in range(batch_size)]]
-# head_kv = [1]
-
-headdim_qk = [128]
-headdim_vo = [128]
-
-varlen_q = [True]
-packgqa = [True, False]
-causal = [True, False]
-window_size = [[None, None]]  # left, right
-
-perf_configs = product(
-    seqlens_q,
-    head_q,
-    headdim_qk,
-    seqlens_kv,
-    head_kv,
-    headdim_vo,
-    varlen_q,
-    packgqa,
-    causal,
-    window_size,
-)
-
-for conf_idx, cfg in enumerate(PerfCfg(*perf_config) for perf_config in perf_configs):
-    seqlen_q = cfg.seqlen_q
-    head_q = cfg.head_q
-    headdim_qk = cfg.headdim_qk
-    seqlen_kv = cfg.seqlen_kv
-    head_kv = cfg.head_kv
-    headdim_vo = cfg.headdim_vo
-
-    window_size = cfg.window_size
-
-    is_varlen_q = cfg.is_varlen_q
-    is_varlen_kv = False
-    is_packgqa = cfg.is_packgqa
-    is_causal = cfg.is_causal
-    is_local = False
-    is_paged_kv = page_size is not None
-
-    if is_varlen_q and is_paged_kv:
-        if len(seqlen_q) != len(seqlen_kv):
-            continue
-
-    # TODO: FP8
-    assert dtype == dtype_gen
-
-    batch_size = len(seqlen_q)
-
-    # gen Q data
-    max_seqlen_q = max(seqlen_q)
-    cu_seqlens_q = None
-    if is_varlen_q:
-        q = torch.randn(
-            batch_size,
-            max_seqlen_q,
-            head_q,
-            headdim_qk,
-            device=device,
-            dtype=dtype_gen,
-            requires_grad=True,
-        )
-        q_mask = gen_padding_mask_from_seqlen(seqlen_q, batch_size, device)
-        q_unpad, indices_q, cu_seqlens_q, _, *rest = unpad_input(q, q_mask)
-    else:
-        q = torch.randn(
-            batch_size,
-            max_seqlen_q,
-            head_q,
-            headdim_qk,
-            device=device,
-            dtype=dtype_gen,
-            requires_grad=True,
-        )
-
-    # gen KV data
-    max_seqlen_kv = max(seqlen_kv)
-    seqused_k = None
-    if is_paged_kv:
-        (
-            k,
-            v,
-            page_table,
-            k_paged,
-            v_paged,
-            num_blocks,
-        ) = generate_block_kvcache(
-            max_seqlen_kv,
-            page_size,
-            batch_size,
-            head_kv,
-            headdim_qk,
-            headdim_vo,
-            device,
-            dtype_gen,
-        )
-        seqused_k = torch.tensor(seqlen_kv, device=device, dtype=torch.int32)
-    elif is_varlen_kv:
-        # TODO: impl
-        # cache_seqlens = torch.tensor(seqlen_kv ,device=device, dtype=dtype_gen)
-        pass
-    else:
-        k = torch.randn(
-            batch_size,
-            max_seqlen_kv,
-            head_kv,
-            headdim_qk,
-            device=device,
-            dtype=dtype_gen,
-            requires_grad=True,
-        )
-        v = torch.randn(
-            batch_size,
-            max_seqlen_kv,
-            head_kv,
-            headdim_vo,
-            device=device,
-            dtype=dtype_gen,
-            requires_grad=True,
-        )
-        seqused_k = torch.full(
-            (batch_size,), max_seqlen_kv, device=device, dtype=torch.int32
-        )
-
-    num_splits = 0
-    metadata = get_scheduler_metadata(
+def run_bench(
+    batch_size: int,
+    seqlen_q: Union[int, List[int]],
+    seqlen_kv: Union[int, List[int]],
+    head_q: int,
+    head_kv: int,
+    headdim_qk: int,
+    headdim_vo: int,
+    is_packgqa: bool,
+    is_causal: bool,
+    window_size: Tuple[Optional[int], Optional[int]] = (None, None),
+    page_size: Optional[int] = None,
+    num_splits: int = 0,
+    dtype: torch.dtype = torch.bfloat16,
+    backend: str = "mutlass",
+    device: str = "musa",
+    num_tests: int = 10,
+    force_flash_attn_with_kvcache: bool = False,
+    name: str = "",
+    seqused_q: Optional[List[int]] = None,
+    seqused_kv: Optional[List[int]] = None,
+) -> float:
+    cfg = FlashAttnBenchConfig(
         batch_size=batch_size,
-        max_seqlen_q=max_seqlen_q,
-        max_seqlen_k=max_seqlen_kv,
-        num_heads_q=head_q,
-        num_heads_kv=head_kv,
-        headdim=headdim_qk,
-        seqused_q=None,
-        seqused_k=seqused_k,
-        headdim_v=headdim_vo,
-        qkv_dtype=dtype,
-        cu_seqlens_q=cu_seqlens_q,
-        cu_seqlens_k=None,
-        cu_seqlens_k_new=None,
-        cache_leftpad=None,
-        max_seqlen_k_new=None,
-        causal=is_causal,
+        seqlen_q=seqlen_q,
+        seqlen_kv=seqlen_kv,
+        head_q=head_q,
+        head_kv=head_kv,
+        headdim_qk=headdim_qk,
+        headdim_vo=headdim_vo,
+        is_packgqa=is_packgqa,
+        is_causal=is_causal,
         window_size=window_size,
-        attention_chunk=0,
-        has_softcap=False,
-        num_splits=num_splits,
-        pack_gqa=is_packgqa,
-        mp_margin=0,
+        page_size=page_size,
+        device=device,
+        dtype=dtype,
+        seqused_q=seqused_q,
+        seqused_kv=seqused_kv,
     )
 
-    # print(metadata.view(4, -1))
-    # metadata = None
+    if backend == "mubin":
+        # only check part of unsupport cases
+        if cfg.is_varlen_q != cfg.is_varlen_kv:
+            raise ValueError(
+                f"For 'mubin' backend, Q and KV must be both varlen or both non-varlen. "
+                f"Got is_varlen_q={cfg.is_varlen_q}, is_varlen_kv={cfg.is_varlen_kv}"
+            )
+        if force_flash_attn_with_kvcache:
+            raise ValueError(
+                "For 'mubin' backend, force_flash_attn_with_kvcache must be False"
+            )
+
+    q = cfg.q_tensor
+    kv = cfg.kv_tensor
+    k, v = kv.k, kv.v
+
+    if num_splits < 0:
+        metadata = None
+    else:
+        metadata = get_scheduler_metadata(
+            batch_size=cfg.batch_size,
+            max_seqlen_q=cfg.max_seqlen_q,
+            max_seqlen_k=cfg.max_seqlen_kv,
+            num_heads_q=cfg.head_q,
+            num_heads_kv=cfg.head_kv,
+            headdim=cfg.headdim_qk,
+            seqused_q=cfg.seqused_q_tensor,
+            seqused_k=cfg.seqused_kv_tensor,
+            headdim_v=cfg.headdim_vo,
+            qkv_dtype=cfg.dtype,
+            cu_seqlens_q=cfg.cu_seqlens_q,
+            cu_seqlens_k=cfg.cu_seqlens_kv,
+            cu_seqlens_k_new=None,
+            cache_leftpad=None,
+            max_seqlen_k_new=None,
+            causal=cfg.is_causal,
+            window_size=cfg.window_size,
+            page_size=cfg.page_size,
+            attention_chunk=0,
+            has_softcap=False,
+            num_splits=num_splits,
+            pack_gqa=cfg.is_packgqa,
+            mp_margin=0,
+        )
 
     def fn():
-        return flash_attn_with_kvcache(
-            q=q if not is_varlen_q else q_unpad,
-            k_cache=k if not is_paged_kv else k_paged,
-            v_cache=v if not is_paged_kv else v_paged,
-            k=None,
-            v=None,
-            qv=None,
-            rotary_cos=None,
-            rotary_sin=None,
-            cache_seqlens=seqused_k,
-            cache_batch_idx=None,
-            cache_leftpad=None,
-            page_table=page_table,
-            cu_seqlens_q=cu_seqlens_q,
-            cu_seqlens_k_new=None,
-            max_seqlen_q=max_seqlen_q,
-            rotary_seqlens=None,
-            q_descale=None,
-            k_descale=None,
-            v_descale=None,
-            softmax_scale=None,
-            causal=is_causal,
-            window_size=window_size,
-            attention_chunk=0,
-            softcap=0.0,
-            rotary_interleaved=False,
-            scheduler_metadata=metadata,
-            num_splits=num_splits,
-            pack_gqa=is_packgqa,
-            sm_margin=0,
-            return_softmax_lse=True,
-        )
+        if cfg.is_paged_kv or force_flash_attn_with_kvcache:
+            return flash_attn_with_kvcache(
+                q=q,
+                k_cache=kv.k,
+                v_cache=kv.v,
+                k=None,
+                v=None,
+                qv=None,
+                rotary_cos=None,
+                rotary_sin=None,
+                cache_seqlens=cfg.seqused_kv_tensor,
+                cache_batch_idx=None,
+                cache_leftpad=None,
+                page_table=kv.page_table,
+                cu_seqlens_q=cfg.cu_seqlens_q,
+                cu_seqlens_k_new=None,
+                max_seqlen_q=cfg.max_seqlen_q,
+                rotary_seqlens=None,
+                q_descale=None,
+                k_descale=None,
+                v_descale=None,
+                softmax_scale=None,
+                causal=cfg.is_causal,
+                window_size=cfg.window_size,
+                learnable_sink=None,
+                attention_chunk=0,
+                softcap=0.0,
+                rotary_interleaved=True,
+                scheduler_metadata=metadata,
+                num_splits=num_splits,
+                pack_gqa=cfg.is_packgqa,
+                sm_margin=0,
+                return_softmax_lse=False,
+            )
+        else:
+            return flash_attn_varlen_func(
+                q=q,
+                k=k,
+                v=v,
+                cu_seqlens_q=cfg.cu_seqlens_q,
+                cu_seqlens_k=cfg.cu_seqlens_kv,
+                max_seqlen_q=cfg.max_seqlen_q,
+                max_seqlen_k=cfg.max_seqlen_kv,
+                seqused_q=cfg.seqused_q_tensor,
+                seqused_k=cfg.seqused_kv_tensor,
+                softmax_scale=None,
+                causal=cfg.is_causal,
+                qv=None,
+                q_descale=None,
+                k_descale=None,
+                v_descale=None,
+                window_size=cfg.window_size,
+                learnable_sink=None,
+                attention_chunk=0,
+                softcap=0.0,
+                scheduler_metadata=metadata,
+                num_splits=num_splits,
+                pack_gqa=cfg.is_packgqa,
+                deterministic=False,
+                sm_margin=0,
+                return_attn_probs=False,
+                return_softmax_lse=False,
+                backend=backend,
+            )
 
+    trace_path = (
+        f"trace_mate_fmha_{name}.json"
+        if MATE_BENCH_FMHA_ENABLE_TRACE and name
+        else None
+    )
+
+    kernel_name_mubin = "bf16tce" if dtype == torch.bfloat16 else "htce"
+    kernel_names = (
+        kernel_name_mubin if backend == "mubin" else "FmhaFwdKernelWarpSpecialized"
+    )
     t = bench_kineto(
         fn,
-        ("FmhaFwdKernelWarpSpecialized"),
-        num_tests=10,
-        suppress_kineto_output=False,
-        trace_path=f"trace_{conf_idx:02d}.json" if gen_trace else None,
-        flush_l2=True,
+        kernel_names=kernel_names,
+        num_tests=num_tests,
+        suppress_kineto_output=True,
+        trace_path=trace_path,
+        flush_l2=MATE_BENCH_FMHA_FLUSH_L2,
         with_multiple_kernels=True,
     )
 
-    # calc benchmark result
-    bench_seqlens_q = (
-        seqlen_q if is_varlen_q else [max(seqlen_q) for _ in range(batch_size)]
+    effective_backend = (
+        None if (cfg.is_paged_kv or force_flash_attn_with_kvcache) else backend
     )
-    bench_avg_seqlens_kv = (
-        seqlen_kv
-        if is_varlen_kv or is_paged_kv
-        else [max(seqlen_kv) for _ in range(batch_size)]
-    )
-
-    if is_causal:
-        bench_avg_seqlens_kv = [
-            (max(0, k - q) + k) / 2 for q, k in zip(seqlen_q, seqlen_kv)
-        ]
-    elif is_local:
-        bench_avg_seqlens_kv = []
-        for b in range(batch_size):
-            row_idx = torch.arange(seqlen_q[b])
-            col_left = torch.maximum(
-                row_idx + seqlen_kv[b] - seqlen_q[b] - window_size[0], torch.tensor(0)
-            )
-            col_right = torch.minimum(
-                row_idx + seqlen_kv[b] - seqlen_q[b] + window_size[1],
-                torch.tensor(seqlen_kv[b] - 1),
-            )
-            avg_seqlen = (col_right - col_left + 1).float().mean().item()
-
-            bench_avg_seqlens_kv.append(avg_seqlen)
-
-    elem_size = 2
-    elem_to_float = 2
-    total_bench_seqlen_q = sum(bench_seqlens_q)
-    total_bench_seqlen_kv = sum(bench_avg_seqlens_kv)
-    io_byte = (
-        total_bench_seqlen_q * head_q * headdim_qk  # Load Q
-        + total_bench_seqlen_kv * head_kv * headdim_qk  # Load K
-        + total_bench_seqlen_kv * head_kv * headdim_vo  # Load V
-        + total_bench_seqlen_q * head_q * elem_to_float  # Store LSE
-        + total_bench_seqlen_q * head_q * headdim_vo  # Store O
-    ) * elem_size
-
-    flops = (
-        2
-        * head_q
-        * (headdim_qk + headdim_vo)
-        * sum([q * k for q, k in zip(bench_seqlens_q, bench_avg_seqlens_kv)])
+    print_flash_attn_benchmark(
+        cfg,
+        cast(float, t),
+        backend=effective_backend,
+        title=f"Flash Attention Benchmark - {name}"
+        if name
+        else "Flash Attention Benchmark",
     )
 
-    print(
-        f"IsVarlenQ: {is_varlen_q} IsVarlenKV: {is_varlen_kv} IsPagedKV: {is_paged_kv} IsPackGQA: {is_packgqa} IsCausal: {is_causal} IsLocal: {is_local}"
-    )
-    # print(f"SeqlenQ: {seqlen_q}")
-    # print(f"SeqlenKV: {seqlen_kv}")
-    print(
-        f"BatchSize: {batch_size} TotalSeqlenQ: {sum(seqlen_q)} MaxSeqlenQ: {max(seqlen_q)} HeadQ: {head_q} HeadDimQK: {headdim_qk} TotalSeqlenKV: {sum(seqlen_kv)} MaxSeqlenKV: {max(seqlen_kv)} HeadKV: {head_kv} HeadDimVO: {headdim_vo}"
-    )
-    print(f"Time (ms): {t * 1000}")
-    print(f"FLOP: {flops}")
-    print(f"TFLOPs: {flops * 1e-12 / t}")
-    print(f"I/O Bytes: {io_byte}")
-    print(f"GB/s: {io_byte * 1e-9 / t}")
+    return cast(float, t)
+
+
+def main():
+    for cfg_dict in gen_bench_config():
+        run_bench(**cfg_dict)
+
+
+if __name__ == "__main__":
+    main()

@@ -134,13 +134,13 @@ def build_version_string(
     # Note: git commit is NOT included in package name, only torch and musa version
     local_parts = []
 
-    # Add torch version
-    torch_suffix = get_torch_version_suffix()
-    local_parts.append(torch_suffix)
-
     # Add MUSA version
     musa_suffix = get_musa_version_suffix()
     local_parts.append(musa_suffix)
+
+    # Add torch version
+    torch_suffix = get_torch_version_suffix()
+    local_parts.append(torch_suffix)
 
     # Append additional local version suffix if available
     if local_version:
@@ -148,7 +148,7 @@ def build_version_string(
 
     # Combine all parts
     if local_parts:
-        local_version_str = ".".join(local_parts)
+        local_version_str = "".join(local_parts)
         version = f"{version}+{local_version_str}"
 
     return version, git_version

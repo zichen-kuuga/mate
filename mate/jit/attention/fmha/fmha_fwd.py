@@ -371,27 +371,49 @@ def _fmha_fwd(
     q: torch.Tensor,
     k: torch.Tensor,
     v: torch.Tensor,
+    k_new: Optional[torch.Tensor] = None,
+    v_new: Optional[torch.Tensor] = None,
+    q_v: Optional[torch.Tensor] = None,
     cu_seqlens_q: Optional[torch.Tensor] = None,
     cu_seqlens_k: Optional[torch.Tensor] = None,
+    cu_seqlens_k_new: Optional[torch.Tensor] = None,
     seqused_q: Optional[torch.Tensor] = None,
     seqused_k: Optional[torch.Tensor] = None,
-    page_table: Optional[torch.Tensor] = None,
     max_seqlen_q: Optional[int] = None,
-    max_seqlen_kv: Optional[int] = None,
+    max_seqlen_k: Optional[int] = None,
+    page_table: Optional[torch.Tensor] = None,
+    kv_batch_idx: Optional[torch.Tensor] = None,
+    leftpad_k: Optional[torch.Tensor] = None,
+    rotary_cos: Optional[torch.Tensor] = None,
+    rotary_sin: Optional[torch.Tensor] = None,
+    seqlens_rotary: Optional[torch.Tensor] = None,
+    q_descale: Optional[torch.Tensor] = None,
+    k_descale: Optional[torch.Tensor] = None,
+    v_descale: Optional[torch.Tensor] = None,
     softmax_scale: Optional[float] = None,
-    causal: bool = False,
-    softcap: Optional[float] = None,
-    window_size_left: Optional[int] = None,
-    window_size_right: Optional[int] = None,
+    is_causal: bool = False,
+    window_size_left: int = -1,
+    window_size_right: int = -1,
+    attention_chunk: int = 0,
     learnable_sink: Optional[torch.Tensor] = None,
-    packgqa: Optional[bool] = None,
-    return_lse: bool = False,
-    out: Optional[torch.Tensor] = None,
-    lse: Optional[torch.Tensor] = None,
+    softcap: float = 0.0,
+    is_rotary_interleaved: bool = False,
+    scheduler_metadata: Optional[torch.Tensor] = None,
+    num_splits: int = 0,
+    pack_gqa: Optional[bool] = None,
     mp_margin: int = 0,
-    num_split: int = 0,
-    metadata: Optional[torch.Tensor] = None,
+    return_lse: bool = False,
+    lse: Optional[torch.Tensor] = None,
+    out: Optional[torch.Tensor] = None,
 ):
+    assert k_new is None, "k_new parameter is not supported yet"
+    assert kv_batch_idx is None, "kv_batch_idx parameter is not supported yet"
+    assert leftpad_k is None, "leftpad_k parameter is not supported yet"
+    assert rotary_cos is None, "rotary_cos parameter is not supported yet"
+    assert q_v is None, "qv parameter is not supported yet"
+    assert attention_chunk == 0, "attention_chunk parameter is not supported yet"
+    assert softcap == 0.0, "softcap parameter is not supported yet"
+
     q, k, v = [maybe_contiguous(t) for t in (q, k, v)]
     num_head, head_dim = q.shape[-2:]
 
@@ -465,8 +487,8 @@ def _fmha_fwd(
         assert learnable_sink.dtype == torch.bfloat16, "learnable_sink must be bfloat16"
 
         # FIXME: bug learnable_sink + split
-        num_split = -1
-        metadata = None
+        num_splits = -1
+        scheduler_metadata = None
 
     assert all(
         t is None or t.is_musa
@@ -488,16 +510,13 @@ def _fmha_fwd(
     if softmax_scale is None:
         softmax_scale = 1.0 / math.sqrt(head_dim)
 
-    if softcap == 0.0:
-        softcap = None
-
     qhead_per_kvhead = num_head // num_head_kv
 
     local = False
     if window_size_left is not None and window_size_right is not None:
         if window_size_left >= 0 and window_size_right >= 0:
             local = True
-    if causal:
+    if is_causal:
         local = False
     if not local:
         window_size_left, window_size_right = -1, -1
@@ -534,14 +553,18 @@ def _fmha_fwd(
 
     # Metadata
     # If not provided, fallback to SingleTileScheduler.
-    if metadata is not None:
-        assert metadata.shape[0] >= batch_size * 4, "metadata buffer is too small"
+    if scheduler_metadata is not None:
+        assert scheduler_metadata.shape[0] >= batch_size * 4, (
+            "metadata buffer is too small"
+        )
         (
             num_splits_dynamic,
             batch_table,
             num_m_blocks,
             num_nheads_in_l2,
-        ) = (metadata[batch_size * i : batch_size * (i + 1)] for i in range(4))
+        ) = (
+            scheduler_metadata[batch_size * i : batch_size * (i + 1)] for i in range(4)
+        )
     else:
         num_splits_dynamic, batch_table, num_m_blocks, num_nheads_in_l2 = (
             None for _ in range(4)
@@ -562,7 +585,7 @@ def _fmha_fwd(
         qhead_per_kvhead,
         head_dim,
         head_dim_v,
-        packgqa,
+        pack_gqa,
     )
 
     constexpr_dict = {
@@ -573,10 +596,10 @@ def _fmha_fwd(
         "has_cu_seqlens_k_new": False,
         "has_leftpad_k": False,
         "paged_kv": page_table is not None,
-        "has_softcap": softcap is not None,
+        "has_softcap": softcap != 0.0,
         "has_learnable_sink": learnable_sink is not None,
         "is_local": local,
-        "is_causal": causal,
+        "is_causal": is_causal,
         "is_packgqa": enable_packgqa,
         "head_ratio": qhead_per_kvhead,
         "element": dtype_torch2mutlass_map[q.dtype],
@@ -590,7 +613,7 @@ def _fmha_fwd(
         "consumers_qk": consumers_qk,
         "consumers_pv": consumers_pv,
         "is_even_headdim": headdim_v_rounded == head_dim_v,
-        "has_metadata": metadata is not None,
+        "has_metadata": scheduler_metadata is not None,
     }
     # print(f"tile_m: {tile_m}, tile_n: {tile_n}")
 
@@ -631,29 +654,44 @@ def _fmha_fwd(
 
     fmha_fwd_impl = mod.get_function(dispatch_name)
 
-    # print(f"{tile_m=}, {tile_n=}, {consumers_qk=}, {consumers_pv=}, {enable_packgqa=}, HeadRatio={qhead_per_kvhead}")
     accums, num_splits = fmha_fwd_impl(
         q,
         k,
         v,
+        k_new,
+        v_new,
+        q_v,
         cu_seqlens_q,
         cu_seqlens_k,
+        cu_seqlens_k_new,
         seqused_q,
         seqused_k,
-        page_table,
         max_seqlen_q,
-        max_seqlen_kv,
+        max_seqlen_k,
+        page_table,
+        kv_batch_idx,
+        leftpad_k,
+        rotary_cos,
+        rotary_sin,
+        seqlens_rotary,
+        q_descale,
+        k_descale,
+        v_descale,
         softmax_scale,
+        is_causal,
         window_size_left,
         window_size_right,
-        learnable_sink,
-        out,
-        lse,
+        attention_chunk,
+        softcap,
+        is_rotary_interleaved,
         mp_margin,
+        num_splits,
         num_splits_dynamic,
         batch_table,
         num_m_blocks,
-        num_split,
+        learnable_sink,
+        out,
+        lse,
     )
     o_accum, lse_accum = accums
 
@@ -667,7 +705,7 @@ def _fmha_fwd(
         seqused_q,
         max_seqlen_q,
         num_split=num_splits,
-        metadata=metadata,
+        metadata=scheduler_metadata,
     )
 
     return (out, lse, o_accum, lse_accum) if return_lse else (out, o_accum)
