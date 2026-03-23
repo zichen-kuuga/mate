@@ -386,7 +386,7 @@ def _fmha_get_metadata(
     return metadata
 
 
-def gen_fmha_metadata_aot():
+def gen_fmha_metadata_aot(dry_run: bool = False) -> int:
     configs = _get_aot_configs()
 
     musa_instances = []
@@ -407,8 +407,10 @@ def gen_fmha_metadata_aot():
         musa_instances.append(mu_path)
 
     if not musa_instances:
-        return
+        return 0
 
+    if dry_run:
+        return len(musa_instances)
     print(f"MATE AOT Building {len(musa_instances)} fmha_get_metadata...")
     tvm_ffi.cpp.build(
         name="fmha_get_metadata_aot",
@@ -434,3 +436,5 @@ def gen_fmha_metadata_aot():
     print(
         f"MATE AOT fmha_get_metadata Done -> {(jit_env.MATE_AOT_DIR / 'fmha_get_metadata_aot.so').as_posix()}."
     )
+
+    return len(musa_instances)

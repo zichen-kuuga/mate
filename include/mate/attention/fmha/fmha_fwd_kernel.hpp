@@ -302,43 +302,33 @@ struct FmhaFwdKernelWarpSpecialized {
 
         // In situations where input tiles are valid but there is no valid input data (e.g., due to causal)
         // we directly write 0 to output and -inf to lse, as they are still needed in combine phase.
-        auto is_valid   = get<0>(results);
-        auto [acc, lse] = get<1>(results);
+        auto  is_valid = get<0>(results);
+        auto  values   = get<1>(results);
+        auto& acc      = get<0>(values);
+        auto& lse      = get<1>(values);
+        auto  do_store = [&](auto store_zero, auto split_kv) {
+          static constexpr bool StoreZero = decltype(store_zero)::value;
+          static constexpr bool SplitKV   = decltype(split_kv)::value;
+          epilogue.template store<StoreZero, SplitKV>(params.epilogue,
+                                                      acc,
+                                                      lse,
+                                                      typename CollectiveMainloop::TiledMmaPV{},
+                                                      threadIdx.x - MmaThreadOffset,
+                                                      seqlen_info,
+                                                      block_coord);
+        };
+
         if (!is_valid) {
           if (num_splits > 1) {
-            epilogue.template store<true /*StoreZero*/, true /*SplitKV*/>(params.epilogue,
-                                                                          acc,
-                                                                          lse,
-                                                                          typename CollectiveMainloop::TiledMmaPV{},
-                                                                          threadIdx.x - MmaThreadOffset,
-                                                                          seqlen_info,
-                                                                          block_coord);
+            do_store(/* StoreZero */ mute::true_type{}, /* SplitKV */ mute::true_type{});
           } else {
-            epilogue.template store<true /*StoreZero*/, false /*SplitKV*/>(params.epilogue,
-                                                                           acc,
-                                                                           lse,
-                                                                           typename CollectiveMainloop::TiledMmaPV{},
-                                                                           threadIdx.x - MmaThreadOffset,
-                                                                           seqlen_info,
-                                                                           block_coord);
+            do_store(/* StoreZero */ mute::true_type{}, /* SplitKV */ mute::false_type{});
           }
         } else {
           if (num_splits > 1) {
-            epilogue.template store<false /*StoreZero*/, true /*SplitKV*/>(params.epilogue,
-                                                                           acc,
-                                                                           lse,
-                                                                           typename CollectiveMainloop::TiledMmaPV{},
-                                                                           threadIdx.x - MmaThreadOffset,
-                                                                           seqlen_info,
-                                                                           block_coord);
+            do_store(/* StoreZero */ mute::false_type{}, /* SplitKV */ mute::true_type{});
           } else {
-            epilogue.template store<false /*StoreZero*/, false /*SplitKV*/>(params.epilogue,
-                                                                            acc,
-                                                                            lse,
-                                                                            typename CollectiveMainloop::TiledMmaPV{},
-                                                                            threadIdx.x - MmaThreadOffset,
-                                                                            seqlen_info,
-                                                                            block_coord);
+            do_store(/* StoreZero */ mute::false_type{}, /* SplitKV */ mute::false_type{});
           }
         }
         consumer_sync.sync();

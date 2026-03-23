@@ -215,7 +215,7 @@ def _fmha_fwd_combine(
     )
 
 
-def gen_fmha_fwd_combine_aot():
+def gen_fmha_fwd_combine_aot(dry_run: bool = False) -> int:
     configs = aot_combine_configs
 
     musa_instances = []
@@ -238,7 +238,10 @@ def gen_fmha_fwd_combine_aot():
         musa_instances.append(mu_path)
 
     if not musa_instances:
-        return
+        return 0
+
+    if dry_run:
+        return len(musa_instances)
 
     print(f"MATE AOT Building {len(musa_instances)} fmha_fwd_combine instances...")
     tvm_ffi.cpp.build(
@@ -265,3 +268,4 @@ def gen_fmha_fwd_combine_aot():
     print(
         f"MATE AOT fmha_fwd_combine Done -> {(jit_env.MATE_AOT_DIR / 'fmha_fwd_combine_aot.so').as_posix()}."
     )
+    return len(musa_instances)

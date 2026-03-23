@@ -13,10 +13,11 @@ from .fmha_combine import (
 )
 
 
-def gen_fmha_aot():
-    gen_fmha_metadata_aot()
-    gen_fmha_fwd_combine_aot()
-    gen_fmha_fwd_aot()
+def gen_fmha_aot(dry_run: bool = False) -> int:
+    num_metadata = gen_fmha_metadata_aot(dry_run=dry_run)
+    num_combine = gen_fmha_fwd_combine_aot(dry_run=dry_run)
+    num_fwd = gen_fmha_fwd_aot(dry_run=dry_run)
+    return num_metadata + num_combine + num_fwd
 
 
 __all__ = [

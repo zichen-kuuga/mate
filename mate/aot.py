@@ -29,6 +29,7 @@ TVM_FFI_DLL_EXPORT_TYPED_FUNC({{func_name}}, {{func_name}});
 
 
 def compile_and_package_aot(
+    args: argparse.Namespace,
     output_dir: Path,
     build_dir: Path,
     project_root: Path,
@@ -41,7 +42,8 @@ def compile_and_package_aot(
     jit_env.MATE_AOT_DIR.mkdir(parents=True, exist_ok=True)
     jit_env.MATE_GEN_SRC_DIR.mkdir(parents=True, exist_ok=True)
 
-    gen_fmha_aot()
+    num_fmha_kernels = gen_fmha_aot(dry_run=args.dry_run)
+    print(f"Total FMHA AOT instances: {num_fmha_kernels}")
 
 
 def setup_aot_levels(args) -> None:
@@ -52,7 +54,9 @@ def setup_aot_levels(args) -> None:
             "fmha": {key: 1 for key in ["metadata", "fwd", "combine"]},
         }
     }
+    configs["attention"]["fmha"]["metadata"] = args.fmha_metadata_aot_level
     configs["attention"]["fmha"]["fwd"] = args.fmha_fwd_aot_level
+    configs["attention"]["fmha"]["combine"] = args.fmha_combine_aot_level
     with open(aot_config_path.resolve(), "w") as f:
         json.dump(configs, f, indent=4)
 
@@ -63,21 +67,51 @@ def main() -> None:
     )
     parser.add_argument("--out-dir", type=Path, help="Output directory")
     parser.add_argument("--build-dir", type=Path, help="Build directory")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Only count the number of AOT instances without building",
+    )
 
-    def validate_fmha_fwd_aot_level(value):
+    def validate_aot_level(value):
         ivalue = int(value)
         if ivalue not in [0, 1, 2]:
-            raise argparse.ArgumentTypeError("FMHA AOT level must be one of: 0, 1, 2")
+            raise argparse.ArgumentTypeError("AOT level must be one of: 0, 1, 2")
         return ivalue
 
     parser.add_argument(
+        "--fmha-aot-level",
+        type=validate_aot_level,
+        help="FMHA AOT level for all kernels (metadata, fwd, combine). "
+        "If set, overrides individual kernel levels.",
+        default=None,
+    )
+    parser.add_argument(
+        "--fmha-metadata-aot-level",
+        type=validate_aot_level,
+        help="FMHA metadata AOT level",
+        default=0,
+    )
+    parser.add_argument(
         "--fmha-fwd-aot-level",
-        type=validate_fmha_fwd_aot_level,
+        type=validate_aot_level,
         help="FMHA FWD AOT level",
+        default=0,
+    )
+    parser.add_argument(
+        "--fmha-combine-aot-level",
+        type=validate_aot_level,
+        help="FMHA combine AOT level",
         default=0,
     )
 
     args = parser.parse_args()
+
+    # If --fmha-aot-level is set, use it for all three sub-levels
+    if args.fmha_aot_level is not None:
+        args.fmha_metadata_aot_level = args.fmha_aot_level
+        args.fmha_fwd_aot_level = args.fmha_aot_level
+        args.fmha_combine_aot_level = args.fmha_aot_level
 
     project_root = Path(__file__).resolve().parents[1]
 
@@ -90,7 +124,7 @@ def main() -> None:
         build_dir = Path(args.build_dir)
 
     setup_aot_levels(args)
-    compile_and_package_aot(out_dir, build_dir, project_root)
+    compile_and_package_aot(args, out_dir, build_dir, project_root)
 
 
 if __name__ == "__main__":

@@ -711,7 +711,7 @@ def _fmha_fwd(
     return (out, lse, o_accum, lse_accum) if return_lse else (out, o_accum)
 
 
-def gen_fmha_fwd_aot():
+def gen_fmha_fwd_aot(dry_run: bool = False) -> int:
     configs = _get_aot_configs()
 
     musa_instances = []
@@ -731,7 +731,10 @@ def gen_fmha_fwd_aot():
         musa_instances.append(mu_path)
 
     if not musa_instances:
-        return
+        return 0
+
+    if dry_run:
+        return len(musa_instances)
 
     print(f"MATE AOT Building {len(musa_instances)} fmha_fwd...", flush=True)
     tvm_ffi.cpp.build(
@@ -758,3 +761,4 @@ def gen_fmha_fwd_aot():
     print(
         f"MATE AOT fmha_fwd Done -> {(jit_env.MATE_AOT_DIR / 'fmha_fwd_aot.so').as_posix()}."
     )
+    return len(musa_instances)
