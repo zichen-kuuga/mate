@@ -55,7 +55,11 @@ ffi::Array<ffi::Any> {{ func_name }} (
   ffi::Optional<ffi::TensorView> num_m_blocks,
   ffi::Optional<ffi::TensorView> learnable_sink,
   ffi::TensorView out,
-  ffi::TensorView lse
+  ffi::TensorView lse,
+  // CP params — non-CP callers pass cp_world_size=1, cp_rank=0, cp_tot_seqused_k=None
+  int const cp_world_size,
+  int const cp_rank,
+  ffi::Optional<ffi::TensorView> cp_tot_seqused_k
 ) {
   // FMHA config
   constexpr bool HasCuseqlensQ = {{ 'true' if has_cu_seqlens_q else 'false' }};
@@ -83,6 +87,7 @@ ffi::Array<ffi::Any> {{ func_name }} (
   constexpr bool IsPackGQA = {{ 'true' if is_packgqa else 'false' }};
   constexpr bool IsEvenHeadDim = {{ 'true' if is_even_headdim else 'false' }};
   constexpr bool HasMetadata = {{ 'true' if has_metadata else 'false' }};
+  constexpr bool EnableCP = {{ 'true' if enable_cp else 'false' }};
 
   // If no metadata, fallback to SingleTileScheduler without split.
   constexpr bool IsSplit = HasMetadata;
@@ -116,6 +121,7 @@ ffi::Array<ffi::Any> {{ func_name }} (
                                                          HeadRatio,
                                                          IsPackGQA,
                                                          IsSplit /*Split*/,
+                                                         EnableCP,
                                                          NumPVConsumers>;
   using CollectiveEpilogue =
     mate::attention::fmha::CollectiveEpilogueFwd<Element,
@@ -214,7 +220,7 @@ ffi::Array<ffi::Any> {{ func_name }} (
     // Learnable Sink
     .learnable_sink_ptr =  HasLearnableSink ? learnable_sink.value().data_ptr() : nullptr,
 
-    // Paged parms
+    // Paged params
     .page_table = PagedKV ? static_cast<int*>(page_table.value().data_ptr()) : nullptr,
     .page_table_batch_stride = PagedKV ? page_table.value().stride(0) : 0,
     .page_size = page_size,
@@ -302,10 +308,19 @@ ffi::Array<ffi::Any> {{ func_name }} (
     // Sink Tensor
     .ptr_learnable_sink = static_cast<ElementSink const*>(params.learnable_sink_ptr),
 
+    .softcap_val = softcap,
+
     .cu_seqlens_q = static_cast<uint32_t const*>(params.cu_seqlens_q),
     .cu_seqlens_k = static_cast<uint32_t const*>(params.cu_seqlens_k),
     .seqused_q = static_cast<uint32_t const*>(params.seqused_q),
     .seqused_k = static_cast<uint32_t const*>(params.seqused_k),
+
+    // CP params
+    .cp_world_size    = cp_world_size,
+    .cp_rank          = cp_rank,
+    .cp_tot_seqused_k = cp_tot_seqused_k.has_value()
+                        ? static_cast<uint32_t const*>(cp_tot_seqused_k.value().data_ptr())
+                        : nullptr,
   };
 
   typename CollectiveEpilogue::Arguments epilogue_args {

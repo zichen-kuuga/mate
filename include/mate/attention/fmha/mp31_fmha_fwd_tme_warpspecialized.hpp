@@ -1,5 +1,6 @@
 #pragma once
 
+#include <mutlass/fast_math.h>
 #include <mutlass/mutlass.h>
 
 #include <mute/tensor.hpp>
@@ -44,6 +45,7 @@ template <class Element_,
           int  HeadRatio_,
           bool IsPackGQA_,
           bool Split_,
+          bool EnableCP_,
           int  NumPVConsumers_ = NumQKConsumers_>
 struct Mp31FmhaFwdTmeWarpSpecialized {
   using Element            = Element_;
@@ -81,6 +83,8 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
   static constexpr bool HasLearnableSink = HasLearnableSink_;
   static constexpr bool HasSoftcap       = HasSoftcap_;
+
+  static constexpr bool EnableCP = EnableCP_;
 
   static constexpr int UsePackGQATMELoad =
       IsPackGQA_ && mutlass::is_pow2<TileHeadRatio>::value && TileM % HeadRatio == 0;
@@ -130,8 +134,8 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
   using StrideDescale = Stride<int64_t, int64_t>;
 
-  using SeqlenInfo = SeqlenInfoQK<HasCuseqlensQ, HasSequsedQ, HasCuseqlensK, HasSequsedK>;
-  using BlockInfo  = BlockInfo<SeqlenInfo, TileM, TileN, HeadRatio, IsCausal, IsLocal, IsPackGQA, Split>;
+  using SeqlenInfo = SeqlenInfoQK<HasCuseqlensQ, HasSequsedQ, HasCuseqlensK, HasSequsedK, EnableCP>;
+  using BlockInfo  = BlockInfo<SeqlenInfo, TileM, TileN, HeadRatio, IsCausal, IsLocal, IsPackGQA, Split, EnableCP>;
 
   using PackGQAManager   = PackGQAManager<Element, HeadRatio, TileM, HeadDimQK, NumProducerThreads>;
   using TileMPack        = Shape<Int<TileHeadRatio>, Int<TileM / TileHeadRatio>>;
@@ -330,6 +334,11 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     uint32_t const* const seqused_q        = nullptr;
     uint32_t const* const seqused_k        = nullptr;
     uint32_t const* const seqlens_rotary   = nullptr;
+
+    // CP
+    int             cp_world_size    = 1;
+    int             cp_rank          = 0;
+    uint32_t const* cp_tot_seqused_k = nullptr;
   };
 
   struct Params {
@@ -400,6 +409,8 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     // Learnable Sink
     ElementSink const* ptr_learnable_sink = nullptr;
 
+    float const softcap_val = 0.f;
+
     // Aux tensors
     uint32_t const* const kv_batch_idx     = nullptr;
     uint32_t const* const cu_seqlens_q     = nullptr;
@@ -408,6 +419,11 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     uint32_t const* const seqused_q        = nullptr;
     uint32_t const* const seqused_k        = nullptr;
     uint32_t const* const seqlens_rotary   = nullptr;
+
+    // CP
+    int             cp_world_size    = 1;
+    int             cp_rank          = 0;
+    uint32_t const* cp_tot_seqused_k = nullptr;
   };
 
   static Params to_underlying_arguments(Arguments const& args) {
@@ -429,9 +445,9 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     Tensor mQ = make_tensor(make_gmem_ptr(args.ptr_Q), shape_Q_packed, stride_Q_packed);
     TME_Q  tme_load_Q =
         make_tme_copy<TmeQInnerHint, TmeQOuterHint>(MP31_TME_LOAD{}, mQ, SmemLayoutTMELoadQ{}, TileShapeQ{});
-    
-    int cosize_q = get<0>(args.shape_Q) == 0 ? 0 : cosize(make_layout(shape_Q_packed, stride_Q_packed));
-    auto desc_Q = make_robust_desc(args.ptr_Q, cosize_q);
+
+    int  cosize_q = get<0>(args.shape_Q) == 0 ? 0 : cosize(make_layout(shape_Q_packed, stride_Q_packed));
+    auto desc_Q   = make_robust_desc(args.ptr_Q, cosize_q);
 
     // print("TME_Q:");
     // print(tme_load_Q);
@@ -440,7 +456,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     Tensor         mK               = make_tensor(make_gmem_ptr(args.ptr_K), args.shape_K, args.stride_K);
     TME_K          tme_load_K       = TmeLoadKeyBuilder::make_tme_copy(mK);
     PermutedShapeK permuted_shape_K = TmeLoadKeyBuilder::get_permuted_shape(mK);
-    int cosize_k = get<0>(args.shape_K) == 0 ? 0 : cosize(make_layout(args.shape_K, args.stride_K));
+    int            cosize_k         = get<0>(args.shape_K) == 0 ? 0 : cosize(make_layout(args.shape_K, args.stride_K));
 
     RobustDescriptor desc_K = make_robust_desc(args.ptr_K, cosize_k);
 
@@ -521,10 +537,16 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
         .ptr_learnable_sink = args.ptr_learnable_sink,
 
+        .softcap_val = args.softcap_val,
+
         .cu_seqlens_q = args.cu_seqlens_q,
         .cu_seqlens_k = args.cu_seqlens_k,
         .seqused_q    = args.seqused_q,
         .seqused_k    = args.seqused_k,
+
+        .cp_world_size    = args.cp_world_size,
+        .cp_rank          = args.cp_rank,
+        .cp_tot_seqused_k = args.cp_tot_seqused_k,
     };
   }
 
@@ -804,8 +826,11 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     Tensor acc_pv    = partition_fragment_C(tiled_mma_pv, take<0, 2>(TileShapePDV{}));
     auto   acc_pv_mn = make_tensor(acc_pv.data(), layout_acc_mn(tiled_mma_pv, acc_pv.layout()));
 
-    constexpr int                   Rows = size<0>(layout_acc_mn(tiled_mma_pv, acc_pv.layout()));
-    Softmax<Rows, HasLearnableSink> softmax{params.softmax_scale, params.softmax_scale_log2};
+    constexpr int Rows = size<0>(layout_acc_mn(tiled_mma_pv, acc_pv.layout()));
+
+    float const effective_scale      = HasSoftcap ? 1.0f : params.softmax_scale;
+    float const effective_scale_log2 = HasSoftcap ? static_cast<float>(M_LOG2E) : params.softmax_scale_log2;
+    Softmax<Rows, HasLearnableSink> softmax{effective_scale, effective_scale_log2};
 
     // If invalid, return empty result.
     if (n_block_min >= n_block_max) {
@@ -847,6 +872,16 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       // TODO: remote sync
     };
 
+    auto apply_softcap = [&](auto& acc_qk) {
+      if constexpr (HasSoftcap) {
+        float const scale_times_inv_softcap = params.softmax_scale / params.softcap_val;
+        MUTLASS_PRAGMA_UNROLL
+        for (int i = 0; i < size(acc_qk); ++i) {
+          acc_qk(i) = params.softcap_val * mutlass::fast_tanh(acc_qk(i) * scale_times_inv_softcap);
+        }
+      }
+    };
+
     // Q is ready
     pipeline_q.consumer_wait(smem_pipe_read_q);
 
@@ -860,7 +895,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
     // constexpr int                   Rows = size<0>(layout_acc_mn(tiled_mma_pv, acc_pv.layout()));
     // Softmax<Rows, HasLearnableSink> softmax{params.softmax_scale, params.softmax_scale_log2};
-    Mask<PermuteTiledMmaQK, SeqlenInfo, TileM, TileN, TileHeadRatio, IsPackGQA, IsCausal, IsLocal> mask(
+    Mask<PermuteTiledMmaQK, SeqlenInfo, TileM, TileN, TileHeadRatio, IsPackGQA, IsCausal, IsLocal, EnableCP> mask(
         thread_idx, seqlen_info, params.window_size_left, params.window_size_right, params.sink_token_length);
 
     int const seqlen_q = seqlen_info.seqlen_q;
@@ -882,6 +917,8 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
       pipeline_k.consumer_release(smem_pipe_read_k);
       ++smem_pipe_read_k;
+
+      apply_softcap(acc_qk);
 
       // Mask Mode
       mask.template apply</*SeqlenMask*/ true>(acc_qk, m_block, n_block);
@@ -924,6 +961,8 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
         pipeline_k.consumer_release(smem_pipe_read_k);
         ++smem_pipe_read_k;
+
+        apply_softcap(acc_qk);
 
         // Mask Mode
         mask_fn(acc_qk, n_block);
@@ -1007,6 +1046,8 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
         warpsquad_wait();
         pipeline_k.consumer_release(smem_pipe_read_k);
         ++smem_pipe_read_k;
+
+        apply_softcap(acc_qk);
 
         // Mask Mode
         mask_fn(acc_qk, n_block);

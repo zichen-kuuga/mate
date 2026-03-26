@@ -24,6 +24,8 @@ from mate.testing.flash_attn import (
     lse_ref_from_score,
     unpad_input,
     pad_input,
+    _combine_cp_partials,
+    make_cp_rank_local_paged_kvcache,
 )
 
 # from mate.jit.fmha import _fmha_fwd as jit_fmha_fwd  # noqa: F401
@@ -214,6 +216,7 @@ def test_varlen_func_bshd(
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16])
+@pytest.mark.parametrize("cp_world_size", [1, 2, 4])
 @pytest.mark.parametrize("num_splits", [-1, 0, 5])
 @pytest.mark.parametrize("pack_gqa", [False, True])
 @pytest.mark.parametrize("mask", [None, "causal"])
@@ -242,6 +245,7 @@ def test_varlen_func_ragged_qkv(
     mask: Union[None, str, Tuple[int, int]],
     pack_gqa: bool,
     num_splits: int,
+    cp_world_size: int,
     backend: str,
 ):
     torch.manual_seed(666)
@@ -296,6 +300,122 @@ def test_varlen_func_ragged_qkv(
         window_size = mask  # type: ignore
 
     learnable_sink = None
+
+    out_ref, _, score_ref = attention_ref(
+        q=q_pad,
+        k=k_pad,
+        v=v_pad,
+        query_padding_mask=q_padding_mask,
+        key_padding_mask=kv_padding_mask,
+        key_leftpad=None,
+        attn_bias=None,
+        dropout_p=0.0,
+        dropout_mask=None,
+        causal=is_causal,
+        qv=None,
+        q_descale=None,
+        k_descale=None,
+        v_descale=None,
+        window_size=window_size,
+        attention_chunk=0,
+        sink_token_length=0,
+        learnable_sink=learnable_sink,
+        softcap=0.0,
+        upcast=True,
+        reorder_ops=False,
+        intermediate_dtype=None,
+    )
+
+    atol, rtol = 1.5e-2, 1e-2
+
+    if cp_world_size > 1:
+        # CP path: split KV interleaved across ranks, combine partial outputs.
+        # Use effective seqlens (seqused if present) as the split boundary.
+        eff_seqlens_kv = [
+            seqused_kv[b].item() if seqused_kv is not None else seqlens_kv[b]
+            for b in range(batch_size)
+        ]
+        cp_tot_seqused_k = torch.tensor(
+            eff_seqlens_kv, dtype=torch.int32, device=device
+        )
+
+        rank_outs, rank_lses = [], []
+        for cp_rank in range(cp_world_size):
+            k_segs, v_segs, local_seqlens_k = [], [], []
+            for b in range(batch_size):
+                sk = eff_seqlens_kv[b]
+                k_segs.append(k_pad[b, cp_rank:sk:cp_world_size].contiguous())
+                v_segs.append(v_pad[b, cp_rank:sk:cp_world_size].contiguous())
+                local_seqlens_k.append(
+                    (sk - cp_rank + cp_world_size - 1) // cp_world_size
+                )
+
+            cu_seqlens_k_local = torch.tensor(
+                [0] + torch.cumsum(torch.tensor(local_seqlens_k), dim=0).tolist(),
+                dtype=torch.int32,
+                device=device,
+            )
+            k_local = torch.cat(k_segs, dim=0)
+            v_local = torch.cat(v_segs, dim=0)
+
+            out_rank, lse_rank = flash_attn_varlen_func(
+                q=q_unpad,
+                k=k_local,
+                v=v_local,
+                cu_seqlens_q=cu_seqlens_qo,
+                cu_seqlens_k=cu_seqlens_k_local,
+                max_seqlen_q=max_seqlen_qo,
+                max_seqlen_k=max(local_seqlens_k),
+                seqused_q=seqused_qo,
+                seqused_k=None,
+                softmax_scale=softmax_scale,
+                causal=is_causal,
+                qv=None,
+                q_descale=None,
+                k_descale=None,
+                v_descale=None,
+                window_size=window_size,
+                learnable_sink=learnable_sink,
+                attention_chunk=0,
+                softcap=0.0,
+                scheduler_metadata=None,
+                num_splits=1,
+                pack_gqa=(head_qo != head_kv),
+                deterministic=False,
+                sm_margin=0,
+                return_attn_probs=True,
+                return_softmax_lse=True,
+                backend=backend,
+                cp_world_size=cp_world_size,
+                cp_rank=cp_rank,
+                cp_tot_seqused_k=cp_tot_seqused_k,
+            )
+            rank_outs.append(out_rank.float())
+            rank_lses.append(lse_rank.float())
+
+        # Combine per batch item (Q is ragged via cu_seqlens_qo)
+        total_q = q_unpad.shape[0]
+        combined_unpad = torch.zeros(
+            total_q, head_qo, headdim_vo, dtype=torch.float32, device=device
+        )
+        for b in range(batch_size):
+            s = cu_seqlens_qo[b].item()
+            e = cu_seqlens_qo[b + 1].item()
+            if s == e:
+                continue
+            out_b, _ = _combine_cp_partials(
+                [rank_outs[r][s:e] for r in range(cp_world_size)],
+                [rank_lses[r][:, s:e] for r in range(cp_world_size)],
+            )
+            combined_unpad[s:e] = out_b
+
+        out_pad = mask_unused(
+            pad_input(combined_unpad.to(dtype), indices_q, batch_size, max_seqlen_qo),
+            seqused_qo,
+        )
+        out_ref = mask_unused(out_ref, seqused_qo)
+        torch.testing.assert_close(out_pad, out_ref, atol=atol, rtol=rtol)
+        return
 
     if num_splits >= 0:
         metadata = get_scheduler_metadata(
@@ -358,31 +478,6 @@ def test_varlen_func_ragged_qkv(
         backend=backend,
     )
 
-    out_ref, _, score_ref = attention_ref(
-        q=q_pad,
-        k=k_pad,
-        v=v_pad,
-        query_padding_mask=q_padding_mask,
-        key_padding_mask=kv_padding_mask,
-        key_leftpad=None,
-        attn_bias=None,
-        dropout_p=0.0,
-        dropout_mask=None,
-        causal=is_causal,
-        qv=None,
-        q_descale=None,
-        k_descale=None,
-        v_descale=None,
-        window_size=window_size,
-        attention_chunk=0,
-        sink_token_length=0,
-        learnable_sink=learnable_sink,
-        softcap=0.0,
-        upcast=True,
-        reorder_ops=False,
-        intermediate_dtype=None,
-    )
-
     # lse_ref_unpad, _ = lse_ref_from_score(
     #     score_ref,
     #     is_causal=is_causal,
@@ -409,6 +504,7 @@ def test_varlen_func_ragged_qkv(
 
 @pytest.mark.skip(reason="Skip for CI. Avoid Long JIT")
 @pytest.mark.parametrize("dtype", [torch.bfloat16])
+@pytest.mark.parametrize("softcap", [0.0, 50.0])
 @pytest.mark.parametrize("num_splits", [-1, 0, 5])
 @pytest.mark.parametrize("pack_gqa", [False, True])
 @pytest.mark.parametrize("is_learnable_sink", [False, True])
@@ -435,6 +531,7 @@ def test_varlen_func_ragged_qkv_advance(
     pack_gqa: bool,
     is_learnable_sink: bool,
     num_splits: int,
+    softcap: float,
 ):
     torch.manual_seed(666)
     torch.musa.manual_seed(666)
@@ -517,7 +614,7 @@ def test_varlen_func_ragged_qkv_advance(
             causal=is_causal,
             window_size=window_size,
             attention_chunk=0,
-            has_softcap=False,
+            has_softcap=softcap != 0.0,
             num_splits=num_splits,
             pack_gqa=pack_gqa,
             mp_margin=0,
@@ -546,7 +643,7 @@ def test_varlen_func_ragged_qkv_advance(
         window_size=window_size,
         learnable_sink=learnable_sink,
         attention_chunk=0,
-        softcap=0.0,
+        softcap=softcap,
         scheduler_metadata=metadata,
         num_splits=num_splits,
         pack_gqa=pack_gqa,
@@ -576,7 +673,7 @@ def test_varlen_func_ragged_qkv_advance(
         attention_chunk=0,
         sink_token_length=0,
         learnable_sink=learnable_sink,
-        softcap=0.0,
+        softcap=softcap,
         upcast=True,
         reorder_ops=False,
         intermediate_dtype=None,
@@ -612,6 +709,7 @@ def test_varlen_func_ragged_qkv_advance(
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16])
+@pytest.mark.parametrize("cp_world_size", [1, 2, 4])
 @pytest.mark.parametrize("num_splits", [0, 5])  # neg value disable split
 @pytest.mark.parametrize("pack_gqa", [True, False])
 @pytest.mark.parametrize("mask", [None, "causal"])
@@ -640,6 +738,7 @@ def test_paged_attn(
     mask: Union[None, str, Tuple[int, int]],
     pack_gqa: bool,
     num_splits: int,
+    cp_world_size: int,
 ):
     torch.manual_seed(666)
     torch.musa.manual_seed(666)
@@ -737,6 +836,71 @@ def test_paged_attn(
         reorder_ops=False,
         intermediate_dtype=None,
     )
+
+    atol, rtol = 1.5e-2, 1e-2
+
+    if cp_world_size > 1:
+        cp_tot_seqused_k = cache_seqlens.clone()
+
+        rank_outs, rank_lses = [], []
+        for cp_rank in range(cp_world_size):
+            # pre-gather rank-local paged KV
+            k_local, v_local, pt_local, local_seqlens = (
+                make_cp_rank_local_paged_kvcache(
+                    k_cache_paged,
+                    v_cache_paged,
+                    page_table,
+                    cache_seqlens,
+                    page_size,
+                    cp_rank,
+                    cp_world_size,
+                    device,
+                )
+            )
+
+            out_rank, lse_rank, *_ = flash_attn_with_kvcache(
+                q=query_unpad,
+                k_cache=k_local,
+                v_cache=v_local,
+                cache_seqlens=local_seqlens,  # rank-local seqlen
+                page_table=pt_local,
+                cu_seqlens_q=cu_seqlens_qo,
+                max_seqlen_q=max_seqlen_qo,
+                softmax_scale=softmax_scale,
+                causal=is_causal,
+                window_size=window_size,
+                learnable_sink=learnable_sink,
+                num_splits=1,
+                pack_gqa=(head_qo != head_kv),
+                sm_margin=0,
+                return_softmax_lse=True,
+                cp_world_size=cp_world_size,
+                cp_rank=cp_rank,
+                cp_tot_seqused_k=cp_tot_seqused_k,
+            )
+            rank_outs.append(out_rank.float())
+            rank_lses.append(lse_rank.float())
+
+        total_q = query_unpad.shape[0]
+        combined_unpad = torch.zeros(
+            total_q, head_qo, headdim_vo, dtype=torch.float32, device=device
+        )
+        cu_q = cu_seqlens_qo.tolist()
+        for b in range(batch_size):
+            s, e = cu_q[b], cu_q[b + 1]
+            if s == e:
+                continue
+            out_b, _ = _combine_cp_partials(
+                [rank_outs[r][s:e] for r in range(cp_world_size)],
+                [rank_lses[r][:, s:e] for r in range(cp_world_size)],
+            )
+            combined_unpad[s:e] = out_b
+
+        out_pad = pad_input(
+            combined_unpad.to(dtype), indices_query, batch_size, max_seqlen_query
+        )
+        torch.testing.assert_close(out_pad, out_ref, atol=atol, rtol=rtol)
+        return
 
     if num_splits >= 0:
         metadata = get_scheduler_metadata(

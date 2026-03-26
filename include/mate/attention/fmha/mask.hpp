@@ -28,7 +28,8 @@ template <class TiledMmaQK,
           int  HeadRatio,
           bool IsPackGQA,
           bool IsCausal,
-          bool IsLocal>
+          bool IsLocal,
+          bool EnableCP = false>
 struct Mask {
   static_assert(!(IsCausal && IsLocal), "IsCausal and IsLocal cannot be both true");
 
@@ -46,6 +47,13 @@ struct Mask {
   int local_limit_right_base;
   int sink_limit_base;
 
+  // CP fields, read from seqlen_info at construction time
+  int thread_col_offset;
+  int cp_world_size;
+  int cp_rank;
+  int cp_kq_diff;    // = tot_seqlen_k - seqlen_q, used in CP causal check
+  int tot_seqlen_k;  // global seqlen_k across all CP ranks (for padding mask)
+
   int mma_thread_idx;
 
   ThrMMAQK    thr_mma_qk;
@@ -61,14 +69,22 @@ struct Mask {
 
     Tensor tScS_mn_ = detail::make_identity_tensor_acc_qk(TileMN{}, thr_mma_qk_);
 
-    seqlen_k_limit_base = seqlen_info.seqlen_k - get<1>(tScS_mn_(_0{}, _0{}));
+    thread_col_offset = get<1>(tScS_mn_(_0{}, _0{}));
 
-    causal_limit_base = seqlen_info.seqlen_k - seqlen_info.seqlen_q - get<1>(tScS_mn_(_0{}, _0{})) + 1;
+    seqlen_k_limit_base = seqlen_info.seqlen_k - thread_col_offset;
+
+    causal_limit_base = seqlen_info.seqlen_k - seqlen_info.seqlen_q - thread_col_offset + 1;
 
     local_limit_left_base  = causal_limit_base - window_size_left - 1;
     local_limit_right_base = causal_limit_base + window_size_right;
 
     sink_limit_base = sink_token_length;
+
+    // CP: store fields from seqlen_info for use in apply()
+    cp_world_size = seqlen_info.cp_world_size;
+    cp_rank       = seqlen_info.cp_rank;
+    cp_kq_diff    = seqlen_info.tot_seqlen_k - static_cast<int>(seqlen_info.seqlen_q);
+    tot_seqlen_k  = seqlen_info.tot_seqlen_k;
 
     mma_thread_idx = mma_thread_idx_;
 
@@ -93,7 +109,17 @@ struct Mask {
 
       MUTE_UNROLL
       for (int n = 0; n < size<1>(tSrS_mn); ++n) {
-        if (static_cast<int>(get<1>(tS0cS_mn(_0{}, n))) >= seqlen_k_limit) {
+        int const col_idx = static_cast<int>(get<1>(tS0cS_mn(_0{}, n)));
+        bool      masked;
+        if constexpr (EnableCP) {
+          int const abs_k_local  = col_idx + thread_col_offset + n_blk_idx * TileN;
+          int const abs_k_global = abs_k_local * cp_world_size + cp_rank;
+          // mask if beyond actual local seqlen_k boundary OR beyond global tot_seqlen_k
+          masked = (col_idx >= seqlen_k_limit) || (abs_k_global >= tot_seqlen_k);
+        } else {
+          masked = (col_idx >= seqlen_k_limit);
+        }
+        if (masked) {
           MUTE_UNROLL
           for (int m = 0; m < size<0>(tSrS_mn); ++m) {
             tSrS_mn(m, n) = -std::numeric_limits<Element>::infinity();
@@ -125,16 +151,33 @@ struct Mask {
           row_idx = get<0>(tScS_mn(m, _0{})) + TileM * m_blk_idx;
         }
 
-        int causal_limit_col = causal_limit + row_idx;
+        if constexpr (EnableCP) {
+          // CP causal: map local K col back to global K index, then compare.
+          // local K index j -> global K = j * cp_world_size + cp_rank
+          // mask when: abs_k_global > row_idx + (tot_seqlen_k - seqlen_q)
+          //         or abs_k_global >= tot_seqlen_k  (padding token from uneven split)
+          int const k_limit = row_idx + cp_kq_diff;
+          MUTE_UNROLL
+          for (int n = 0; n < size<1>(tSrS_mn); ++n) {
+            int const col_idx      = static_cast<int>(get<1>(tS0cS_mn(_0{}, n)));
+            int const abs_k_local  = col_idx + thread_col_offset + n_blk_idx * TileN;
+            int const abs_k_global = abs_k_local * cp_world_size + cp_rank;
+            if (abs_k_global > k_limit || abs_k_global >= tot_seqlen_k) {
+              tSrS_mn(m, n) = -std::numeric_limits<Element>::infinity();
+            }
+          }
+        } else {
+          int causal_limit_col = causal_limit + row_idx;
 
-        if constexpr (IsSeqlenKMask) {
-          causal_limit_col = std::min(causal_limit_col, seqlen_k_limit);
-        }
+          if constexpr (IsSeqlenKMask) {
+            causal_limit_col = std::min(causal_limit_col, seqlen_k_limit);
+          }
 
-        MUTE_UNROLL
-        for (int n = 0; n < size<1>(tSrS_mn); ++n) {
-          if (static_cast<int>(get<1>(tS0cS_mn(_0{}, n))) >= causal_limit_col) {
-            tSrS_mn(m, n) = -std::numeric_limits<Element>::infinity();
+          MUTE_UNROLL
+          for (int n = 0; n < size<1>(tSrS_mn); ++n) {
+            if (static_cast<int>(get<1>(tS0cS_mn(_0{}, n))) >= causal_limit_col) {
+              tSrS_mn(m, n) = -std::numeric_limits<Element>::infinity();
+            }
           }
         }
       }
@@ -144,6 +187,7 @@ struct Mask {
       // LocalMask ONLY
       // or
       // LocalMask + SeqlenK
+      // CP + Local not yet supported
 
       int const local_limit_left  = local_limit_left_base - n_blk_idx * TileN;
       int const local_limit_right = local_limit_right_base - n_blk_idx * TileN;

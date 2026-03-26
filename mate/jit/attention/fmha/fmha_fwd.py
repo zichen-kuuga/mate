@@ -63,7 +63,7 @@ CONFIG_TABLE: Dict[int, Dict[str, Any]] = {
         "has_metadata": [False, True],
         "has_cu_seqlens_k_new": [False],
         "has_leftpad_k": [False],
-        "has_softcap": [False],
+        "has_softcap": [False, True],
     },
 }
 
@@ -169,7 +169,7 @@ mode_mask = [
     ),
 ]
 score_mode = [
-    ParamSpec(  # NOTE:  Change me when supported.
+    ParamSpec(
         name="has_softcap",
         domain=domain_by_case(config_selector, CONFIG_TABLE, "has_softcap"),
         depends_on=("config_level",),
@@ -195,6 +195,11 @@ specs_attn = [
         name="has_metadata",
         domain=domain_by_case(config_selector, CONFIG_TABLE, "has_metadata"),
         depends_on=("config_level",),
+    ),
+    ParamSpec(
+        name="enable_cp",
+        domain=[False],
+        default=False,
     ),
 ]
 
@@ -405,6 +410,10 @@ def _fmha_fwd(
     return_lse: bool = False,
     lse: Optional[torch.Tensor] = None,
     out: Optional[torch.Tensor] = None,
+    # CP params — default to non-CP (world_size=1)
+    cp_world_size: int = 1,
+    cp_rank: int = 0,
+    cp_tot_seqused_k: Optional[torch.Tensor] = None,
 ):
     assert k_new is None, "k_new parameter is not supported yet"
     assert kv_batch_idx is None, "kv_batch_idx parameter is not supported yet"
@@ -412,7 +421,6 @@ def _fmha_fwd(
     assert rotary_cos is None, "rotary_cos parameter is not supported yet"
     assert q_v is None, "qv parameter is not supported yet"
     assert attention_chunk == 0, "attention_chunk parameter is not supported yet"
-    assert softcap == 0.0, "softcap parameter is not supported yet"
 
     q, k, v = [maybe_contiguous(t) for t in (q, k, v)]
     num_head, head_dim = q.shape[-2:]
@@ -521,6 +529,20 @@ def _fmha_fwd(
     if not local:
         window_size_left, window_size_right = -1, -1
 
+    # CP sanity checks
+    assert cp_world_size > 0, (
+        "cp_world_size must be positive, required by downstream unified code path. Use 1 if CP is not enabled."
+    )
+    assert cp_world_size != 1 or cp_rank == 0, (
+        "When context parallelism is disabled, cp_rank must be zero"
+    )
+    assert cp_world_size == 1 or cp_tot_seqused_k is not None, (
+        "cp_tot_seqused_k must be provided when context parallelism is enabled."
+    )
+    assert not (local and cp_world_size > 1), (
+        "Local attention (sliding window) is not currently supported with context parallelism (cp_world_size > 1)."
+    )
+
     out_torch_dtype = q.dtype
     q_batch_seqlen_shape = (
         (batch_size, seqlen_q) if cu_seqlens_q is None else (total_q,)
@@ -614,6 +636,7 @@ def _fmha_fwd(
         "consumers_pv": consumers_pv,
         "is_even_headdim": headdim_v_rounded == head_dim_v,
         "has_metadata": scheduler_metadata is not None,
+        "enable_cp": cp_world_size > 1,
     }
     # print(f"tile_m: {tile_m}, tile_n: {tile_n}")
 
@@ -692,6 +715,10 @@ def _fmha_fwd(
         learnable_sink,
         out,
         lse,
+        # CP params — always passed, kernel ignores them when cp_world_size==1
+        cp_world_size,
+        cp_rank,
+        cp_tot_seqused_k,
     )
     o_accum, lse_accum = accums
 

@@ -815,3 +815,159 @@ def pad_accum(
         seqlen_base += seqlen
 
     return o_accum_pad, lse_accum_pad
+
+
+def _combine_cp_partials(
+    out_list: list,
+    lse_list: list,
+    lse_is_log2: bool = False,
+):
+    """Online-softmax combine for Context Parallelism partial outputs.
+
+    Each rank computes attention over its local KV slice. This function
+    aggregates the partial results using the standard log-sum-exp trick,
+    equivalent to computing attention over the full KV sequence.
+
+    Args:
+        out_list: List of per-rank output tensors, each [seqlen_q, nhead, headdim_v], float32.
+        lse_list: List of per-rank log-sum-exp tensors, each [nhead, seqlen_q], float32.
+        lse_is_log2: If True, lse values are in log base-2 (e.g. from FlashAttention2);
+                     they will be converted to natural log before combining.
+
+    Returns:
+        out_combined: [seqlen_q, nhead, headdim_v], float32.
+        lse_combined: [nhead, seqlen_q], float32.
+    """
+    if lse_is_log2:
+        lse_list = [x * math.log(2.0) for x in lse_list]
+
+    lse_combined = torch.stack(lse_list, dim=0).logsumexp(dim=0)  # [nh, sq]
+    out_combined = torch.zeros_like(out_list[0])
+    for out_r, lse_r in zip(out_list, lse_list):
+        scale = (lse_r - lse_combined).exp().T.unsqueeze(-1)  # [sq, nh, 1]
+        out_combined += scale * out_r
+    return out_combined, lse_combined
+
+
+def make_cp_rank_local_paged_kvcache(
+    k_cache_paged: torch.Tensor,
+    v_cache_paged: torch.Tensor,
+    page_table: torch.Tensor,
+    cache_seqlens: torch.Tensor,
+    page_size: int,
+    cp_rank: int,
+    cp_world_size: int,
+    device: str,
+):
+    """Simulate framework-side KV cache preparation for CP + paged KV attention.
+
+    In production (vLLM/SGLang), the framework organizes the KV cache so that
+    each CP rank receives a rank-local paged KV cache before calling the
+    attention kernel. The kernel itself is CP-unaware for paged KV; CP semantics
+    are handled solely in seqlen/mask/block_info via cp_rank/cp_world_size/
+    cp_tot_seqused_k.
+
+    This function simulates that framework behavior for testing purposes:
+    it gathers rank-local tokens from the global paged KV cache using token-level
+    interleaving (interleave_size=1, the default in vLLM), then repacks them
+    into a fresh rank-local paged KV cache with a randomized page table.
+
+    Token-level interleaving: rank r sees global tokens r, r+W, r+2W, ...
+    where W = cp_world_size. The mask formula local_j * W + r then gives the
+    correct global token position for causal masking.
+
+    Note: Only interleave_size=1 is supported, consistent with FA and vLLM defaults.
+
+    Args:
+        k_cache_paged: Global K cache, shape (num_blocks, page_size, head_kv, headdim_qk).
+        v_cache_paged: Global V cache, shape (num_blocks, page_size, head_kv, headdim_vo).
+        page_table:    Global page table, shape (batch, max_pages_per_seq), int32.
+        cache_seqlens: Global KV sequence lengths, shape (batch,), int32.
+        page_size:     Number of tokens per page.
+        cp_rank:       Rank index of this CP worker [0, cp_world_size).
+        cp_world_size: Total number of CP ranks.
+        device:        Target device string.
+
+    Returns:
+        k_local_paged:       Rank-local K cache, shape (total_local_pages, page_size, head_kv, headdim_qk).
+        v_local_paged:       Rank-local V cache, shape (total_local_pages, page_size, head_kv, headdim_vo).
+        page_table_local:    Rank-local page table, shape (batch, max_local_pages), int32.
+        local_seqlens_tensor: Rank-local KV sequence lengths, shape (batch,), int32.
+    """
+    batch_size = page_table.shape[0]
+    head_kv = k_cache_paged.shape[2]
+    headdim_qk = k_cache_paged.shape[3]
+    headdim_vo = v_cache_paged.shape[3]
+
+    # Step 1: revert paged KV to dense (batch, max_seqlen, head, dim)
+    max_pages = page_table.shape[1]
+    flat_pages = page_table.flatten()
+    k_dense = k_cache_paged[flat_pages].view(
+        batch_size, max_pages * page_size, head_kv, headdim_qk
+    )
+    v_dense = v_cache_paged[flat_pages].view(
+        batch_size, max_pages * page_size, head_kv, headdim_vo
+    )
+
+    # Step 2: compute rank-local seqlen per batch item
+    local_seqlens = []
+    for b in range(batch_size):
+        sk = cache_seqlens[b].item()
+        local_len = len(range(cp_rank, sk, cp_world_size))
+        local_seqlens.append(local_len)
+
+    max_local_seqlen = max(local_seqlens) if local_seqlens else 0
+    max_local_pages = (
+        math.ceil(max_local_seqlen / page_size) if max_local_seqlen > 0 else 1
+    )
+    total_local_pages = (
+        max_local_pages * batch_size * 3
+    )  # 3x headroom for random allocation
+
+    k_local_paged = torch.zeros(
+        total_local_pages,
+        page_size,
+        head_kv,
+        headdim_qk,
+        device=device,
+        dtype=k_cache_paged.dtype,
+    )
+    v_local_paged = torch.zeros(
+        total_local_pages,
+        page_size,
+        head_kv,
+        headdim_vo,
+        device=device,
+        dtype=v_cache_paged.dtype,
+    )
+    page_table_local = torch.zeros(
+        batch_size, max_local_pages, dtype=torch.int32, device=device
+    )
+
+    all_page_indices = torch.randperm(total_local_pages, device=device)
+    page_cursor = 0
+
+    for b in range(batch_size):
+        sk = cache_seqlens[b].item()
+        local_indices = torch.arange(cp_rank, sk, cp_world_size, device=device)
+        local_len = local_indices.shape[0]
+        n_pages = math.ceil(local_len / page_size) if local_len > 0 else 0
+
+        if local_len == 0:
+            continue
+
+        k_local_tokens = k_dense[b][local_indices]
+        v_local_tokens = v_dense[b][local_indices]
+
+        for p in range(n_pages):
+            pg_idx = all_page_indices[page_cursor].item()
+            page_cursor += 1
+            page_table_local[b, p] = pg_idx
+
+            start = p * page_size
+            end = min(start + page_size, local_len)
+            k_local_paged[pg_idx, : end - start] = k_local_tokens[start:end]
+            v_local_paged[pg_idx, : end - start] = v_local_tokens[start:end]
+
+    local_seqlens_tensor = torch.tensor(local_seqlens, dtype=torch.int32, device=device)
+    return k_local_paged, v_local_paged, page_table_local, local_seqlens_tensor

@@ -214,7 +214,10 @@ struct FmhaFwdKernelWarpSpecialized {
             params.mainloop.cu_seqlens_q,
             params.mainloop.cu_seqlens_k,
             params.mainloop.seqused_q,
-            params.mainloop.seqused_k};
+            params.mainloop.seqused_k,
+            params.mainloop.cp_world_size,    // CP
+            params.mainloop.cp_rank,          // CP
+            params.mainloop.cp_tot_seqused_k};
 
         mainloop.load(params.mainloop,
                       pipeline_q,
@@ -283,7 +286,10 @@ struct FmhaFwdKernelWarpSpecialized {
             params.mainloop.cu_seqlens_q,
             params.mainloop.cu_seqlens_k,
             params.mainloop.seqused_q,
-            params.mainloop.seqused_k};
+            params.mainloop.seqused_k,
+            params.mainloop.cp_world_size,    // CP
+            params.mainloop.cp_rank,          // CP
+            params.mainloop.cp_tot_seqused_k};
 
         auto results = mainloop.mma(params.mainloop,
                                     pipeline_q,

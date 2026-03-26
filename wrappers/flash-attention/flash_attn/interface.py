@@ -32,6 +32,9 @@ def flash_attn_varlen_func(
     return_softmax_lse: bool = False,
     sinks: Optional[torch.Tensor] = None,  # Learnable sink
     s_aux: Optional[torch.Tensor] = None,  # Learnable sink, same as sinks
+    cp_world_size: int = 1,
+    cp_rank: int = 0,
+    cp_tot_seqused_k: Optional[torch.Tensor] = None,
 ):
     learnable_sink = sinks if sinks is not None else s_aux
 
@@ -62,6 +65,9 @@ def flash_attn_varlen_func(
         sm_margin=sm_margin,
         return_attn_probs=return_attn_probs,
         return_softmax_lse=return_softmax_lse,
+        cp_world_size=cp_world_size,
+        cp_rank=cp_rank,
+        cp_tot_seqused_k=cp_tot_seqused_k,
     )
 
 
@@ -98,6 +104,9 @@ def flash_attn_with_kvcache(
     return_softmax_lse=False,
     sinks: Optional[torch.Tensor] = None,  # Learnable sink
     s_aux: Optional[torch.Tensor] = None,  # Learnable sink, same as sinks
+    cp_world_size: int = 1,
+    cp_rank: int = 0,
+    cp_tot_seqused_k: Optional[torch.Tensor] = None,
 ):
     learnable_sink = sinks if sinks is not None else s_aux
 
@@ -133,6 +142,9 @@ def flash_attn_with_kvcache(
         pack_gqa=pack_gqa,
         sm_margin=sm_margin,
         return_softmax_lse=return_softmax_lse,
+        cp_world_size=cp_world_size,
+        cp_rank=cp_rank,
+        cp_tot_seqused_k=cp_tot_seqused_k,
     )
 
 

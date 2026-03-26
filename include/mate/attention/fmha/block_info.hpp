@@ -13,7 +13,8 @@ template <class SeqlenInfo,
           bool IsCausal,
           bool IsLocal,
           bool IsPackGQA,
-          bool IsSplitKV = false>
+          bool IsSplitKV = false,
+          bool EnableCP  = false>
 struct BlockInfo {
   static MUTLASS_DEVICE mute::tuple<int, int> get_n_block_min_max(SeqlenInfo const& seqlen_info,
                                                                   int const         m_block,
@@ -28,10 +29,22 @@ struct BlockInfo {
       if constexpr (IsPackGQA) {
         m_idx_max = mute::ceil_div(m_idx_max, HeadRatio);
       }
-      int32_t const n_idx       = m_idx_max + seqlen_info.seqlen_k - seqlen_info.seqlen_q;
-      int32_t const n_idx_right = !IsLocal ? n_idx : n_idx + window_size_right;
 
-      n_block_max = std::min(n_block_max, mute::ceil_div(n_idx_right, TileN));
+      // CP uses tot_seqlen_k (global), non-CP and Local use local seqlen_k
+      int const tot_sk      = IsLocal ? static_cast<int>(seqlen_info.seqlen_k) : seqlen_info.tot_seqlen_k;
+      int       n_token_max = static_cast<int>(m_idx_max) + tot_sk - static_cast<int>(seqlen_info.seqlen_q) +
+                        (IsLocal ? window_size_right : 0);
+
+      if constexpr (EnableCP && !IsLocal) {
+        // Convert global token limit to local n_block count.
+        // Local K index j maps to global K = j * cp_world_size + cp_rank.
+        // Number of local tokens where global_k <= n_token_max:
+        //   ceil_div(n_token_max - cp_rank + 1, cp_world_size)  ... but vllm uses ceil_div directly:
+        //   ceil_div(n_token_max - cp_rank, cp_world_size)
+        // Keep consistent with vllm.
+        n_token_max = mute::ceil_div(n_token_max - seqlen_info.cp_rank, seqlen_info.cp_world_size);
+      }
+      n_block_max = std::min(n_block_max, mute::ceil_div(n_token_max, TileN));
     }
 
     int n_block_min = 0;
@@ -42,7 +55,8 @@ struct BlockInfo {
         m_idx_min = m_idx_min / HeadRatio;
       }
 
-      int32_t const n_idx      = m_idx_min + seqlen_info.seqlen_k - seqlen_info.seqlen_q;
+      int32_t const n_idx =
+          static_cast<int>(m_idx_min) + static_cast<int>(seqlen_info.seqlen_k) - static_cast<int>(seqlen_info.seqlen_q);
       int32_t const n_idx_left = n_idx - window_size_left;
       n_block_min              = std::max(0, n_idx_left / TileN);
     }
@@ -59,6 +73,8 @@ struct BlockInfo {
     return {n_block_min, n_block_max};
   }
 
+  // Returns the first n_block that needs per-element causal/local masking
+  // (tiles before this index are fully attended and can skip masking).
   static MUTLASS_DEVICE int get_n_block_min_causal_local_mask(SeqlenInfo const& seqlen_info,
                                                               int const         m_block,
                                                               int const         n_block_min,
@@ -68,12 +84,26 @@ struct BlockInfo {
       m_idx_min = m_idx_min / HeadRatio;
     }
 
-    int const n_idx       = m_idx_min + seqlen_info.seqlen_k - seqlen_info.seqlen_q;
+    int const tot_sk      = IsLocal ? static_cast<int>(seqlen_info.seqlen_k) : seqlen_info.tot_seqlen_k;
+    int       n_idx       = static_cast<int>(m_idx_min) + tot_sk - static_cast<int>(seqlen_info.seqlen_q);
     int       n_idx_right = !IsLocal ? n_idx : n_idx + window_size_right;
 
-    return std::max(n_block_min, n_idx_right / TileN);
+    if constexpr (EnableCP && !IsLocal) {
+      // We need the number of valid local tokens first, then convert to tile index.
+      // local token j is valid iff: j * cp_world_size + cp_rank <= n_idx_right
+      // => j <= floor((n_idx_right - cp_rank) / cp_world_size)
+      // so:
+      //   num_valid_local = floor((n_idx_right - cp_rank)/cp_world_size) + 1, if >= 0
+      int x               = n_idx_right - seqlen_info.cp_rank;
+      int num_valid_local = x >= 0 ? (x / seqlen_info.cp_world_size + 1) : 0;
+      return std::max(n_block_min, num_valid_local / TileN);
+    } else {
+      return std::max(n_block_min, n_idx_right / TileN);
+    }
   }
 
+  // Returns the first n_block that needs left-window local masking.
+  // Tiles at or above this index are in the "no mask" zone.
   static MUTLASS_DEVICE int get_n_block_min_before_local_mask(SeqlenInfo const& seqlen_info,
                                                               int const         m_block,
                                                               int const         n_block_min,
@@ -83,8 +113,9 @@ struct BlockInfo {
       m_idx_max = mute::ceil_div(m_idx_max, HeadRatio);
     }
 
-    int const n_idx      = m_idx_max + seqlen_info.seqlen_k - seqlen_info.seqlen_q;
-    int       n_idx_left = !IsLocal ? n_idx : n_idx - window_size_left;
+    int const n_idx =
+        static_cast<int>(m_idx_max) + static_cast<int>(seqlen_info.seqlen_k) - static_cast<int>(seqlen_info.seqlen_q);
+    int const n_idx_left = !IsLocal ? n_idx : n_idx - window_size_left;
 
     return !IsLocal ? n_block_min : std::max(n_block_min, mute::ceil_div(n_idx_left, TileN));
   }

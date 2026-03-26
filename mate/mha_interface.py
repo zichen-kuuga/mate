@@ -19,6 +19,7 @@ def _check_valid_asm_input(
     seqused_k,
     window_size,
     learnable_sink,
+    cp_world_size=1,
 ):
     enable_mubin = True
 
@@ -53,6 +54,8 @@ def _check_valid_asm_input(
     enable_mubin &= window_size_right is None or window_size_right < 0
 
     enable_mubin &= learnable_sink is None
+
+    enable_mubin &= cp_world_size == 1
 
     if not enable_mubin:
         return enable_mubin
@@ -125,6 +128,9 @@ def _flash_attn_forward(
     num_splits=-1,
     pack_gqa=None,
     sm_margin=0,
+    cp_world_size: int = 1,
+    cp_rank: int = 0,
+    cp_tot_seqused_k: Optional[torch.Tensor] = None,
 ):
     q, k, k_new, v_new = [maybe_contiguous(x) for x in (q, k, k_new, v_new)]
     v = v.contiguous() if v.stride(-1) != 1 and v.stride(-3) != 1 else v
@@ -176,6 +182,9 @@ def _flash_attn_forward(
         return_lse=True,
         lse=None,
         out=out,
+        cp_world_size=cp_world_size,
+        cp_rank=cp_rank,
+        cp_tot_seqused_k=cp_tot_seqused_k,
     )
 
     return out, softmax_lse, *rest
@@ -270,6 +279,9 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
         return_attn_probs: bool = False,
         return_softmax_lse: bool = False,
         backend: str = "auto",  # "auto", "mutlass", "mubin"
+        cp_world_size: int = 1,
+        cp_rank: int = 0,
+        cp_tot_seqused_k: Optional[torch.Tensor] = None,
     ):
         select_backend = backend
         if select_backend == "auto":
@@ -285,6 +297,7 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
                 seqused_k=seqused_k,
                 window_size=window_size,
                 learnable_sink=learnable_sink,
+                cp_world_size=cp_world_size,
             )
 
             if enable_mubin:
@@ -335,6 +348,9 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
                 num_splits=num_splits,
                 pack_gqa=pack_gqa,
                 sm_margin=sm_margin,
+                cp_world_size=cp_world_size,
+                cp_rank=cp_rank,
+                cp_tot_seqused_k=cp_tot_seqused_k,
             )
 
         elif select_backend == "mubin":
@@ -503,6 +519,9 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
             None,
             None,
             None,
+            None,
+            None,
+            None,
         )
 
 
@@ -535,6 +554,9 @@ def flash_attn_varlen_func(
     return_attn_probs: bool = False,
     return_softmax_lse: bool = False,
     backend: str = "auto",  # "auto", "mutlass", "mubin"
+    cp_world_size: int = 1,
+    cp_rank: int = 0,
+    cp_tot_seqused_k: Optional[torch.Tensor] = None,
 ):
     r"""
     FlashAttention3 compaitible API: forward with varlen or non-varlen inputs
@@ -576,18 +598,30 @@ def flash_attn_varlen_func(
         The Learnable Sink tensor for attention, shape ``(nheads, )``.
 
     softcap: float
-        Anything > 0 activates softcapping attent
+        Anything > 0 activates softcapping attention, applied as
 
-        *Only 0.0 is supported now.*
+        ``logits = softcap * tanh(logits / softcap)`` before the softmax.
+        0.0 (default) disables softcapping.
     return_attn_probs: bool
         Whether to return the logsumexp of the attention scores.
     return_softmax_lse: bool
         Whether to return the logsumexp of the attention scores.
-        Same as :attr:`return_attn_probs`.
-        Some frameworks (e.g. SGLang) use this name
+        Same as :attr:`return_attn_probs`. Some frameworks (e.g. SGLang) use this name.
 
     backend: str
         The backend to use. It's recommend to use the default ``auto``.
+    cp_world_size: int
+        Total number of ranks in the Context Parallelism (CP) group. Default 1 (CP disabled).
+        When > 1, the global sequence is assumed to be distributed across ranks using an
+        interleaved token pattern, where rank ``r`` holds tokens at positions
+        ``[r, r + cp_world_size, r + 2*cp_world_size, ...]``.
+    cp_rank: int
+        The rank of the current device within the CP group. Default 0.
+    cp_tot_seqused_k: Optional[Tensor]
+        The **global** (across all CP ranks) cumulative key sequence lengths, shape
+        ``(batch_size + 1,)``, dtype ``int32``. Required when CP is enabled (``cp_world_size > 1``)
+        so that each rank can correctly compute causal masking boundaries against the full
+        key sequence. Ignored when ``cp_world_size == 1``.
 
     Returns
     -------
@@ -628,6 +662,9 @@ def flash_attn_varlen_func(
         return_attn_probs,
         return_softmax_lse,
         backend,
+        cp_world_size,
+        cp_rank,
+        cp_tot_seqused_k,
     )
 
 
@@ -664,6 +701,9 @@ def flash_attn_with_kvcache(
     pack_gqa=None,  # Can be tuned for speed
     sm_margin=0,  # Can be tuned if some SMs are used for communication
     return_softmax_lse: bool = False,
+    cp_world_size: int = 1,
+    cp_rank: int = 0,
+    cp_tot_seqused_k: Optional[torch.Tensor] = None,
 ):
     r"""FlashAttention3 compatible API: forward with kv cache
 
@@ -730,9 +770,10 @@ def flash_attn_with_kvcache(
         The Learnable Sink tensor for attention, shape ``(nheads, )``.
 
     softcap: float
-        Anything > 0 activates softcapping attent
+        Anything > 0 activates softcapping attention, applied as
 
-        *Only 0.0 is supported now.*
+        ``logits = softcap * tanh(logits / softcap)`` before the softmax.
+        0.0 (default) disables softcapping.
     rotary_interleaved: bool
         If True, rotary embedding will combine dimensions 0 & 1, 2 & 3, etc. If False,
         rotary embedding will combine dimensions 0 & rotary_dim / 2, 1 & rotary_dim / 2 + 1
@@ -744,17 +785,29 @@ def flash_attn_with_kvcache(
         Don't change this unless you know what you are doing.
     return_softmax_lse: bool
         Whether to return the logsumexp of the attention scores.
+    cp_world_size: int
+        Total number of ranks in the Context Parallelism (CP) group. Default 1 (CP disabled).
+        When > 1, the global sequence is assumed to be distributed across ranks using an
+        interleaved token pattern, where rank ``r`` holds tokens at positions
+        ``[r, r + cp_world_size, r + 2*cp_world_size, ...]``.
+    cp_rank: int
+        The rank of the current device within the CP group. Default 0.
+    cp_tot_seqused_k: Optional[Tensor]
+        The **global** (across all CP ranks) cumulative key sequence lengths, shape
+        ``(batch_size + 1,)``, dtype ``int32``. Required when CP is enabled (``cp_world_size > 1``)
+        so that each rank can correctly compute causal masking boundaries against the full
+        key sequence. Ignored when ``cp_world_size == 1``.
 
     Returns
     -------
     Union[Tensor, Tuple[Tensor, Tensor]]
         If :attr:`return_softmax_lse` is ``False``, the attention output, shape ``(batch_size, seqlen, nheads, headdim_v)`` if cu_seqlens_q is None,
-        or ``(batch_size, seqlen, nheads, headdim_v)`` if cu_seqlens_q is not None
+        or ``(total_q, nheads, headdim_v)`` if cu_seqlens_q is not None
 
         If :attr:`return_softmax_lse` is ``True``, a tuple of two tensors:
 
         * The attention output, shape ``(batch_size, seqlen, nheads, headdim_v)`` if cu_seqlens_q is None,
-          or ``(batch_size, seqlen, nheads, headdim_v)`` if cu_seqlens_q is not None
+          or ``(total_q, nheads, headdim_v)`` if cu_seqlens_q is not None
         * The log sum exp value, shape ``(batch_size, nheads, seqlen)`` if cu_seqlens_q is None,
           or ``(nheads, total_q)`` if cu_seqlens_q is not None
 
@@ -827,6 +880,9 @@ def flash_attn_with_kvcache(
             return_lse=return_softmax_lse,
             lse=None,
             out=None,
+            cp_world_size=cp_world_size,
+            cp_rank=cp_rank,
+            cp_tot_seqused_k=cp_tot_seqused_k,
         )
 
     return (out, softmax_lse, *rest) if return_softmax_lse else out
