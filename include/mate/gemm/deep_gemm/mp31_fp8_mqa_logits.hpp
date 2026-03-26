@@ -6,6 +6,8 @@
 #include <mute/tensor.hpp>
 #include <mutlass/gemm/collective/collective_builder.hpp>
 
+#include "../../common/mma_mp31_sqmma.hpp"
+
 namespace mate::deep_gemm {
 
 using namespace mute;
@@ -660,6 +662,7 @@ struct Mp31Fp8NonPagedMqaLogits {
           clear(accum);
 
           mute::gemm(tiled_mma, tKrK(_, _, _, kv_stage_idx), tQrQ(_, _, _, q_stage), accum);
+          mate::warpsquad_commit_batch();
 
           using LayoutC_TV = typename TiledMma::LayoutC_TV;
 
@@ -688,8 +691,7 @@ struct Mp31Fp8NonPagedMqaLogits {
             scales_kv[i] = sSFK(i * kKVPack + sfk_lane, _0{}, kv_stage_idx, kv_group_idx);
           }
 
-          warpsquad_commit_batch();
-          warpsquad_wait();
+          mate::warpsquad_wait();
 
           pipeline_k.consumer_release(pipe_k_read);
           ++pipe_k_read;

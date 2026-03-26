@@ -442,7 +442,6 @@ def _fmha_fwd(
         max_num_pages_per_seq = page_table.shape[1]
         assert page_table.shape == (batch_size, max_num_pages_per_seq)
         num_pages, page_size = k.shape[:2]
-        assert page_size <= 64, "page size must be <= 64 now"
         seqlen_k = num_pages * page_size
     else:
         seqlen_k = k.shape[-3]
@@ -625,7 +624,7 @@ def _fmha_fwd(
         "is_packgqa": enable_packgqa,
         "head_ratio": qhead_per_kvhead,
         "element": dtype_torch2mutlass_map[q.dtype],
-        "force_lsu_kv": page_table is not None and page_size < 64,
+        "force_lsu_kv": page_table is not None and page_size != 64,
         "tile_m": tile_m,
         "tile_n": tile_n,
         "stages_k": stages_k,

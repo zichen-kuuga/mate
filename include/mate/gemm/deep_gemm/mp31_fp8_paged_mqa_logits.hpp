@@ -7,6 +7,8 @@
 #include <mute/tensor.hpp>
 #include <mutlass/gemm/collective/collective_builder.hpp>
 
+#include "../../common/mma_mp31_sqmma.hpp"
+
 namespace mate::deep_gemm {
 
 using namespace mute;
@@ -500,6 +502,7 @@ struct Mp31Fp8PagedMqaLogits {
         pipeline_k.consumer_wait(pipeline_k_consumer_state);
         uint32_t kv_stage_idx = pipeline_k_consumer_state.index();
         mute::gemm(tiled_mma, tKrK(_, _, _, kv_stage_idx), tQrQ(_, _, _, pipeline_q_consumer_state.index()), accum);
+        mate::warpsquad_commit_batch();
 
         static_assert(BLOCK_KV == 64);
         float scales_kv[size<0>(accum_mn)];
@@ -508,8 +511,7 @@ struct Mp31Fp8PagedMqaLogits {
           scales_kv[i] = sSFK(i * 16 + thread_idx_in_warp_squad / 8, _0{}, kv_stage_idx, kv_group_idx);
         }
 
-        warpsquad_commit_batch();
-        warpsquad_wait();
+        mate::warpsquad_wait();
 
         pipeline_k.consumer_release(pipeline_k_consumer_state);
         ++pipeline_k_consumer_state;

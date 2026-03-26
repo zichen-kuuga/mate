@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../../common/mma_mp31_sqmma.hpp"
 #include "collective/fmha_collective_load.hpp"
 #include "collective/fmha_collective_softmax.hpp"
 #include "collective/fmha_common.hpp"
@@ -683,8 +684,8 @@ struct FmhaMlaMainloopTmeWarpSpecialized {
         int k_read_stage = smem_pipe_k_latent_read.index();
         mute::gemm(tiled_mma_qk, tSrQL(_, _, _, i), tSrKL(_, _, _, k_read_stage), acc_qk);
 
-        warpsquad_commit_batch();
-        warpsquad_wait();
+        mate::warpsquad_commit_batch();
+        mate::warpsquad_wait();
         pipeline_qk_latent.consumer_release(smem_pipe_k_latent_read);
         ++smem_pipe_k_latent_read;
         if (i == 3) {
@@ -698,8 +699,8 @@ struct FmhaMlaMainloopTmeWarpSpecialized {
         int k_read_stage = smem_pipe_k_rope_read.index();
         mute::gemm(tiled_mma_qk, tSrQR(_, _, _, i), tSrKR(_, _, _, k_read_stage), acc_qk);
 
-        warpsquad_commit_batch();
-        warpsquad_wait();
+        mate::warpsquad_commit_batch();
+        mate::warpsquad_wait();
         pipeline_qk_rope.consumer_release(smem_pipe_k_rope_read);
         ++smem_pipe_k_rope_read;
       }
@@ -722,8 +723,8 @@ struct FmhaMlaMainloopTmeWarpSpecialized {
 
         mute::gemm(tiled_mma_pv, tOrP, tOrV(_, _, _, pv_read_stage), acc_pv(_, _, _, i));
 
-        warpsquad_commit_batch();
-        warpsquad_wait();
+        mate::warpsquad_commit_batch();
+        mate::warpsquad_wait();
         pipeline_pv.consumer_release(smem_pipe_v_read);
 
         ++smem_pipe_v_read;

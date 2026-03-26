@@ -170,7 +170,7 @@ def gen_kvcache_tensor(
     page_mode="fa",
     init_page_table=None,
 ):
-    assert max_seqlen_kv // page_size == 0
+    assert max_seqlen_kv % page_size == 0
 
     min_page_per_batch = max_seqlen_kv // page_size
     min_page = min_page_per_batch * batch_size

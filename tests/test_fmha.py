@@ -713,7 +713,7 @@ def test_varlen_func_ragged_qkv_advance(
 @pytest.mark.parametrize("num_splits", [0, 5])  # neg value disable split
 @pytest.mark.parametrize("pack_gqa", [True, False])
 @pytest.mark.parametrize("mask", [None, "causal"])
-@pytest.mark.parametrize("page_size", [1, 4, 16, 64])
+@pytest.mark.parametrize("page_size", [1, 3, 4, 16, 64, 111])
 @pytest.mark.parametrize(
     "seq_lens",
     [
