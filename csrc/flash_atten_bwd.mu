@@ -76,6 +76,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> dnn_mha_varlen_bwd(
   const int batch_size  = cu_seqlens_q.numel() - 1;
   const int num_heads   = sizes[1];
   const int head_size   = sizes[2];
+  const int head_size_v = v.sizes()[2];
   const int total_k     = k.size(0);
   const int num_heads_k = k.size(1);
 
@@ -95,9 +96,9 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> dnn_mha_varlen_bwd(
 
   CHECK_SHAPE(q, total_q, num_heads, head_size);
   CHECK_SHAPE(k, total_k, num_heads_k, head_size);
-  CHECK_SHAPE(v, total_k, num_heads_k, head_size);
-  CHECK_SHAPE(out, total_q, num_heads, head_size);
-  CHECK_SHAPE(dout, total_q, num_heads, head_size);
+  CHECK_SHAPE(v, total_k, num_heads_k, head_size_v);
+  CHECK_SHAPE(out, total_q, num_heads, head_size_v);
+  CHECK_SHAPE(dout, total_q, num_heads, head_size_v);
   CHECK_SHAPE(cu_seqlens_q, batch_size + 1);
   CHECK_SHAPE(cu_seqlens_k, batch_size + 1);
 
@@ -125,7 +126,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> dnn_mha_varlen_bwd(
     TORCH_CHECK(dv.dtype() == q_dtype, "dv must have the same dtype as q");
     CHECK_MUSA(dv);
     TORCH_CHECK(dv.stride(-1) == 1, "dv must have contiguous last dimension");
-    CHECK_SHAPE(dv, total_k, num_heads_k, head_size);
+    CHECK_SHAPE(dv, total_k, num_heads_k, head_size_v);
   } else {
     dv = torch::empty_like(v);
   }
@@ -138,7 +139,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> dnn_mha_varlen_bwd(
   }
   musa::dnn::ScaledDotProductAttention op;
   musa::dnn::Handle&                   h = at::GetMudnnHandle();
-  op.SetEmbedDim(num_heads * head_size);
+  op.SetEmbedDim(num_heads * head_size_v);
   op.SetHeadsNum(num_heads);
   op.SetMaskMode(false);
   op.SetCausal(is_causal);
@@ -155,11 +156,13 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> dnn_mha_varlen_bwd(
   musa::dnn::Tensor k_dnn = make_mudnn_tensor(
       k.data_ptr(), params_type, {total_k, num_heads_k, head_size}, {k.stride(0), k.stride(1), k.stride(2)});
   musa::dnn::Tensor v_dnn = make_mudnn_tensor(
-      v.data_ptr(), params_type, {total_k, num_heads_k, head_size}, {v.stride(0), v.stride(1), v.stride(2)});
+      v.data_ptr(), params_type, {total_k, num_heads_k, head_size_v}, {v.stride(0), v.stride(1), v.stride(2)});
   musa::dnn::Tensor out_dnn = make_mudnn_tensor(
-      out.data_ptr(), params_type, {total_q, num_heads, head_size}, {out.stride(0), out.stride(1), out.stride(2)});
-  musa::dnn::Tensor dout_dnn = make_mudnn_tensor(
-      dout.data_ptr(), params_type, {total_q, num_heads, head_size}, {dout.stride(0), dout.stride(1), dout.stride(2)});
+      out.data_ptr(), params_type, {total_q, num_heads, head_size_v}, {out.stride(0), out.stride(1), out.stride(2)});
+  musa::dnn::Tensor dout_dnn = make_mudnn_tensor(dout.data_ptr(),
+                                                 params_type,
+                                                 {total_q, num_heads, head_size_v},
+                                                 {dout.stride(0), dout.stride(1), dout.stride(2)});
   musa::dnn::Tensor lse_dnn =
       make_mudnn_tensor(softmax_lse.data_ptr(),
                         at::kFloat,
@@ -170,7 +173,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> dnn_mha_varlen_bwd(
   musa::dnn::Tensor dk_dnn = make_mudnn_tensor(
       dk.data_ptr(), params_type, {total_k, num_heads_k, head_size}, {dk.stride(0), dk.stride(1), dk.stride(2)});
   musa::dnn::Tensor dv_dnn = make_mudnn_tensor(
-      dv.data_ptr(), params_type, {total_k, num_heads_k, head_size}, {dv.stride(0), dv.stride(1), dv.stride(2)});
+      dv.data_ptr(), params_type, {total_k, num_heads_k, head_size_v}, {dv.stride(0), dv.stride(1), dv.stride(2)});
   musa::dnn::Tensor cu_seqlens_q_dnn =
       make_mudnn_tensor(cu_seqlens_q.data_ptr(), at::kInt, {cu_seqlens_q.size(0)}, {1});
   musa::dnn::Tensor cu_seqlens_k_dnn =

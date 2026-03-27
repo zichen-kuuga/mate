@@ -92,7 +92,7 @@ def ref_attn(
     ],
 )
 @pytest.mark.parametrize("num_heads", [(40, 40)])
-@pytest.mark.parametrize("head_size", [(128, 128)])
+@pytest.mark.parametrize("head_size", [(128, 128), (192, 128)])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("is_causal", [True, False])
 @pytest.mark.parametrize("is_varlen", [True])

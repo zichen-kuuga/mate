@@ -488,9 +488,9 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
             deterministic=ctx.deterministic,
             rng_state=None,
         )
-        dq = dq[..., : dout.shape[-1]]
-        dk = dk[..., : dout.shape[-1]]
-        dv = dv[..., : dout.shape[-1]]
+        # dq = dq[..., : dout.shape[-1]]
+        # dk = dk[..., : dout.shape[-1]]
+        # dv = dv[..., : dout.shape[-1]]
         return (
             dq,
             dk,
