@@ -1,12 +1,12 @@
 # deep_gemm
 
-`mate-deep_gemm` is a compatibility wrapper package that preserves the `deep_gemm` import path on top of MATE GEMM operators on MUSA.
+`mate-deep-gemm` is a compatibility wrapper package that preserves the `deep_gemm` import path on top of MATE GEMM operators on MUSA.
 
 ## Overview
 
 This wrapper is intended for projects that already target DeepGEMM-style Python APIs and want to run on MUSA through MATE with smaller integration changes.
 
-- Package name: `mate-deep_gemm`
+- Package name: `mate-deep-gemm`
 - Import path: `deep_gemm`
 - Runtime backend: MATE GEMM and logits operators on MUSA
 
@@ -25,7 +25,7 @@ Before using this wrapper, make sure the following are already available:
 Build a wheel from the `wrappers/deep_gemm` directory:
 
 ```bash
-python -m build --wheel --no-isolation
+python -m build --wheel
 ```
 
 The generated wheel will be placed under:

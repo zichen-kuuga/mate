@@ -25,7 +25,7 @@ Before using this wrapper, make sure the following are already available:
 Build a wheel from the `wrappers/flash-attention` directory:
 
 ```bash
-python -m build --wheel --no-isolation
+python -m build --wheel
 ```
 
 The generated wheel will be placed under `dist/`.

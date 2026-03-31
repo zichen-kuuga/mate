@@ -72,7 +72,7 @@ MATE uses the packages under `wrappers/` as a compatibility layer for CUDA-orien
 | Wrapper | Package | Import Path | Purpose | Documentation |
 | --- | --- | --- | --- | --- |
 | `wrappers/flash-attention` | `mate-flash-attention` | `flash_attn` | FlashAttention-compatible APIs on top of MATE attention operators on MUSA | [wrapper README](wrappers/flash-attention/README.md), [compatibility summary](docs/flash_attention.md) |
-| `wrappers/deep_gemm` | `mate-deep_gemm` | `deep_gemm` | DeepGEMM-compatible APIs on top of MATE GEMM operators on MUSA | [wrapper README](wrappers/deep_gemm/README.md) |
+| `wrappers/deep_gemm` | `mate-deep-gemm` | `deep_gemm` | DeepGEMM-compatible APIs on top of MATE GEMM operators on MUSA | [wrapper README](wrappers/deep_gemm/README.md) |
 
 ## Build Documentation
 
