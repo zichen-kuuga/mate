@@ -112,6 +112,11 @@ def _get_fwd_kernel_config(
         tile_n = 64
         stages_k = 1
         stages_v = 1
+    elif headdim == 192 and headdim_v == 192:
+        tile_m = candidate_tile_m
+        tile_n = 64
+        stages_k = 1
+        stages_v = 1
     elif headdim == 256 and headdim_v == 256:
         tile_m = 192 if not decode_mode else 32
         tile_n = 64

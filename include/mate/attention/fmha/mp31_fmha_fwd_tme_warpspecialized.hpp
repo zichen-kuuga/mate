@@ -88,7 +88,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
   static constexpr bool EnableCP = EnableCP_;
 
   static constexpr int UsePackGQATMELoad =
-      IsPackGQA_ && mutlass::is_pow2<TileHeadRatio>::value && TileM % HeadRatio == 0;
+      IsPackGQA_ && mutlass::is_pow2<TileHeadRatio>::value && TileM % TileHeadRatio == 0;
   static constexpr bool UseTMELoadQ = !IsPackGQA_ || UsePackGQATMELoad;
   static constexpr bool UseLSULoadQ = !UseTMELoadQ;
 
@@ -896,7 +896,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
     // constexpr int                   Rows = size<0>(layout_acc_mn(tiled_mma_pv, acc_pv.layout()));
     // Softmax<Rows, HasLearnableSink> softmax{params.softmax_scale, params.softmax_scale_log2};
-    Mask<PermuteTiledMmaQK, SeqlenInfo, TileM, TileN, TileHeadRatio, IsPackGQA, IsCausal, IsLocal, EnableCP> mask(
+    Mask<PermuteTiledMmaQK, SeqlenInfo, TileM, TileN, HeadRatio, IsPackGQA, IsCausal, IsLocal, EnableCP> mask(
         thread_idx, seqlen_info, params.window_size_left, params.window_size_right, params.sink_token_length);
 
     int const seqlen_q = seqlen_info.seqlen_q;

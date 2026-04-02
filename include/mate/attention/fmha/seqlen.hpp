@@ -51,18 +51,23 @@ struct SeqlenInfoQK {
                      ? seqused_q[batch_idx]
                      : (HasCuSeqlensQ ? cu_seqlens_q[batch_idx + 1] - cu_seqlens_q[batch_idx] : seqlen_q_static)),
         seqlen_k([&]() -> uint32_t {
+          if constexpr (HasSequsedK) {
+            return seqused_k[batch_idx];
+          }
+
           if constexpr (HasCuSeqlensK) {
-            // ragged
             return cu_seqlens_k[batch_idx + 1] - cu_seqlens_k[batch_idx];
           }
-          return HasSequsedK ? seqused_k[batch_idx] : seqlen_k_static;
+
+          return seqlen_k_static;
         }()),
         cp_world_size(cp_world_size_),
         cp_rank(cp_rank_),
-        tot_seqlen_k(EnableCP
-                         ? static_cast<int>(cp_tot_seqused_k[batch_idx])
-                         : static_cast<int>(HasCuSeqlensK ? cu_seqlens_k[batch_idx + 1] - cu_seqlens_k[batch_idx]
-                                                          : (HasSequsedK ? seqused_k[batch_idx] : seqlen_k_static))) {
+        tot_seqlen_k(EnableCP ? static_cast<int>(cp_tot_seqused_k[batch_idx])
+                              : (static_cast<int>(
+                                    HasSequsedK ? seqused_k[batch_idx]
+                                                : (HasCuSeqlensK ? cu_seqlens_k[batch_idx + 1] - cu_seqlens_k[batch_idx]
+                                                                 : seqlen_k_static)))) {
   }
 };
 
