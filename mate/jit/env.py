@@ -32,6 +32,8 @@ MATE_CSRC_DIR: pathlib.Path = match_jit_aot(
 MATE_TEMPLATE_DIR: pathlib.Path = MATE_CSRC_DIR / "templates"
 MATE_INCLUDE_DIR: pathlib.Path = MATE_DATA / "include"
 MUTLASS_INCLUDE_DIR: pathlib.Path = MATE_DATA / "mutlass" / "include"
+MUALG_INCLUDE_DIR: pathlib.Path = MATE_DATA / "muAlg"
+MUTHRUST_INCLUDE_DIR: pathlib.Path = MATE_DATA / "muThrust"
 MATE_AOT_DIR: pathlib.Path = MATE_DATA / "aot"
 
 

@@ -344,6 +344,8 @@ def _fmha_get_metadata(
                 jit_env.MATE_INCLUDE_DIR.as_posix(),
                 jit_env.MATE_CSRC_DIR.as_posix(),
                 jit_env.MUTLASS_INCLUDE_DIR.as_posix(),
+                jit_env.MUALG_INCLUDE_DIR.as_posix(),
+                jit_env.MUTHRUST_INCLUDE_DIR.as_posix(),
             ],
             extra_ldflags=["-lmusa"],
             extra_cuda_cflags=[
@@ -419,6 +421,8 @@ def gen_fmha_metadata_aot(dry_run: bool = False) -> int:
             jit_env.MATE_INCLUDE_DIR.as_posix(),
             jit_env.MATE_CSRC_DIR.as_posix(),
             jit_env.MUTLASS_INCLUDE_DIR.as_posix(),
+            jit_env.MUALG_INCLUDE_DIR.as_posix(),
+            jit_env.MUTHRUST_INCLUDE_DIR.as_posix(),
         ],
         extra_cuda_cflags=[
             "-Od3",

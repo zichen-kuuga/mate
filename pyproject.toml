@@ -68,6 +68,8 @@ include=["mate*"]
 "mate.jit" = ["aot-levels.json"]
 "mate.data" = ["csrc/**", "include/**", "aot/*.so"]
 "mate.data.mutlass" = ["include/**"]
+"mate.data.muAlg" = ["**"]
+"mate.data.muThrust" = ["**"]
 
 [project.optional-dependencies]
 # Full functionality including safetensors support

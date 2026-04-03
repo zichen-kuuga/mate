@@ -94,6 +94,8 @@ def _create_data_dir(use_symlinks=True):
                 shutil.copytree(src, dst, symlinks=False, dirs_exist_ok=True)
 
     ln("3rdparty/mutlass", "mutlass")
+    ln("3rdparty/muAlg", "muAlg")
+    ln("3rdparty/muThrust", "muThrust")
     ln("csrc", "csrc")
     ln("include", "include")
     ln("aot-lib", "aot")

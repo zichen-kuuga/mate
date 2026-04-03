@@ -1,3 +1,12 @@
 [submodule "3rdparty/mutlass"]
 	path = 3rdparty/mutlass
 	url = git@sh-code.mthreads.com:sw/mutlass.git
+	branch = develop
+[submodule "3rdparty/muAlg"]
+	path = 3rdparty/muAlg
+	url = git@sh-code.mthreads.com:sw/muAlg.git
+	branch = develop-1.17
+[submodule "3rdparty/muThrust"]
+	path = 3rdparty/muThrust
+	url = git@sh-code.mthreads.com:sw/muThrust.git
+	branch = develop-1.17
