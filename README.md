@@ -28,7 +28,16 @@ MATE (**M**USA **A**I **T**ensor **E**ngine) is a centralized library for Genera
 ```bash
 git clone https://github.com/MooreThreads/mate.git --recursive
 cd mate
-bash build.sh
+python -m build --wheel --no-isolation
+```
+
+Pre-build AOT kernels before packaging the wheel:
+
+```bash
+git clone https://github.com/MooreThreads/mate.git --recursive
+cd mate
+TVM_FFI_MUSA_ARCH_LIST=3.1 python -m mate.aot
+python -m build --wheel --no-isolation
 ```
 
 ## Repository Layout

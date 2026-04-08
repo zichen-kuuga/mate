@@ -1,2 +1,80 @@
+import importlib
+
 from . import env as env
-from . import attention  # noqa: F401
+from .core import JitSpec as JitSpec
+from .core import JitSpecRegistry as JitSpecRegistry
+from .core import JitSpecStatus as JitSpecStatus
+from .core import MissingJITCacheError as MissingJITCacheError
+from .core import build_jit_specs as build_jit_specs
+from .core import clear_cache_dir as clear_cache_dir
+from .core import copy_built_kernels as copy_built_kernels
+from .core import default_aot_path as default_aot_path
+from .core import gen_jit_spec as gen_jit_spec
+from .core import jit_spec_registry as jit_spec_registry
+from .core import temporary_max_jobs as temporary_max_jobs
+from .moe_fused_gate import gen_moe_fused_gate_aot as gen_moe_fused_gate_aot
+from .moe_fused_gate import gen_moe_fused_gate_spec as gen_moe_fused_gate_spec
+from .moe_fused_gate import get_moe_fused_gate_module as get_moe_fused_gate_module
+
+__all__ = [
+    "env",
+    "attention",
+    "JitSpec",
+    "JitSpecRegistry",
+    "JitSpecStatus",
+    "MissingJITCacheError",
+    "build_jit_specs",
+    "clear_cache_dir",
+    "copy_built_kernels",
+    "default_aot_path",
+    "gen_jit_spec",
+    "jit_spec_registry",
+    "gen_moe_fused_gate_aot",
+    "gen_moe_fused_gate_spec",
+    "get_moe_fused_gate_module",
+    "prewarm_modules",
+    "temporary_max_jobs",
+]
+
+
+def __getattr__(name):
+    if name == "attention":
+        return importlib.import_module(".attention", __name__)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def prewarm_modules(
+    *,
+    fmha_metadata_configs=None,
+    fmha_combine_configs=None,
+    fmha_fwd_configs=None,
+    include_moe_fused_gate: bool = False,
+    jobs=None,
+    verbose: bool = False,
+    skip_prebuilt: bool = True,
+):
+    specs = []
+    from .attention.fmha import (
+        gen_fmha_fwd_combine_specs,
+        gen_fmha_fwd_specs,
+        gen_fmha_metadata_specs,
+    )
+
+    if fmha_metadata_configs:
+        specs.extend(gen_fmha_metadata_specs(fmha_metadata_configs))
+    if fmha_combine_configs:
+        specs.extend(gen_fmha_fwd_combine_specs(fmha_combine_configs))
+    if fmha_fwd_configs:
+        specs.extend(gen_fmha_fwd_specs(fmha_fwd_configs))
+    if include_moe_fused_gate:
+        from .moe_fused_gate import gen_moe_fused_gate_spec
+
+        specs.append(gen_moe_fused_gate_spec())
+
+    build_jit_specs(
+        specs,
+        jobs=jobs,
+        verbose=verbose,
+        skip_prebuilt=skip_prebuilt,
+    )
+    return specs

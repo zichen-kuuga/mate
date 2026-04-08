@@ -1,37 +1,60 @@
-import pathlib
+from pathlib import Path
 import torch
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Mapping, Sequence
 import math
-
-import tvm_ffi.cpp
 
 import hashlib
 import json
 
 from ... import env as jit_env
-from .fmha_utils import fmha_template_env, _get_fwd_kernel_config, ceil_div
+from ...core import JitSpec, gen_jit_spec
+from .fmha_utils import (
+    FMHA_EXTRA_CUDA_CFLAGS,
+    FMHA_EXTRA_LDFLAGS,
+    _get_fwd_kernel_config,
+    ceil_div,
+    fmha_extra_include_paths,
+    get_fmha_template,
+)
 from .fmha_combine import _fmha_fwd_combine
 from ...utils import (
     dtype_torch2mutlass_map,
     maybe_contiguous,
     TVM_HEADER,
     EXPORT_FUNC,
-    update_aot_mod,
 )
 from ...configs import KernelConfigGraph, ParamSpec, domain_by_case
 
 
-kern_fwd = fmha_template_env.get_template("fwd_kern.j2")
+kern_fwd = get_fmha_template("fwd_kern.j2")
 
 
-def _fmha_fwd_encode(config_tuple: tuple) -> str:
-    config = dict(config_tuple)
+def _fmha_fwd_encode(config: Mapping[str, object]) -> str:
     uri = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
     return f"fmha_fwd_{uri}"
 
 
 # module cache: dispatch_name -> compiled module
 _FMHA_FWD_MOD_CACHE: Dict[str, Any] = {}
+
+
+def _render_fmha_fwd_source(config: Mapping[str, object]) -> str:
+    render_config = dict(config)
+    render_config["func_name"] = str(
+        render_config.get("func_name") or _fmha_fwd_encode(render_config)
+    )
+    return TVM_HEADER + kern_fwd.render(render_config) + EXPORT_FUNC.render(
+        render_config
+    )
+
+
+def _fmha_fwd_module(config: Mapping[str, object]):
+    dispatch_name = _fmha_fwd_encode(config)
+    mod = _FMHA_FWD_MOD_CACHE.get(dispatch_name)
+    if mod is None:
+        mod = gen_fmha_fwd_spec(config).build_and_load()
+        _FMHA_FWD_MOD_CACHE[dispatch_name] = mod
+    return dispatch_name, mod
 
 
 def config_selector(cfg):
@@ -338,38 +361,32 @@ def _gen_specs_from_config(cfg_level: int):
     specs.extend(config)
 
     config_graph = KernelConfigGraph(specs)
-    aot_fwd_configs = config_graph.resolve_and_expand()
-
-    return aot_fwd_configs
+    return config_graph.resolve_and_expand()
 
 
-def _get_aot_configs():
-    cfg_level_key = "attention.fmha.fwd".split(".")
-    try:
-        aot_level_file = pathlib.Path(__file__).parents[2] / "aot-levels.json"
-        with open(aot_level_file.resolve(), "r") as f:
-            config_level = json.load(f)
-        for key in cfg_level_key:
-            config_level = config_level[key]
-    except FileNotFoundError:
-        # Default to 0 if file doesn't exist
-        config_level = 0
-
+def get_fmha_fwd_aot_configs(config_level: int) -> list[dict[str, object]]:
     if config_level == 0:
         return []
+    if config_level not in CONFIG_TABLE:
+        raise ValueError(f"Unsupported FMHA fwd AOT level: {config_level}")
+    return _gen_specs_from_config(config_level)
 
-    configs = _gen_specs_from_config(config_level)
 
-    return configs
+def gen_fmha_fwd_spec(config: Mapping[str, object]) -> JitSpec:
+    dispatch_name = _fmha_fwd_encode(config)
+    source_file = Path(jit_env.MATE_GEN_SRC_DIR / f"{dispatch_name}.mu")
+    return gen_jit_spec(
+        name=dispatch_name,
+        sources=[source_file],
+        generated_sources={source_file: _render_fmha_fwd_source(config)},
+        extra_cuda_cflags=list(FMHA_EXTRA_CUDA_CFLAGS),
+        extra_ldflags=list(FMHA_EXTRA_LDFLAGS),
+        extra_include_paths=fmha_extra_include_paths(),
+    )
 
 
-aot_fwd_configs = _get_aot_configs()
-update_aot_mod(
-    aot_fwd_configs,
-    _fmha_fwd_encode,
-    jit_env.MATE_AOT_DIR / "fmha_fwd_aot.so",
-    _FMHA_FWD_MOD_CACHE,
-)
+def gen_fmha_fwd_specs(configs: Sequence[Mapping[str, object]]) -> list[JitSpec]:
+    return [gen_fmha_fwd_spec(config) for config in configs]
 
 
 def _fmha_fwd(
@@ -639,41 +656,7 @@ def _fmha_fwd(
     }
     # print(f"tile_m: {tile_m}, tile_n: {tile_n}")
 
-    uri = hashlib.sha256(
-        json.dumps(constexpr_dict, sort_keys=True).encode()
-    ).hexdigest()
-
-    dispatch_name = f"fmha_fwd_{uri}"
-
-    if dispatch_name in _FMHA_FWD_MOD_CACHE:
-        mod = _FMHA_FWD_MOD_CACHE[dispatch_name]
-    else:
-        constexpr_dict["func_name"] = dispatch_name
-        # print("Compiling forward kernel JIT...", flush=True)
-        mod = tvm_ffi.cpp.load_inline(
-            name="fmha_fwd",
-            cuda_sources=kern_fwd.render(constexpr_dict),
-            functions=[dispatch_name],
-            extra_include_paths=[
-                jit_env.MATE_INCLUDE_DIR.as_posix(),
-                jit_env.MATE_CSRC_DIR.as_posix(),
-                jit_env.MUTLASS_INCLUDE_DIR.as_posix(),
-            ],
-            extra_ldflags=["-lmusa"],
-            extra_cuda_cflags=[
-                "-Od3",
-                "-DNDEBUG",
-                "-fno-strict-aliasing",
-                "-fno-signed-zeros",
-                "-mllvm",
-                "-mtgpu-load-cluster-mutation=1",
-                "-mllvm",
-                "--num-dwords-of-load-in-mutation=64",
-            ],
-        )
-        _FMHA_FWD_MOD_CACHE[dispatch_name] = mod
-        # print("Done.")
-
+    dispatch_name, mod = _fmha_fwd_module(constexpr_dict)
     fmha_fwd_impl = mod.get_function(dispatch_name)
 
     accums, num_splits = fmha_fwd_impl(
@@ -737,54 +720,5 @@ def _fmha_fwd(
     return (out, lse, o_accum, lse_accum) if return_lse else (out, o_accum)
 
 
-def gen_fmha_fwd_aot(dry_run: bool = False) -> int:
-    configs = _get_aot_configs()
-
-    musa_instances = []
-    musa_set = set()
-
-    for config in configs:
-        dispatch_name = _fmha_fwd_encode(tuple(config.items()))
-        if dispatch_name in musa_set:
-            continue
-        musa_set.add(dispatch_name)
-        config["func_name"] = dispatch_name
-
-        mu_path = jit_env.MATE_GEN_SRC_DIR / f"{dispatch_name}.mu"
-        with open(mu_path, "w") as f:
-            f.write(TVM_HEADER + kern_fwd.render(config) + EXPORT_FUNC.render(config))
-
-        musa_instances.append(mu_path)
-
-    if not musa_instances:
-        return 0
-
-    if dry_run:
-        return len(musa_instances)
-
-    print(f"MATE AOT Building {len(musa_instances)} fmha_fwd...", flush=True)
-    tvm_ffi.cpp.build(
-        name="fmha_fwd_aot",
-        cuda_files=musa_instances,
-        extra_include_paths=[
-            jit_env.MATE_INCLUDE_DIR.as_posix(),
-            jit_env.MATE_CSRC_DIR.as_posix(),
-            jit_env.MUTLASS_INCLUDE_DIR.as_posix(),
-        ],
-        extra_cuda_cflags=[
-            "-Od3",
-            "-DNDEBUG",
-            "-fno-strict-aliasing",
-            "-fno-signed-zeros",
-            "-mllvm",
-            "-mtgpu-load-cluster-mutation=1",
-            "-mllvm",
-            "--num-dwords-of-load-in-mutation=64",
-        ],
-        extra_ldflags=["-lmusa"],
-        build_directory=jit_env.MATE_AOT_DIR.as_posix(),
-    )
-    print(
-        f"MATE AOT fmha_fwd Done -> {(jit_env.MATE_AOT_DIR / 'fmha_fwd_aot.so').as_posix()}."
-    )
-    return len(musa_instances)
+def gen_fmha_fwd_aot(config_level: int = 0) -> list[JitSpec]:
+    return gen_fmha_fwd_specs(get_fmha_fwd_aot_configs(config_level))

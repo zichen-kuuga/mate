@@ -1,76 +1,117 @@
+import argparse
+from contextlib import contextmanager
+from pathlib import Path
+
 import tvm_ffi.cpp  # noqa: F401
 
-from jit.attention.fmha import gen_fmha_aot
-from jit import env as jit_env
+from mate.jit import build_jit_specs, copy_built_kernels, env as jit_env
+from mate.jit.attention.fmha import gen_fmha_aot
+from mate.jit.moe_fused_gate import gen_moe_fused_gate_aot
 
-from jinja2 import Template
-from pathlib import Path
-import argparse
-from typing import Optional
 
-from itertools import product  # noqa: F401
+def parse_bool(value: str) -> bool:
+    lowered = value.lower()
+    if lowered in {"1", "true"}:
+        return True
+    if lowered in {"0", "false"}:
+        return False
+    raise argparse.ArgumentTypeError("Boolean flag must be one of: true/false/1/0")
 
-import json  # noqa: F401
-import hashlib  # noqa: F401
 
-TVM_HEADER = """
-#include <tvm/ffi/container/tensor.h>
-#include <tvm/ffi/dtype.h>
-#include <tvm/ffi/error.h>
-#include <tvm/ffi/extra/c_env_api.h>
-#include <tvm/ffi/function.h>
-
-"""
-
-EXPORT_FUNC = Template("""
-\n
-TVM_FFI_DLL_EXPORT_TYPED_FUNC({{func_name}}, {{func_name}});
-""")
+@contextmanager
+def override_jit_env(
+    *,
+    include_dir: Path,
+    csrc_dir: Path,
+    mutlass_include_dir: Path,
+    gen_src_dir: Path,
+    jit_dir: Path,
+    aot_dir: Path,
+):
+    previous = {
+        "MATE_INCLUDE_DIR": jit_env.MATE_INCLUDE_DIR,
+        "MATE_CSRC_DIR": jit_env.MATE_CSRC_DIR,
+        "MATE_TEMPLATE_DIR": jit_env.MATE_TEMPLATE_DIR,
+        "MUTLASS_INCLUDE_DIR": jit_env.MUTLASS_INCLUDE_DIR,
+        "MATE_GEN_SRC_DIR": jit_env.MATE_GEN_SRC_DIR,
+        "MATE_JIT_DIR": jit_env.MATE_JIT_DIR,
+        "MATE_AOT_DIR": jit_env.MATE_AOT_DIR,
+    }
+    jit_env.MATE_INCLUDE_DIR = include_dir
+    jit_env.MATE_CSRC_DIR = csrc_dir
+    jit_env.MATE_TEMPLATE_DIR = csrc_dir / "templates"
+    jit_env.MUTLASS_INCLUDE_DIR = mutlass_include_dir
+    jit_env.MATE_GEN_SRC_DIR = gen_src_dir
+    jit_env.MATE_JIT_DIR = jit_dir
+    jit_env.MATE_AOT_DIR = aot_dir
+    try:
+        yield
+    finally:
+        for name, value in previous.items():
+            setattr(jit_env, name, value)
 
 
 def compile_and_package_aot(
-    args: argparse.Namespace,
     output_dir: Path,
     build_dir: Path,
     project_root: Path,
-) -> None:
-    # Override JIT ENV
-    jit_env.MATE_INCLUDE_DIR = project_root / "include"
-    jit_env.MUTLASS_INCLUDE_DIR = project_root / "3rdparty" / "mutlass" / "include"
-    jit_env.MATE_GEN_SRC_DIR = build_dir
-    jit_env.MATE_AOT_DIR = output_dir
-    jit_env.MATE_AOT_DIR.mkdir(parents=True, exist_ok=True)
-    jit_env.MATE_GEN_SRC_DIR.mkdir(parents=True, exist_ok=True)
+    *,
+    fmha_metadata_aot_level: int = 0,
+    fmha_combine_aot_level: int = 0,
+    fmha_fwd_aot_level: int = 0,
+    add_moe: bool = True,
+    jobs: int | None = None,
+    dry_run: bool = False,
+):
+    with override_jit_env(
+        include_dir=project_root / "include",
+        csrc_dir=project_root / "csrc",
+        mutlass_include_dir=project_root / "3rdparty" / "mutlass" / "include",
+        gen_src_dir=build_dir / "generated",
+        jit_dir=build_dir / "cached_ops",
+        aot_dir=output_dir,
+    ):
+        jit_env.MATE_GEN_SRC_DIR.mkdir(parents=True, exist_ok=True)
+        jit_env.MATE_JIT_DIR.mkdir(parents=True, exist_ok=True)
 
-    num_fmha_kernels = gen_fmha_aot(dry_run=args.dry_run)
-    print(f"Total FMHA AOT instances: {num_fmha_kernels}")
+        specs = gen_fmha_aot(
+            metadata_level=fmha_metadata_aot_level,
+            combine_level=fmha_combine_aot_level,
+            fwd_level=fmha_fwd_aot_level,
+        )
+        if add_moe:
+            specs.extend(gen_moe_fused_gate_aot())
 
+        if dry_run:
+            return specs
 
-def setup_aot_levels(args) -> None:
-    aot_config_path = Path(__file__).parent / "jit" / "aot-levels.json"
-    configs = {
-        "attention": {
-            "flash_mla": {key: 1 for key in ["metadata", "fwd", "combine"]},
-            "fmha": {key: 1 for key in ["metadata", "fwd", "combine"]},
-        }
-    }
-    configs["attention"]["fmha"]["metadata"] = args.fmha_metadata_aot_level
-    configs["attention"]["fmha"]["fwd"] = args.fmha_fwd_aot_level
-    configs["attention"]["fmha"]["combine"] = args.fmha_combine_aot_level
-    with open(aot_config_path.resolve(), "w") as f:
-        json.dump(configs, f, indent=4)
+        build_jit_specs(specs, jobs=jobs, verbose=True, skip_prebuilt=False)
+        copy_built_kernels(specs, output_dir)
+        return specs
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Ahead-of-Time (AOT) build all modules"
+        description="Ahead-of-Time (AOT) build JIT-managed MATE modules"
     )
     parser.add_argument("--out-dir", type=Path, help="Output directory")
     parser.add_argument("--build-dir", type=Path, help="Build directory")
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Only count the number of AOT instances without building",
+        help="Only resolve the spec list without compiling",
+    )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=None,
+        help="Maximum parallel ninja jobs",
+    )
+    parser.add_argument(
+        "--add-moe",
+        type=parse_bool,
+        default=True,
+        help="Whether to include moe_fused_gate in the AOT build",
     )
 
     def validate_aot_level(value):
@@ -90,41 +131,46 @@ def main() -> None:
         "--fmha-metadata-aot-level",
         type=validate_aot_level,
         help="FMHA metadata AOT level",
-        default=0,
+        default=1,
     )
     parser.add_argument(
         "--fmha-fwd-aot-level",
         type=validate_aot_level,
         help="FMHA FWD AOT level",
-        default=0,
+        default=1,
     )
     parser.add_argument(
         "--fmha-combine-aot-level",
         type=validate_aot_level,
         help="FMHA combine AOT level",
-        default=0,
+        default=1,
     )
 
     args = parser.parse_args()
 
-    # If --fmha-aot-level is set, use it for all three sub-levels
     if args.fmha_aot_level is not None:
         args.fmha_metadata_aot_level = args.fmha_aot_level
         args.fmha_fwd_aot_level = args.fmha_aot_level
         args.fmha_combine_aot_level = args.fmha_aot_level
 
     project_root = Path(__file__).resolve().parents[1]
+    output_dir = args.out_dir or (project_root / "aot-ops")
+    build_dir = args.build_dir or (project_root / "build" / "aot")
 
-    out_dir: Optional[Path] = None
-
-    # Override with command line arguments
-    if args.out_dir:
-        out_dir = Path(args.out_dir)
-    if args.build_dir:
-        build_dir = Path(args.build_dir)
-
-    setup_aot_levels(args)
-    compile_and_package_aot(args, out_dir, build_dir, project_root)
+    specs = compile_and_package_aot(
+        output_dir=output_dir,
+        build_dir=build_dir,
+        project_root=project_root,
+        fmha_metadata_aot_level=args.fmha_metadata_aot_level,
+        fmha_combine_aot_level=args.fmha_combine_aot_level,
+        fmha_fwd_aot_level=args.fmha_fwd_aot_level,
+        add_moe=args.add_moe,
+        jobs=args.jobs,
+        dry_run=args.dry_run,
+    )
+    print(f"Resolved {len(specs)} JIT specs")
+    if not args.dry_run:
+        print(f"AOT kernels saved to: {output_dir}")
 
 
 if __name__ == "__main__":

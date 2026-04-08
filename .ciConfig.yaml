@@ -20,7 +20,7 @@ builds:
           TVM_FFI_MUSA_ARCH_LIST=3.1
           TVM_FFI_SHOW_VERBOSE_BUILD=1
           MAX_JOBS=16
-        compileCmd: "bash build.sh"
+        compileCmd: "python -m mate.aot && python -m build --wheel --no-isolation"
         packageName: "mate.tar.gz"
         containerImage: "sh-harbor.mthreads.com/qa/ubuntu-22-04-mudnn-test-image:v2"
         cluster: "shfarm"
@@ -41,7 +41,7 @@ tests:
         muAlgPackageUrl: "https://sh-moss.mthreads.com/sw-build/computeQA/cuda_compatible/newest/master/muAlg.tar"
         muThrustPackageUrl: "https://sh-moss.mthreads.com/sw-build/computeQA/cuda_compatible/newest/master/muThrust.tar"
         torchMusaPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/ai_framework/s5000/torch_musa_PH1.tar.gz"
-        tvmPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/master/2026-03-02/others/tvm_018.tar.gz"
+        tvmPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/release_musa_4.3.0/2026-03-25/others/tvm.tar.gz"
         condaPackageUrl: "https://sh-moss.mthreads.com/dependency/musa/miniforge/mudnn_py310.tar.gz"
         exports: |
           PATH=/usr/local/musa/bin:$PATH

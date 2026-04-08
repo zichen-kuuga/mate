@@ -30,7 +30,6 @@ def get_musa_version(musa_path: str) -> int:
         pass
     return 0
 
-
 mate_sources = []
 mate_libraries = []
 mate_link_path = []
@@ -118,7 +117,6 @@ mate_sources.extend(
         "csrc/attention_combine.mu",
         "csrc/flash_mla_asm.mu",
         "csrc/mla_pybind.mu",
-        "csrc/moe_fused_gate.mu",
     ]
 )
 # flash mla mubin source

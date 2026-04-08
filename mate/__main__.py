@@ -73,7 +73,6 @@ ENV_VARS = {
     "MATE_DUMP_INCLUDE": "Include patterns for dumping",
     "MATE_DUMP_EXCLUDE": "Exclude patterns for dumping",
     "TVM_FFI_MUSA_ARCH_LIST": "MUSA architecture list for JIT compilation",
-    "MATE_AOT_BUILD": "AOT build mode flag",
 }
 
 
@@ -181,7 +180,7 @@ def show_config(output_json: bool):
         aot_dir = mate_path / "data" / "aot"
 
         if aot_dir.exists():
-            aot_files = list(aot_dir.glob("*.so"))
+            aot_files = list(aot_dir.rglob("*.so"))
             print_kv("AOT directory", str(aot_dir))
             print_kv("AOT libraries", str(len(aot_files)))
             for f in aot_files[:5]:
