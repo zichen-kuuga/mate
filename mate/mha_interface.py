@@ -1,6 +1,6 @@
 import torch
 import mate._C  # noqa: F401
-from typing import Optional, Union, Tuple
+from typing import List, Optional, Union, Tuple
 
 from mate.api_logging import mate_api
 from .jit.attention.fmha import _fmha_get_metadata as jit_fmha_get_metadata  # noqa: F401
@@ -15,6 +15,7 @@ def _check_valid_asm_input(
     cu_seqlens_k,
     max_seqlen_q,
     max_seqlen_k,
+    page_table,
     seqused_q,
     seqused_k,
     window_size,
@@ -45,6 +46,8 @@ def _check_valid_asm_input(
     is_128_128_or_less = headdim_qk == headdim_v and headdim_qk <= 128
 
     enable_mubin &= is_192_128 or is_128_128_or_less
+
+    enable_mubin &= page_table is None
 
     enable_mubin &= seqused_q is None
     enable_mubin &= seqused_k is None
@@ -261,28 +264,33 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
         max_seqlen_k: Optional[int] = None,
         seqused_q: Optional[torch.Tensor] = None,
         seqused_k: Optional[torch.Tensor] = None,
+        page_table: Optional[torch.Tensor] = None,
         softmax_scale: Optional[float] = None,
         causal: bool = False,
         qv: Optional[torch.Tensor] = None,
         q_descale: Optional[torch.Tensor] = None,
         k_descale: Optional[torch.Tensor] = None,
         v_descale: Optional[torch.Tensor] = None,
-        window_size: Tuple = (-1, -1),
+        window_size: Union[Tuple, List, None] = (-1, -1),
         learnable_sink: Optional[torch.Tensor] = None,
-        attention_chunk: int = 0,
+        attention_chunk: Optional[int] = 0,
         softcap: float = 0.0,
         scheduler_metadata: Optional[torch.Tensor] = None,
         num_splits: int = -1,
         pack_gqa=None,
         deterministic: bool = False,
         sm_margin=0,
-        return_attn_probs: bool = False,
         return_softmax_lse: bool = False,
         backend: str = "auto",  # "auto", "mutlass", "mubin"
         cp_world_size: int = 1,
         cp_rank: int = 0,
         cp_tot_seqused_k: Optional[torch.Tensor] = None,
+        out: Optional[torch.Tensor] = None,
     ):
+        if window_size is None:
+            window_size = (-1, -1)
+        if attention_chunk is None:
+            attention_chunk = 0
         select_backend = backend
         if select_backend == "auto":
             enable_mubin = _check_valid_asm_input(
@@ -293,6 +301,7 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
                 cu_seqlens_k=cu_seqlens_k,
                 max_seqlen_q=max_seqlen_q,
                 max_seqlen_k=max_seqlen_k,
+                page_table=page_table,
                 seqused_q=seqused_q,
                 seqused_k=seqused_k,
                 window_size=window_size,
@@ -320,7 +329,7 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
                 k_new=None,
                 v_new=None,
                 qv=qv,
-                out=None,
+                out=out,
                 cu_seqlens_q=cu_seqlens_q,
                 cu_seqlens_k=cu_seqlens_k,
                 cu_seqlens_k_new=None,
@@ -328,7 +337,7 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
                 seqused_k=seqused_k,
                 max_seqlen_q=max_seqlen_q,
                 max_seqlen_k=max_seqlen_k,
-                page_table=None,
+                page_table=page_table,
                 kv_batch_idx=None,
                 leftpad_k=None,
                 rotary_cos=None,
@@ -365,6 +374,8 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
 
             assert learnable_sink is None
 
+            assert page_table is None
+
             if is_varlen:
                 assert cu_seqlens_q is not None
                 assert cu_seqlens_k is not None
@@ -374,9 +385,12 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
                 total_seqlen, nr_heads, _ = q.shape
                 headdim_v = v.shape[-1]
 
-                out = torch.empty(
-                    (total_seqlen, nr_heads, headdim_v), dtype=q.dtype, device=q.device
-                )
+                if out is None:
+                    out = torch.empty(
+                        (total_seqlen, nr_heads, headdim_v),
+                        dtype=q.dtype,
+                        device=q.device,
+                    )
 
                 batch = cu_seqlens_q.shape[0] - 1
                 softmax_lse = torch.empty(
@@ -391,9 +405,12 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
                 batch, seq_q, nr_heads, _ = q.shape
                 headdim_v = v.shape[-1]
 
-                out = torch.empty(
-                    (batch, seq_q, nr_heads, headdim_v), dtype=q.dtype, device=q.device
-                )
+                if out is None:
+                    out = torch.empty(
+                        (batch, seq_q, nr_heads, headdim_v),
+                        dtype=q.dtype,
+                        device=q.device,
+                    )
 
                 softmax_lse = torch.empty(
                     (batch, nr_heads, seq_q), dtype=torch.float32, device=q.device
@@ -429,7 +446,7 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
             ctx.softcap = softcap
             ctx.deterministic = deterministic
 
-        should_return_lse = return_attn_probs or return_softmax_lse
+        should_return_lse = return_softmax_lse
 
         return (out, softmax_lse) if should_return_lse else out
 
@@ -522,6 +539,7 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
             None,
             None,
             None,
+            None,
         )
 
 
@@ -536,27 +554,28 @@ def flash_attn_varlen_func(
     max_seqlen_k: Optional[int] = None,
     seqused_q: Optional[torch.Tensor] = None,
     seqused_k: Optional[torch.Tensor] = None,
+    page_table: Optional[torch.Tensor] = None,
     softmax_scale: Optional[float] = None,
     causal: bool = False,
     qv: Optional[torch.Tensor] = None,
     q_descale: Optional[torch.Tensor] = None,
     k_descale: Optional[torch.Tensor] = None,
     v_descale: Optional[torch.Tensor] = None,
-    window_size: Tuple = (-1, -1),
+    window_size: Union[Tuple, List, None] = (-1, -1),
     learnable_sink: Optional[torch.Tensor] = None,
-    attention_chunk: int = 0,
+    attention_chunk: Optional[int] = 0,
     softcap: float = 0.0,
     scheduler_metadata: Optional[torch.Tensor] = None,
     num_splits: int = 0,
     pack_gqa=None,
     deterministic: bool = False,
     sm_margin=0,
-    return_attn_probs: bool = False,
     return_softmax_lse: bool = False,
     backend: str = "auto",  # "auto", "mutlass", "mubin"
     cp_world_size: int = 1,
     cp_rank: int = 0,
     cp_tot_seqused_k: Optional[torch.Tensor] = None,
+    out: Optional[torch.Tensor] = None,
 ):
     r"""
     FlashAttention3 compaitible API: forward with varlen or non-varlen inputs
@@ -602,11 +621,8 @@ def flash_attn_varlen_func(
 
         ``logits = softcap * tanh(logits / softcap)`` before the softmax.
         0.0 (default) disables softcapping.
-    return_attn_probs: bool
-        Whether to return the logsumexp of the attention scores.
     return_softmax_lse: bool
         Whether to return the logsumexp of the attention scores.
-        Same as :attr:`return_attn_probs`. Some frameworks (e.g. SGLang) use this name.
 
     backend: str
         The backend to use. It's recommend to use the default ``auto``.
@@ -626,9 +642,9 @@ def flash_attn_varlen_func(
     Returns
     -------
     Union[Tensor, Tuple[Tensor, Tensor]]
-        If :attr:`return_attn_probs` is ``False``, the attention output, shape ``(total_q, nheads, headdim_v)``
+        If :attr:`return_softmax_lse` is ``False``, the attention output, shape ``(total_q, nheads, headdim_v)``
 
-        If :attr:`return_attn_probs` is ``True``, a tuple of two tensors:
+        If :attr:`return_softmax_lse` is ``True``, a tuple of two tensors:
 
         * The attention output, shape ``(total_q, nheads, headdim_v)``
         * The log sum exp value, shape ``(nheads, total_q)``
@@ -644,6 +660,7 @@ def flash_attn_varlen_func(
         max_seqlen_k,
         seqused_q,
         seqused_k,
+        page_table,
         softmax_scale,
         causal,
         qv,
@@ -659,12 +676,12 @@ def flash_attn_varlen_func(
         pack_gqa,
         deterministic,
         sm_margin,
-        return_attn_probs,
         return_softmax_lse,
         backend,
         cp_world_size,
         cp_rank,
         cp_tot_seqused_k,
+        out,
     )
 
 
@@ -691,9 +708,12 @@ def flash_attn_with_kvcache(
     v_descale: Optional[torch.Tensor] = None,
     softmax_scale: Optional[float] = None,
     causal: bool = False,
-    window_size: Tuple = (-1, -1),  # -1 means infinite context window
+    window_size: Union[Tuple, List, None] = (
+        -1,
+        -1,
+    ),  # -1 means infinite context window
     learnable_sink: Optional[torch.Tensor] = None,
-    attention_chunk: int = 0,
+    attention_chunk: Optional[int] = 0,
     softcap: float = 0.0,  # 0.0 means deactivated
     rotary_interleaved: bool = True,
     scheduler_metadata: Optional[torch.Tensor] = None,
@@ -814,6 +834,10 @@ def flash_attn_with_kvcache(
     """
     assert k_cache.stride(-1) == 1, "k_cache must have contiguous last dimension"
     assert v_cache.stride(-1) == 1, "v_cache must have contiguous last dimension"
+    if window_size is None:
+        window_size = (-1, -1)
+    if attention_chunk is None:
+        attention_chunk = 0
     if softmax_scale is None:
         softmax_scale = (q.shape[-1] + (qv.shape[-1] if qv is not None else 0)) ** (
             -0.5

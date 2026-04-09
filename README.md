@@ -13,7 +13,7 @@ MATE (**M**USA **A**I **T**ensor **E**ngine) is a centralized library for Genera
 - CLI documentation: [docs/mate_cli.md](docs/mate_cli.md)
 - FlashAttention compatibility summary: [docs/flash_attention.md](docs/flash_attention.md)
 - FlashAttention wrapper: [wrappers/flash-attention/README.md](wrappers/flash-attention/README.md)
-- DeepGEMM wrapper: [wrappers/deep_gemm/README.md](wrappers/deep_gemm/README.md)
+- DeepGEMM wrapper: [wrappers/DeepGEMM/README.md](wrappers/DeepGEMM/README.md)
 
 ## Requirements
 
@@ -80,8 +80,8 @@ MATE uses the packages under `wrappers/` as a compatibility layer for CUDA-orien
 
 | Wrapper | Package | Import Path | Purpose | Documentation |
 | --- | --- | --- | --- | --- |
-| `wrappers/flash-attention` | `mate-flash-attention` | `flash_attn` | FlashAttention-compatible APIs on top of MATE attention operators on MUSA | [wrapper README](wrappers/flash-attention/README.md), [compatibility summary](docs/flash_attention.md) |
-| `wrappers/deep_gemm` | `mate-deep-gemm` | `deep_gemm` | DeepGEMM-compatible APIs on top of MATE GEMM operators on MUSA | [wrapper README](wrappers/deep_gemm/README.md) |
+| `wrappers/flash-attention` | `flash_attn` | `flash_attn` | FlashAttention-compatible APIs on top of MATE attention operators on MUSA | [wrapper README](wrappers/flash-attention/README.md), [compatibility summary](docs/flash_attention.md) |
+| `wrappers/DeepGEMM` | `deep-gemm` | `deep_gemm` | DeepGEMM-compatible APIs on top of MATE GEMM operators on MUSA | [wrapper README](wrappers/DeepGEMM/README.md) |
 
 ## Build Documentation
 

@@ -195,8 +195,7 @@ def test_varlen_func_bshd(
         pack_gqa=pack_gqa,
         deterministic=False,
         sm_margin=0,
-        return_attn_probs=True,
-        return_softmax_lse=False,
+        return_softmax_lse=True,
         backend=backend,
     )
 
@@ -383,7 +382,6 @@ def test_varlen_func_ragged_qkv(
                 pack_gqa=(head_qo != head_kv),
                 deterministic=False,
                 sm_margin=0,
-                return_attn_probs=True,
                 return_softmax_lse=True,
                 backend=backend,
                 cp_world_size=cp_world_size,
@@ -473,8 +471,7 @@ def test_varlen_func_ragged_qkv(
         pack_gqa=pack_gqa,
         deterministic=False,
         sm_margin=0,
-        return_attn_probs=True,
-        return_softmax_lse=False,
+        return_softmax_lse=True,
         backend=backend,
     )
 
@@ -649,8 +646,7 @@ def test_varlen_func_ragged_qkv_advance(
         pack_gqa=pack_gqa,
         deterministic=False,
         sm_margin=0,
-        return_attn_probs=True,
-        return_softmax_lse=False,
+        return_softmax_lse=True,
         backend="mutlass",
     )
 

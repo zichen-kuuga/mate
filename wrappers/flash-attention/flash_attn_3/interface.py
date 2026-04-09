@@ -1,19 +1,38 @@
-from typing import Optional, Union, Tuple
+from typing import List, Optional, Tuple, Union
 
-import torch
 import mate
+import torch
 
 
-def flash_attn_varlen_func(
+def _resolve_sink(
+    sinks: Optional[torch.Tensor] = None, s_aux: Optional[torch.Tensor] = None
+) -> Optional[torch.Tensor]:
+    return sinks if sinks is not None else s_aux
+
+
+def _resolve_return_softmax_lse(
+    return_attn_probs: bool = False, return_softmax_lse: bool = False
+) -> bool:
+    return return_attn_probs or return_softmax_lse
+
+
+def _resolve_block_table(
+    page_table: Optional[torch.Tensor] = None,
+    block_table: Optional[torch.Tensor] = None,
+) -> Optional[torch.Tensor]:
+    return page_table if page_table is not None else block_table
+
+
+def _resolve_qv(
+    qv: Optional[torch.Tensor] = None, q_v: Optional[torch.Tensor] = None
+) -> Optional[torch.Tensor]:
+    return qv if qv is not None else q_v
+
+
+def flash_attn_func(
     q: torch.Tensor,
     k: torch.Tensor,
     v: torch.Tensor,
-    cu_seqlens_q: Optional[torch.Tensor] = None,
-    cu_seqlens_k: Optional[torch.Tensor] = None,
-    max_seqlen_q: Optional[torch.Tensor] = None,
-    max_seqlen_k: Optional[torch.Tensor] = None,
-    seqused_q: Optional[torch.Tensor] = None,
-    seqused_k: Optional[torch.Tensor] = None,
     softmax_scale: Optional[float] = None,
     causal: bool = False,
     qv: Optional[torch.Tensor] = None,
@@ -23,20 +42,97 @@ def flash_attn_varlen_func(
     window_size: Tuple = (-1, -1),
     attention_chunk: int = 0,
     softcap: float = 0.0,
-    scheduler_metadata: Optional[torch.Tensor] = None,
     num_splits: int = 0,
-    pack_gqa: bool = None,
+    pack_gqa=None,
     deterministic: bool = False,
     sm_margin: int = 0,
     return_attn_probs: bool = False,
     return_softmax_lse: bool = False,
-    sinks: Optional[torch.Tensor] = None,  # Learnable sink
-    s_aux: Optional[torch.Tensor] = None,  # Learnable sink, same as sinks
+    sinks: Optional[torch.Tensor] = None,
+    s_aux: Optional[torch.Tensor] = None,
     cp_world_size: int = 1,
     cp_rank: int = 0,
     cp_tot_seqused_k: Optional[torch.Tensor] = None,
 ):
-    learnable_sink = sinks if sinks is not None else s_aux
+    resolved_sink = _resolve_sink(sinks=sinks, s_aux=s_aux)
+    resolved_softmax_lse = _resolve_return_softmax_lse(
+        return_attn_probs=return_attn_probs,
+        return_softmax_lse=return_softmax_lse,
+    )
+
+    return mate.mha_interface.flash_attn_varlen_func(
+        q=q,
+        k=k,
+        v=v,
+        cu_seqlens_q=None,
+        cu_seqlens_k=None,
+        max_seqlen_q=None,
+        max_seqlen_k=None,
+        seqused_q=None,
+        seqused_k=None,
+        softmax_scale=softmax_scale,
+        causal=causal,
+        qv=qv,
+        q_descale=q_descale,
+        k_descale=k_descale,
+        v_descale=v_descale,
+        window_size=window_size,
+        learnable_sink=resolved_sink,
+        attention_chunk=attention_chunk,
+        softcap=softcap,
+        scheduler_metadata=None,
+        num_splits=num_splits,
+        pack_gqa=pack_gqa,
+        deterministic=deterministic,
+        sm_margin=sm_margin,
+        return_softmax_lse=resolved_softmax_lse,
+        cp_world_size=cp_world_size,
+        cp_rank=cp_rank,
+        cp_tot_seqused_k=cp_tot_seqused_k,
+    )
+
+
+def flash_attn_varlen_func(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    cu_seqlens_q: Optional[torch.Tensor] = None,
+    cu_seqlens_k: Optional[torch.Tensor] = None,
+    max_seqlen_q: Optional[int] = None,
+    max_seqlen_k: Optional[int] = None,
+    seqused_q: Optional[torch.Tensor] = None,
+    seqused_k: Optional[torch.Tensor] = None,
+    page_table: Optional[torch.Tensor] = None,
+    block_table: Optional[torch.Tensor] = None,
+    softmax_scale: Optional[float] = None,
+    causal: bool = False,
+    qv: Optional[torch.Tensor] = None,
+    q_v: Optional[torch.Tensor] = None,
+    q_descale: Optional[torch.Tensor] = None,
+    k_descale: Optional[torch.Tensor] = None,
+    v_descale: Optional[torch.Tensor] = None,
+    window_size: Union[Tuple, List, None] = (-1, -1),
+    attention_chunk: int = 0,
+    softcap: float = 0.0,
+    scheduler_metadata: Optional[torch.Tensor] = None,
+    num_splits: int = 0,
+    pack_gqa=None,
+    deterministic: bool = False,
+    sm_margin: int = 0,
+    return_attn_probs: bool = False,
+    return_softmax_lse: bool = False,
+    sinks: Optional[torch.Tensor] = None,
+    s_aux: Optional[torch.Tensor] = None,
+    cp_world_size: int = 1,
+    cp_rank: int = 0,
+    cp_tot_seqused_k: Optional[torch.Tensor] = None,
+    out: Optional[torch.Tensor] = None,
+):
+    resolved_sink = _resolve_sink(sinks=sinks, s_aux=s_aux)
+    resolved_page_table = _resolve_block_table(
+        page_table=page_table, block_table=block_table
+    )
+    resolved_qv = _resolve_qv(qv=qv, q_v=q_v)
 
     return mate.mha_interface.flash_attn_varlen_func(
         q=q,
@@ -48,14 +144,15 @@ def flash_attn_varlen_func(
         max_seqlen_k=max_seqlen_k,
         seqused_q=seqused_q,
         seqused_k=seqused_k,
+        page_table=resolved_page_table,
         softmax_scale=softmax_scale,
         causal=causal,
-        qv=qv,
+        qv=resolved_qv,
         q_descale=q_descale,
         k_descale=k_descale,
         v_descale=v_descale,
         window_size=window_size,
-        learnable_sink=learnable_sink,
+        learnable_sink=resolved_sink,
         attention_chunk=attention_chunk,
         softcap=softcap,
         scheduler_metadata=scheduler_metadata,
@@ -63,8 +160,8 @@ def flash_attn_varlen_func(
         pack_gqa=pack_gqa,
         deterministic=deterministic,
         sm_margin=sm_margin,
-        return_attn_probs=return_attn_probs,
         return_softmax_lse=return_softmax_lse,
+        out=out,
         cp_world_size=cp_world_size,
         cp_rank=cp_rank,
         cp_tot_seqused_k=cp_tot_seqused_k,
@@ -93,22 +190,22 @@ def flash_attn_with_kvcache(
     v_descale: Optional[torch.Tensor] = None,
     softmax_scale=None,
     causal=False,
-    window_size=(-1, -1),  # -1 means infinite context window
-    attention_chunk=0,
-    softcap=0.0,  # 0.0 means deactivated
+    window_size=(-1, -1),
+    attention_chunk: Optional[int] = 0,
+    softcap=0.0,
     rotary_interleaved=True,
     scheduler_metadata=None,
-    num_splits=0,  # Can be tuned for speed
-    pack_gqa=None,  # Can be tuned for speed
-    sm_margin=0,  # Can be tuned if some SMs are used for communication
+    num_splits=0,
+    pack_gqa=None,
+    sm_margin=0,
     return_softmax_lse=False,
-    sinks: Optional[torch.Tensor] = None,  # Learnable sink
-    s_aux: Optional[torch.Tensor] = None,  # Learnable sink, same as sinks
+    sinks: Optional[torch.Tensor] = None,
+    s_aux: Optional[torch.Tensor] = None,
     cp_world_size: int = 1,
     cp_rank: int = 0,
     cp_tot_seqused_k: Optional[torch.Tensor] = None,
 ):
-    learnable_sink = sinks if sinks is not None else s_aux
+    resolved_sink = _resolve_sink(sinks=sinks, s_aux=s_aux)
 
     return mate.mha_interface.flash_attn_with_kvcache(
         q=q,
@@ -133,7 +230,7 @@ def flash_attn_with_kvcache(
         softmax_scale=softmax_scale,
         causal=causal,
         window_size=window_size,
-        learnable_sink=learnable_sink,
+        learnable_sink=resolved_sink,
         attention_chunk=attention_chunk,
         softcap=softcap,
         rotary_interleaved=rotary_interleaved,
@@ -164,12 +261,12 @@ def get_scheduler_metadata(
     page_size=None,
     max_seqlen_k_new=0,
     causal=False,
-    window_size=(-1, -1),  # -1 means infinite context window
+    window_size=(-1, -1),
     attention_chunk=0,
     has_softcap=False,
-    num_splits=0,  # Can be tuned for speed
-    pack_gqa=None,  # Can be tuned for speed
-    sm_margin=0,  # Can be tuned if some MPs are used for communication):
+    num_splits=0,
+    pack_gqa=None,
+    sm_margin=0,
 ):
     return mate.mha_interface.get_scheduler_metadata(
         batch_size=batch_size,
