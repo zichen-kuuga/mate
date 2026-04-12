@@ -145,7 +145,7 @@ class JitSpec:
         return self.is_aot or self.jit_library_path.exists()
 
     def get_library_path(self) -> Path:
-        if self.is_aot and not jit_env.force_jit_enabled():
+        if self.is_aot:
             return self.aot_path  # type: ignore[return-value]
         return self.jit_library_path
 
@@ -182,7 +182,7 @@ class JitSpec:
         return self.jit_library_path
 
     def build_and_load(self):
-        if self.is_aot and not jit_env.force_jit_enabled():
+        if self.is_aot:
             return self.load(self.aot_path)  # type: ignore[arg-type]
 
         verbose = os.environ.get("MATE_JIT_VERBOSE", "0") == "1"
@@ -266,7 +266,7 @@ def build_jit_specs(
     unique_specs = _dedupe_specs(specs)
     lines: List[str] = []
     for spec in unique_specs:
-        if skip_prebuilt and spec.is_aot and not jit_env.force_jit_enabled():
+        if skip_prebuilt and spec.is_aot:
             continue
         with FileLock(str(spec.lock_path)):
             spec.write_ninja()

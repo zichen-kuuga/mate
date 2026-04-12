@@ -4,6 +4,11 @@ from typing import List
 
 from setuptools import Extension, find_packages, setup
 from torch_musa.utils.musa_extension import BuildExtension, MUSAExtension
+from tvm_ffi.libinfo import (
+    find_dlpack_include_path,
+    find_include_path as find_tvm_ffi_include_path,
+    find_libtvm_ffi,
+)
 
 def get_musa_version(musa_path: str) -> int:
     """Get MUSA SDK version from musa.h header file.
@@ -48,6 +53,7 @@ if not os.path.exists(musa_lib_path):
 
 # setup mudnn
 mate_link_path.extend([musa_lib_path])
+mate_link_path.append(os.path.dirname(find_libtvm_ffi()))
 
 # Check MUSA SDK version and set mudnn libraries accordingly
 musa_version = get_musa_version(musa_path)
@@ -61,6 +67,8 @@ else:
     # MUSA SDK < 5.1.0: use legacy mudnn library
     print("Using legacy muDNN library for MUSA SDK < 5.1.0")
     mate_libraries.extend(["mudnn"])
+
+mate_libraries.extend(["tvm_ffi"])
 
 # flags
 mcc_flags = [
@@ -129,6 +137,8 @@ include_path = [
     os.path.abspath("3rdparty/mutlass/tools/util/include"),
     os.path.abspath("3rdparty/mutlass/experimental/fmha"),
     os.path.abspath("include/"),
+    find_tvm_ffi_include_path(),
+    find_dlpack_include_path(),
 ]
 
 if musa_version >= 50100:

@@ -12,6 +12,7 @@ MATE (**M**USA **A**I **T**ensor **E**ngine) is a centralized library for Genera
 
 - CLI documentation: [docs/mate_cli.md](docs/mate_cli.md)
 - FlashAttention compatibility summary: [docs/flash_attention.md](docs/flash_attention.md)
+- tvm-ffi migration rule: [docs/tvm_ffi_migration.md](docs/tvm_ffi_migration.md)
 - FlashAttention wrapper: [wrappers/flash-attention/README.md](wrappers/flash-attention/README.md)
 - DeepGEMM wrapper: [wrappers/DeepGEMM/README.md](wrappers/DeepGEMM/README.md)
 

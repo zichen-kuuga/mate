@@ -23,7 +23,6 @@ FMHA_EXTRA_CUDA_CFLAGS = [
     "-mllvm",
     "--num-dwords-of-load-in-mutation=64",
 ]
-FMHA_EXTRA_LDFLAGS = ["-lmusa"]
 
 
 def get_fmha_template(template_name: str):

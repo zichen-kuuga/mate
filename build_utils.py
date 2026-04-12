@@ -95,7 +95,7 @@ def get_torch_version_suffix() -> str:
     try:
         import torch
 
-        ver = torch.__version__.split("+")[0]  # Remove local version if present
+        ver = torch.__version__.split("+")[0]
         major, minor = ver.split(".")[:2]
         return f"torch{major}.{minor}"
     except Exception:
@@ -108,7 +108,7 @@ def build_version_string(
     dev_suffix: str = "",
     local_version: Optional[str] = None,
 ) -> tuple[str, str]:
-    """Build full version string with torch info (git version separate).
+    """Build full version string with MUSA and torch info (git version separate).
 
     Args:
         base_version: Base version from version.txt (e.g., "0.1.2")
@@ -118,7 +118,7 @@ def build_version_string(
 
     Returns:
         Tuple of (full_version, git_version)
-        - full_version: e.g., "0.1.2+torch2.7" (no git commit in package name)
+        - full_version: e.g., "0.1.2+mu436torch2.7" (no git commit in package name)
         - git_version: full git commit hash for CLI display
     """
     version = base_version
@@ -130,8 +130,9 @@ def build_version_string(
     # Get git version (full hash for metadata/CLI display)
     git_version = get_git_version(cwd=cwd)
 
-    # Build local version parts (use '.' as separator per PEP 440)
-    # Note: git commit is NOT included in package name, only torch and musa version
+    # Build local version parts.
+    # Note: git commit is NOT included in package name. The wheel local suffix
+    # still carries both the MUSA SDK and torch major.minor versions.
     local_parts = []
 
     # Add MUSA version

@@ -25,7 +25,7 @@ pip install "mate[cli]"
 If you only have a local wheel, use the standard direct-reference syntax instead of `./wheel.whl[cli]`:
 
 ```bash
-python -m pip install "mate[cli] @ file:///abs/path/mate-0.1.3+mu436torch2.7-cp310-cp310-linux_x86_64.whl"
+python -m pip install "mate[cli] @ file:///abs/path/mate-0.1.3+mu436-cp310-cp310-linux_x86_64.whl"
 ```
 
 Notes:
@@ -81,6 +81,9 @@ mate env
 ```
 
 This command is a read-only view of the current process environment. It is useful for checking whether shell exports are in place before launching a workload.
+
+Runtime JIT cache files are isolated by MATE base version and normalized MUSA target architecture list. They are not split by Torch version.
+When a matching AOT library exists, runtime loading prefers AOT. `MATE_DISABLE_JIT=1` switches to AOT-only behavior and causes a hard error if no matching AOT module exists.
 
 ### `check`
 
@@ -224,7 +227,9 @@ The logging and dumping configuration is read when `mate.api_logging` is importe
 | `MATE_DUMP_INCLUDE` | empty | Comma-separated `fnmatch` patterns to include |
 | `MATE_DUMP_EXCLUDE` | empty | Comma-separated `fnmatch` patterns to exclude |
 | `TVM_FFI_MUSA_ARCH_LIST` | unset | MUSA architecture list used by JIT-related workflows |
-| `MATE_AOT_BUILD` | unset | AOT build mode flag |
+| `MATE_WORKSPACE_BASE` | home directory | Base directory for the MATE cache workspace |
+| `MATE_DISABLE_JIT` | `0` | Disable runtime JIT and require matching AOT modules |
+| `MATE_JIT_VERBOSE` | `0` | Show verbose ninja output for runtime JIT builds |
 
 Log-level meaning:
 
@@ -235,6 +240,7 @@ Log-level meaning:
 - `10`: level 5 plus on-disk tensor dumping for replay
 
 `MATE_LOGDEST` also supports `%i` in file paths, which is replaced with the current process id.
+MATE does not provide an environment variable to bypass AOT and force runtime JIT when matching AOT modules are present.
 
 ## Usage Examples
 

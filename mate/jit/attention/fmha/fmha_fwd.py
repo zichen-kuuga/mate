@@ -1,3 +1,4 @@
+import functools
 from pathlib import Path
 import torch
 from typing import Optional, Dict, Any, Mapping, Sequence
@@ -10,7 +11,6 @@ from ... import env as jit_env
 from ...core import JitSpec, gen_jit_spec
 from .fmha_utils import (
     FMHA_EXTRA_CUDA_CFLAGS,
-    FMHA_EXTRA_LDFLAGS,
     _get_fwd_kernel_config,
     ceil_div,
     fmha_extra_include_paths,
@@ -34,10 +34,6 @@ def _fmha_fwd_encode(config: Mapping[str, object]) -> str:
     return f"fmha_fwd_{uri}"
 
 
-# module cache: dispatch_name -> compiled module
-_FMHA_FWD_MOD_CACHE: Dict[str, Any] = {}
-
-
 def _render_fmha_fwd_source(config: Mapping[str, object]) -> str:
     render_config = dict(config)
     render_config["func_name"] = str(
@@ -48,13 +44,14 @@ def _render_fmha_fwd_source(config: Mapping[str, object]) -> str:
     )
 
 
+@functools.cache
+def _load_fmha_fwd_module(frozen_config: tuple[tuple[str, object], ...]):
+    return gen_fmha_fwd_spec(dict(frozen_config)).build_and_load()
+
+
 def _fmha_fwd_module(config: Mapping[str, object]):
     dispatch_name = _fmha_fwd_encode(config)
-    mod = _FMHA_FWD_MOD_CACHE.get(dispatch_name)
-    if mod is None:
-        mod = gen_fmha_fwd_spec(config).build_and_load()
-        _FMHA_FWD_MOD_CACHE[dispatch_name] = mod
-    return dispatch_name, mod
+    return dispatch_name, _load_fmha_fwd_module(tuple(sorted(config.items())))
 
 
 def config_selector(cfg):
@@ -80,13 +77,16 @@ CONFIG_TABLE: Dict[int, Dict[str, Any]] = {
         "headdim": [(128, 128), (192, 128), (256, 256)],
         "head_ratio": [1, 4, 5, 8, 12, 16],
         "mode_q": ["ragged"],
-        "mode_k": ["ragged", "padded"],
+        "mode_k": ["normal", "ragged", "padded"],
         "mode_mask": ["none", "causal", "local"],
         "is_packgqa": [False, True],
         "has_metadata": [False, True],
         "has_cu_seqlens_k_new": [False],
         "has_leftpad_k": [False],
         "has_softcap": [False, True],
+        "paged_kv": [False, True],
+        "has_learnable_sink": [False, True],
+        "enable_cp": [False, True],
     },
 }
 
@@ -221,7 +221,7 @@ specs_attn = [
     ),
     ParamSpec(
         name="enable_cp",
-        domain=[False],
+        domain=[False, True],
         default=False,
     ),
 ]
@@ -380,7 +380,6 @@ def gen_fmha_fwd_spec(config: Mapping[str, object]) -> JitSpec:
         sources=[source_file],
         generated_sources={source_file: _render_fmha_fwd_source(config)},
         extra_cuda_cflags=list(FMHA_EXTRA_CUDA_CFLAGS),
-        extra_ldflags=list(FMHA_EXTRA_LDFLAGS),
         extra_include_paths=fmha_extra_include_paths(),
     )
 

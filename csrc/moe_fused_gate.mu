@@ -8,8 +8,7 @@
 #include <cfloat>
 #include <type_traits>
 
-#include "mate_utils.muh"
-#include "tvm_ffi_utils.hpp"
+#include "op_utils.hpp"
 
 template <typename T, int N, int Align = (mutlass::sizeof_bits<T>::value * N + 7) / 8>
 using AlignedArray = mutlass::AlignedArray<T, N, Align>;

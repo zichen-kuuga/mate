@@ -73,6 +73,9 @@ ENV_VARS = {
     "MATE_DUMP_INCLUDE": "Include patterns for dumping",
     "MATE_DUMP_EXCLUDE": "Exclude patterns for dumping",
     "TVM_FFI_MUSA_ARCH_LIST": "MUSA architecture list for JIT compilation",
+    "MATE_WORKSPACE_BASE": "Base directory for the MATE cache workspace",
+    "MATE_DISABLE_JIT": "Disable runtime JIT and require matching AOT modules",
+    "MATE_JIT_VERBOSE": "Show verbose ninja output for runtime JIT builds",
 }
 
 

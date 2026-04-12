@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import os
 import subprocess
 import sys
@@ -15,6 +16,30 @@ from . import env as jit_env
 
 def _escape_ninja_path(path: Path) -> str:
     return path.resolve().as_posix().replace(":", "$:")
+
+
+@functools.cache
+def _musa_header_version(musa_home: Path) -> int:
+    musa_header = musa_home / "include" / "musa.h"
+    if not musa_header.exists():
+        return 0
+    for line in musa_header.read_text().splitlines():
+        if "MUSA_VERSION" not in line or "define" not in line:
+            continue
+        parts = line.split()
+        if len(parts) >= 3 and parts[1] == "MUSA_VERSION":
+            try:
+                return int(parts[2])
+            except ValueError:
+                return 0
+    return 0
+
+
+@functools.cache
+def get_mudnn_ldflags() -> tuple[str, ...]:
+    musa_home = Path(tvm_ffi_ext._find_musa_home())
+    mudnn_lib = "mudnncxx" if _musa_header_version(musa_home) >= 50100 else "mudnn"
+    return (f"-l{mudnn_lib}",)
 
 
 def _resolve_include_paths(
@@ -76,6 +101,7 @@ def generate_ninja_build_for_op(
             f"-L{tvm_ffi_lib_dir}",
             "-ltvm_ffi",
             f"-L{musa_home / 'lib'}",
+            "-lmusa",
             "-lmusart",
         ],
         extra_ldflags,

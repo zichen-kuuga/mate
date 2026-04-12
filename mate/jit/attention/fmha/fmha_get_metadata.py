@@ -1,3 +1,4 @@
+import functools
 import math
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Sequence
@@ -10,7 +11,6 @@ from ...utils import EXPORT_FUNC, TVM_HEADER
 from ...configs import KernelConfigGraph, ParamSpec, domain_by_case
 from .fmha_utils import (
     FMHA_EXTRA_CUDA_CFLAGS,
-    FMHA_EXTRA_LDFLAGS,
     _get_fwd_kernel_config as _get_metadata_kernel_config,
     fmha_extra_include_paths,
     get_fmha_template,
@@ -58,16 +58,14 @@ def _render_fmha_metadata_source(config: Mapping[str, object]) -> str:
     )
 
 
-_FMHA_METADATA_MOD_CACHE: Dict[str, Any] = {}
-
-
 def _fmha_metadata_module(config: Mapping[str, object]):
     dispatch_name = _fmha_get_metadata_encode(config)
-    mod = _FMHA_METADATA_MOD_CACHE.get(dispatch_name)
-    if mod is None:
-        mod = gen_fmha_metadata_spec(config).build_and_load()
-        _FMHA_METADATA_MOD_CACHE[dispatch_name] = mod
-    return dispatch_name, mod
+    return dispatch_name, _load_fmha_metadata_module(tuple(sorted(config.items())))
+
+
+@functools.cache
+def _load_fmha_metadata_module(frozen_config: tuple[tuple[str, object], ...]):
+    return gen_fmha_metadata_spec(dict(frozen_config)).build_and_load()
 
 
 def config_selector(cfg):
@@ -215,7 +213,6 @@ def gen_fmha_metadata_spec(config: Mapping[str, object]) -> JitSpec:
         sources=[source_file],
         generated_sources={source_file: _render_fmha_metadata_source(config)},
         extra_cuda_cflags=list(FMHA_EXTRA_CUDA_CFLAGS),
-        extra_ldflags=list(FMHA_EXTRA_LDFLAGS),
         extra_include_paths=fmha_extra_include_paths(),
     )
 

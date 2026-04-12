@@ -29,7 +29,6 @@ def gen_moe_fused_gate_spec() -> JitSpec:
         [jit_env.MATE_CSRC_DIR / "moe_fused_gate.mu"],
         extra_cflags=CXX_FLAGS,
         extra_cuda_cflags=MCC_FLAGS + CXX_FLAGS,
-        extra_ldflags=["-lmusa"],
         extra_include_paths=[
             jit_env.MATE_INCLUDE_DIR,
             jit_env.MATE_CSRC_DIR,

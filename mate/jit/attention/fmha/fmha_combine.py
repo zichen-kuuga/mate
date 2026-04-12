@@ -1,6 +1,7 @@
+from functools import lru_cache
+import functools
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Sequence
-from functools import lru_cache
 
 import torch
 
@@ -10,7 +11,6 @@ from ...utils import dtype_torch2mutlass_map, TVM_HEADER, EXPORT_FUNC
 from ...configs import KernelConfigGraph, ParamSpec
 from .fmha_utils import (
     FMHA_EXTRA_CUDA_CFLAGS,
-    FMHA_EXTRA_LDFLAGS,
     fmha_extra_include_paths,
     get_fmha_template,
 )
@@ -73,16 +73,14 @@ def _get_fwd_combine_kernel_config(tile_n: int, num_split: int):
     return tile_m, max_splits
 
 
-_FMHA_FWD_COMBINE_MOD_CACHE: Dict[str, Any] = {}
-
-
 def _fmha_fwd_combine_module(config: Mapping[str, object]):
     dispatch_name = _fmha_fwd_combine_encode(config)
-    mod = _FMHA_FWD_COMBINE_MOD_CACHE.get(dispatch_name)
-    if mod is None:
-        mod = gen_fmha_fwd_combine_spec(config).build_and_load()
-        _FMHA_FWD_COMBINE_MOD_CACHE[dispatch_name] = mod
-    return dispatch_name, mod
+    return dispatch_name, _load_fmha_fwd_combine_module(tuple(sorted(config.items())))
+
+
+@functools.cache
+def _load_fmha_fwd_combine_module(frozen_config: tuple[tuple[str, object], ...]):
+    return gen_fmha_fwd_combine_spec(dict(frozen_config)).build_and_load()
 
 
 specs = []
@@ -134,10 +132,8 @@ aot_combine_configs = KernelConfigGraph(specs).resolve_and_expand()
 
 
 def get_fmha_fwd_combine_aot_configs(config_level: int) -> list[dict[str, object]]:
-    if config_level == 0:
-        return []
     if config_level != 1:
-        raise ValueError(f"Unsupported FMHA combine AOT level: {config_level}")
+        return []
     return aot_combine_configs
 
 
@@ -149,7 +145,6 @@ def gen_fmha_fwd_combine_spec(config: Mapping[str, object]) -> JitSpec:
         sources=[source_file],
         generated_sources={source_file: _render_fmha_fwd_combine_source(config)},
         extra_cuda_cflags=list(FMHA_EXTRA_CUDA_CFLAGS),
-        extra_ldflags=list(FMHA_EXTRA_LDFLAGS),
         extra_include_paths=fmha_extra_include_paths(),
     )
 
