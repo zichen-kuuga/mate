@@ -1,18 +1,24 @@
 from importlib import import_module
 
-# Try to get version from installed package, fall back to build meta
-try:
-    from importlib.metadata import version as _pkg_version
-
-    __version__ = _pkg_version("mate")
-except Exception:
-    try:
-        from ._build_meta import __version__
-    except Exception:
-        __version__ = "unknown"
-
 from . import jit as jit
 from mate.api_logging import mate_api
+
+
+def _load_version() -> str:
+    try:
+        from importlib.metadata import version as pkg_version
+
+        return pkg_version("mate")
+    except Exception:
+        try:
+            from ._build_meta import __version__ as build_version
+
+            return build_version
+        except Exception:
+            return "unknown"
+
+
+__version__ = _load_version()
 
 _LAZY_SUBMODULES = {
     "aot",
@@ -22,7 +28,6 @@ _LAZY_SUBMODULES = {
     "flashmla",
     "gemm",
     "mha_interface",
-    "mla_interface",
     "testing",
     "version",
 }
@@ -31,7 +36,6 @@ _LAZY_ATTR_MODULES = {
     "flash_attn_varlen_func": "mha_interface",
     "flash_attn_with_kvcache": "mha_interface",
     "get_scheduler_metadata": "mha_interface",
-    "mla": "mla_interface",
     "get_mla_metadata": "flashmla",
     "flash_mla_with_kvcache": "flashmla",
     "moe_fused_gate": "moe_fused_gate",
@@ -52,8 +56,6 @@ __all__ = [
     "jit",
     "mate_api",
     "mha_interface",
-    "mla",
-    "mla_interface",
     "moe_fused_gate",
     "testing",
     "version",

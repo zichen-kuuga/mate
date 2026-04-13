@@ -5,7 +5,7 @@ MATE (**M**USA **A**I **T**ensor **E**ngine) is a centralized library for Genera
 ## Highlights
 
 - High-performance attention and GEMM operators for MUSA
-- Compatibility wrappers for `flash_attn` and `deep_gemm`
+- Compatibility wrappers for `flash_attn`, `flash_mla`, and `deep_gemm`
 - CLI tools for environment checks, configuration inspection, and replay
 
 ## Quick Links
@@ -14,6 +14,7 @@ MATE (**M**USA **A**I **T**ensor **E**ngine) is a centralized library for Genera
 - FlashAttention compatibility summary: [docs/flash_attention.md](docs/flash_attention.md)
 - tvm-ffi migration rule: [docs/tvm_ffi_migration.md](docs/tvm_ffi_migration.md)
 - FlashAttention wrapper: [wrappers/flash-attention/README.md](wrappers/flash-attention/README.md)
+- FlashMLA wrapper: [wrappers/flash_mla/README.md](wrappers/flash_mla/README.md)
 - DeepGEMM wrapper: [wrappers/DeepGEMM/README.md](wrappers/DeepGEMM/README.md)
 
 ## Requirements
@@ -82,6 +83,7 @@ MATE uses the packages under `wrappers/` as a compatibility layer for CUDA-orien
 | Wrapper | Package | Import Path | Purpose | Documentation |
 | --- | --- | --- | --- | --- |
 | `wrappers/flash-attention` | `flash_attn` | `flash_attn` | FlashAttention-compatible APIs on top of MATE attention operators on MUSA | [wrapper README](wrappers/flash-attention/README.md), [compatibility summary](docs/flash_attention.md) |
+| `wrappers/flash_mla` | `flash_mla` | `flash_mla` | FlashMLA-compatible MLA decode APIs on top of MATE MLA operators on MUSA | [wrapper README](wrappers/flash_mla/README.md) |
 | `wrappers/DeepGEMM` | `deep-gemm` | `deep_gemm` | DeepGEMM-compatible APIs on top of MATE GEMM operators on MUSA | [wrapper README](wrappers/DeepGEMM/README.md) |
 
 ## Build Documentation
