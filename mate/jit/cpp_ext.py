@@ -42,6 +42,17 @@ def get_mudnn_ldflags() -> tuple[str, ...]:
     return (f"-l{mudnn_lib}",)
 
 
+@functools.cache
+def get_mudnn_include_dirs() -> tuple[str, ...]:
+    musa_home = Path(tvm_ffi_ext._find_musa_home())
+    if _musa_header_version(musa_home) < 50100:
+        return ()
+    mudnncxx_include_dir = musa_home / "include" / "mudnncxx"
+    if not mudnncxx_include_dir.exists():
+        return ()
+    return (str(mudnncxx_include_dir.resolve()),)
+
+
 def _resolve_include_paths(
     extra_include_dirs: Optional[Sequence[Path]],
 ) -> List[str]:
@@ -49,6 +60,7 @@ def _resolve_include_paths(
         find_include_path(),
         find_dlpack_include_path(),
     ]
+    include_paths.extend(get_mudnn_include_dirs())
     if extra_include_dirs is not None:
         include_paths.extend(str(path.resolve()) for path in extra_include_dirs)
     return list(dict.fromkeys(include_paths))

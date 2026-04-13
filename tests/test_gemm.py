@@ -641,3 +641,53 @@ def test_m_contig_gemm_16bit(
     )
 
     torch.testing.assert_close(d.to(data_type), ref_d.to(data_type), rtol=5e-3, atol=5e-3)
+
+
+def test_m_contig_gemm_8bit_zero_k_fills_output():
+    num_expert = 2
+    m = 8
+    n = 256
+    scale_granularity_mnk = (1, 128, 128)
+
+    fp8_a = torch.empty((m, 0), device="musa", dtype=torch.float8_e4m3fn)
+    scale_a = torch.empty((m, 0), device="musa", dtype=torch.float)
+    fp8_b = torch.empty((num_expert, n, 0), device="musa", dtype=torch.float8_e4m3fn)
+    scale_b = torch.empty((num_expert, n // 128, 0), device="musa", dtype=torch.float)
+    m_indices = torch.tensor([4, 4], device="musa", dtype=torch.int32)
+    out = torch.ones((m, n), device="musa", dtype=torch.bfloat16)
+
+    mate.gemm.ragged_m_moe_gemm_8bit(
+        (fp8_a, scale_a),
+        (fp8_b, scale_b),
+        m_indices,
+        out,
+        gemm_mode="per_expert",
+        major_a_mode="K",
+        major_b_mode="K",
+        scale_granularity_mnk=scale_granularity_mnk,
+    )
+
+    torch.testing.assert_close(out, torch.zeros_like(out))
+
+
+def test_m_contig_gemm_16bit_zero_k_fills_output():
+    num_expert = 2
+    m = 8
+    n = 256
+
+    a = torch.empty((m, 0), device="musa", dtype=torch.bfloat16)
+    b = torch.empty((num_expert, 0, n), device="musa", dtype=torch.bfloat16)
+    m_indices = torch.tensor([4, 4], device="musa", dtype=torch.int32)
+    out = torch.ones((m, n), device="musa", dtype=torch.bfloat16)
+
+    mate.gemm.ragged_m_moe_gemm_16bit(
+        a,
+        b,
+        m_indices,
+        out,
+        gemm_mode="per_expert",
+        major_a_mode="K",
+        major_b_mode="N",
+    )
+
+    torch.testing.assert_close(out, torch.zeros_like(out))

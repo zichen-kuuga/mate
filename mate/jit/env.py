@@ -2,6 +2,7 @@ import importlib.util
 import os
 import pathlib
 import re
+from collections.abc import Sequence
 
 import tvm_ffi.cpp.extension as tvm_ffi_ext
 from packaging.version import InvalidVersion, Version
@@ -90,7 +91,16 @@ def _normalize_musa_arch_list(arch_list: str) -> str:
     return "_".join(sorted(dict.fromkeys(normalized)))
 
 
-def _parse_musa_target_flags(target_flags: str) -> str:
+def _stringify_musa_target_flags(target_flags: str | Sequence[str]) -> str:
+    if isinstance(target_flags, str):
+        return target_flags
+    if isinstance(target_flags, Sequence):
+        return " ".join(str(flag) for flag in target_flags)
+    return str(target_flags)
+
+
+def _parse_musa_target_flags(target_flags: str | Sequence[str]) -> str:
+    target_flags = _stringify_musa_target_flags(target_flags)
     normalized = [f"mp{match}" for match in re.findall(r"--offload-arch=mp_(\d+)", target_flags)]
     if not normalized:
         raise ValueError(f"No MUSA architectures found in target flags: {target_flags}")

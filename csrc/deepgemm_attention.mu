@@ -6,7 +6,7 @@
 #include "mate/gemm/deep_gemm/mp31_fp8_mqa_logits.hpp"
 #include "mate/gemm/deep_gemm/mp31_fp8_paged_mqa_logits.hpp"
 #include "mate/gemm/deep_gemm/mpxx_clean_logits.hpp"
-#include "mate_utils.muh"
+#include "mate_utils.hpp"
 #include "mutlass/device_kernel.h"
 
 using namespace mute;

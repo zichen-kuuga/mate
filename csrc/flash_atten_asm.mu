@@ -10,7 +10,7 @@
 #include <optional>
 
 #include "asm_common.hpp"
-#include "mate_utils.muh"
+#include "mate_utils.hpp"
 #include "mubin/mp31/mp31_flash_atten_registry.hpp"
 #include "torch_utils.hpp"
 

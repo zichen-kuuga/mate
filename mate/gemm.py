@@ -1,8 +1,15 @@
+import functools
 import torch
-import mate._C  # noqa: F401
 from mate.api_logging import mate_api
+from mate._backend import resolve_backend
+from mate.jit.gemm_ops import get_gemm_ops_module
 from mate.testing.utils import ceil_div
 from typing import Tuple, Optional, Literal
+
+
+@functools.cache
+def _get_module():
+    return get_gemm_ops_module()
 
 
 @mate_api
@@ -65,7 +72,7 @@ def ragged_m_moe_gemm_16bit(
         alignment_m = 128
 
     if gemm_mode == "per_token":
-        torch.ops.mate.ragged_moe_gemm_16bit(
+        _get_module().get_function("ragged_moe_gemm_16bit")(
             input_a,
             input_b,
             ragged_tokens_info,
@@ -75,7 +82,7 @@ def ragged_m_moe_gemm_16bit(
             alignment_m,
         )
     elif gemm_mode == "per_expert":
-        torch.ops.mate.m_grouped_contig_gemm_16bit(
+        _get_module().get_function("m_grouped_contig_gemm_16bit")(
             input_a,
             input_b,
             ragged_tokens_info,
@@ -156,7 +163,7 @@ def masked_moe_gemm_16bit(
             expert_sz * ceil_div(max_m, tile_signal), dtype=torch.int32, device=a.device
         )
 
-    res = torch.ops.mate.masked_moe_gemm_16bit(
+    res = _get_module().get_function("masked_moe_gemm_16bit")(
         a,
         b,
         masked_tokens_info,
@@ -241,11 +248,11 @@ def ragged_m_moe_gemm_8bit(
         alignment_m = 128
     
     if gemm_mode == "per_token":
-        torch.ops.mate.ragged_moe_gemm_8bit(
+        _get_module().get_function("ragged_moe_gemm_8bit")(
             input_a, input_b, ragged_tokens_info, scale_granularity_mnk, out, alignment_m
         )
     elif gemm_mode == "per_expert":
-        torch.ops.mate.m_grouped_contig_gemm_8bit(
+        _get_module().get_function("m_grouped_contig_gemm_8bit")(
             input_a,
             input_b,
             ragged_tokens_info,
@@ -337,7 +344,7 @@ def masked_moe_gemm_8bit(
             expert_sz * ceil_div(max_m, tile_signal), dtype=torch.int32, device=a.device
         )
 
-    res = torch.ops.mate.masked_moe_gemm_8bit(
+    res = _get_module().get_function("masked_moe_gemm_8bit")(
         input_a,
         input_b,
         masked_tokens_info,
@@ -416,7 +423,7 @@ def ragged_k_moe_gemm_8bit(
     assert major_a_mode=='M' and major_b_mode=="N", "k_grouped_contig_gemm_8bit only support TN layout"
 
 
-    torch.ops.mate.k_grouped_contig_gemm_8bit(
+    _get_module().get_function("k_grouped_contig_gemm_8bit")(
         input_a,
         input_b,
         ragged_tokens_info,
@@ -481,7 +488,7 @@ def ragged_k_moe_gemm_16bit(
     assert major_a_mode=='M' and major_b_mode=="N", "k_grouped_contig_gemm_8bit only support TN layout"
 
 
-    torch.ops.mate.k_grouped_contig_gemm_16bit(
+    _get_module().get_function("k_grouped_contig_gemm_16bit")(
         input_a,
         input_b,
         ragged_tokens_info,
@@ -499,7 +506,7 @@ def bmm_fp8(
     b_scale: torch.Tensor,
     out_dtype: torch.dtype,
     out: Optional[torch.Tensor] = None,
-    backend: Literal["mudnn", "auto"] = "auto",
+    backend: str = "auto",
     scale_granularity_mnk: Optional[Tuple[int, int, int]] = None,
 ):
     """
@@ -542,8 +549,7 @@ def bmm_fp8(
     Tensor
         Result tensor with shape ``(batch, m, n)`` in the specified output data type.
     """
-    if backend not in ["mudnn", "auto"]:
-        raise ValueError("backend must be one of ['mudnn', 'auto']")
+    backend = resolve_backend(backend, supported=("mudnn",), allow_auto=True, default="auto")
 
     if scale_granularity_mnk is None:
         scale_granularity_mnk = (-1, -1, -1)
@@ -558,9 +564,8 @@ def bmm_fp8(
 
         out = torch.empty((batch, m, n), dtype=out_dtype, device=a.device)
 
-    return torch.ops.mate.bmm_fp8(
-        a, b, a_scale, b_scale, out, scale_granularity_mnk, backend
-    )
+    _get_module().get_function("bmm_fp8")(a, b, a_scale, b_scale, out, scale_granularity_mnk, backend)
+    return out
 
 
 @mate_api
@@ -569,8 +574,9 @@ def bmm_fp16(
     b: torch.Tensor,
     out_dtype: torch.dtype,
     out: Optional[torch.Tensor] = None,
-    backend: Literal["mudnn", "auto"] = "auto",
+    backend: str = "auto",
 ):
+    backend = resolve_backend(backend, supported=("mudnn",), allow_auto=True, default="auto")
     if out is None:
         batch = a.size(0)
         m = a.size(1)
@@ -580,7 +586,8 @@ def bmm_fp16(
             raise ValueError("Only bf16 and fp16 are supported for out_type!")
 
         out = torch.empty((batch, m, n), dtype=out_dtype, device=a.device)
-    return torch.ops.mate.bmm_fp16(a, b, out, backend)
+    _get_module().get_function("bmm_fp16")(a, b, out, backend)
+    return out
 
 
 @mate_api
@@ -594,7 +601,7 @@ def gemm_fp8_nt_groupwise(
     scale_granularity_mnk: Optional[Tuple[int, int, int]] = None,
     out: Optional[torch.Tensor] = None,
     out_dtype: Optional[torch.dtype] = None,
-    backend: Literal["mudnn"] = "mudnn",
+    backend: str = "auto",
 ):
     """
     Perform groupwise FP8 GEMM operation with scaling.
@@ -638,6 +645,8 @@ def gemm_fp8_nt_groupwise(
     Tensor
         Result tensor with shape ``(m, n)`` in the specified output data type (bf16).
     """
+    backend = resolve_backend(backend, supported=("mudnn",), allow_auto=True, default="auto")
+
     if scale_major_mode is None:
         scale_major_mode = "K"
 
@@ -663,7 +672,7 @@ def gemm_fp8_nt_groupwise(
 
         out = torch.empty((m, n), dtype=out_dtype, device=a.device)
 
-    return torch.ops.mate.gemm_fp8_nt_groupwise(
+    _get_module().get_function("gemm_fp8_nt_groupwise")(
         a,
         b,
         a_scale,
@@ -674,3 +683,4 @@ def gemm_fp8_nt_groupwise(
         out,
         backend,
     )
+    return out

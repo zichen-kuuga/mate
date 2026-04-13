@@ -2,6 +2,7 @@
 
 #include "attention_combine.hpp"
 #include "mate/attention/flash_mla/mpxx_mla_combine.hpp"
+#include "tvm/ffi/error.h"
 
 #define MLA_NUM_SPLITS_SWITCH(NUM_SPLITS, NAME, ...)           \
   [&] {                                                        \
@@ -21,8 +22,7 @@
       constexpr static int NAME = 160;                         \
       return __VA_ARGS__();                                    \
     } else {                                                   \
-      fprintf(stderr, "Invalid num_splits: %d\n", NUM_SPLITS); \
-      exit(1);                                                 \
+      TVM_FFI_THROW(ValueError) << "Invalid num_splits: " << NUM_SPLITS; \
     }                                                          \
   }()
 

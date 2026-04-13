@@ -15,7 +15,7 @@
 #include "mate/attention/flash_mla/mla_tile_scheduler.hpp"
 #include "mate/attention/flash_mla/mpxx_mla_combine.hpp"
 #include "mate/attention/flash_mla/mpxx_params.hpp"
-#include "mate_utils.muh"
+#include "mate_utils.hpp"
 #include "torch_utils.hpp"
 
 using namespace mute;

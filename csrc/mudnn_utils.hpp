@@ -7,18 +7,41 @@
 #include <stdexcept>
 
 #include "dtype_utils.hpp"
-#include "mate_utils.muh"
+#include "mate_utils.hpp"
 #include "tvm/ffi/container/shape.h"
 #include "tvm/ffi/error.h"
 
+inline const char* mudnn_status_to_string(musa::dnn::Status status) {
+  switch (status) {
+    case musa::dnn::Status::SUCCESS:
+      return "SUCCESS";
+    case musa::dnn::Status::INVALID_PARAMETER:
+      return "INVALID_PARAMETER";
+    case musa::dnn::Status::NOT_INITIALIZED:
+      return "NOT_INITIALIZED";
+    case musa::dnn::Status::ALLOC_FAILED:
+      return "ALLOC_FAILED";
+    case musa::dnn::Status::NOT_SUPPORTED:
+      return "NOT_SUPPORTED";
+    case musa::dnn::Status::INTERNAL_ERROR:
+      return "INTERNAL_ERROR";
+    case musa::dnn::Status::ARCH_MISMATCH:
+      return "ARCH_MISMATCH";
+    case musa::dnn::Status::EXECUTION_FAILED:
+      return "EXECUTION_FAILED";
+    default:
+      return "UNKNOWN";
+  }
+}
+
 #ifndef MATE_MUDNN_STATUS_CHECK
-#define MATE_MUDNN_STATUS_CHECK(error)                                                       \
-  do {                                                                                       \
-    const auto& e = (error);                                                                 \
-    if (e != musa::dnn::Status::SUCCESS) {                                                   \
-      std::cout << "MUDNN API Failed at " << __FILE__ << " Line: " << __LINE__ << std::endl; \
-      exit(EXIT_FAILURE);                                                                    \
-    }                                                                                        \
+#define MATE_MUDNN_STATUS_CHECK(error)                                                          \
+  do {                                                                                          \
+    musa::dnn::Status __err = (error);                                                          \
+    if (__err != musa::dnn::Status::SUCCESS) {                                                  \
+      TVM_FFI_THROW(RuntimeError) << "muDNN Error: " << mudnn_status_to_string(__err) << " ("   \
+                                  << static_cast<int>(__err) << ")";                           \
+    }                                                                                           \
   } while (0)
 #endif
 

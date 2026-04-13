@@ -2,42 +2,35 @@
 
 #include <mutlass/fast_math.h>
 
-#include <iostream>
+#include <cstdio>
 #include <mute/int_tuple.hpp>
 #include <string>
 
 #include "musa.h"
 #include "musa_runtime.h"
+#include <tvm/ffi/extra/musa/base.h>
 
 #ifndef MATE_MUSA_DRIVER_CHECK
-#define MATE_MUSA_DRIVER_CHECK(error)                                                              \
-  do {                                                                                             \
-    const auto& e = (error);                                                                       \
-    if (e != MUSA_SUCCESS) {                                                                       \
-      std::cout << "MUSA Driver API Failed at " << __FILE__ << " Line: " << __LINE__ << std::endl; \
-      const char* error_string;                                                                    \
-      auto        get_name_error = muGetErrorName(e, &error_string);                               \
-      if (get_name_error == MUSA_SUCCESS) {                                                        \
-        printf("Error name: %s\n", error_string);                                                  \
-      } else {                                                                                     \
-        printf("Cannot Get Error Name!\n");                                                        \
-      }                                                                                            \
-      exit(EXIT_FAILURE);                                                                          \
-    }                                                                                              \
+#define MATE_MUSA_DRIVER_CHECK(error)                                                             \
+  do {                                                                                            \
+    MUresult __err = (error);                                                                     \
+    if (__err != MUSA_SUCCESS) {                                                                  \
+      const char* __err_name = "unknown";                                                         \
+      const char* __err_str = "unknown";                                                          \
+      if (muGetErrorName(__err, &__err_name) != MUSA_SUCCESS) {                                   \
+        __err_name = "unknown";                                                                   \
+      }                                                                                           \
+      if (muGetErrorString(__err, &__err_str) != MUSA_SUCCESS) {                                  \
+        __err_str = "unknown";                                                                    \
+      }                                                                                           \
+      TVM_FFI_THROW(RuntimeError) << "MUSA Driver Error: " << __err_name << " ("                  \
+                                  << static_cast<int>(__err) << "): " << __err_str;              \
+    }                                                                                             \
   } while (0)
 #endif
 
 #ifndef MATE_MUSA_RUNTIME_CHECK
-#define MATE_MUSA_RUNTIME_CHECK(error)                                                              \
-  do {                                                                                              \
-    const auto& e = (error);                                                                        \
-    if (e != musaSuccess) {                                                                         \
-      std::cout << "MUSA Runtime API Failed at " << __FILE__ << " Line: " << __LINE__ << std::endl; \
-      const char* error_string = musaGetErrorName(e);                                               \
-      printf("Error name: %s\n", error_string);                                                     \
-      exit(EXIT_FAILURE);                                                                           \
-    }                                                                                               \
-  } while (0)
+#define MATE_MUSA_RUNTIME_CHECK(error) TVM_FFI_CHECK_MUSA_ERROR(error)
 #endif
 
 #ifndef MATE_CHECK_MUSA_KERNEL_LAUNCH

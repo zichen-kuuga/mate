@@ -5,7 +5,7 @@
 
 #include <string>
 
-#include "mate_utils.muh"
+#include "mate_utils.hpp"
 #include "mudnn_utils.hpp"
 #include "torch_musa/csrc/core/MUSAGuard.h"
 #include "torch_utils.hpp"

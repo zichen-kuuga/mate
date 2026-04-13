@@ -6,6 +6,7 @@ import tvm_ffi.cpp  # noqa: F401
 
 from mate.jit import build_jit_specs, copy_built_kernels, env as jit_env
 from mate.jit.attention.fmha import gen_fmha_aot
+from mate.jit.gemm_ops import gen_gemm_ops_aot
 from mate.jit.moe_fused_gate import gen_moe_fused_gate_aot
 
 
@@ -59,6 +60,7 @@ def compile_and_package_aot(
     fmha_metadata_aot_level: int = 0,
     fmha_combine_aot_level: int = 0,
     fmha_fwd_aot_level: int = 0,
+    add_gemm: bool = True,
     add_moe: bool = True,
     jobs: int | None = None,
     dry_run: bool = False,
@@ -81,6 +83,8 @@ def compile_and_package_aot(
         )
         if add_moe:
             specs.extend(gen_moe_fused_gate_aot())
+        if add_gemm:
+            specs.extend(gen_gemm_ops_aot())
 
         if dry_run:
             return specs
@@ -106,6 +110,12 @@ def main() -> None:
         type=int,
         default=None,
         help="Maximum parallel ninja jobs",
+    )
+    parser.add_argument(
+        "--add-gemm",
+        type=parse_bool,
+        default=True,
+        help="Whether to include gemm-family legacy kernels in the AOT build",
     )
     parser.add_argument(
         "--add-moe",
@@ -164,6 +174,7 @@ def main() -> None:
         fmha_metadata_aot_level=args.fmha_metadata_aot_level,
         fmha_combine_aot_level=args.fmha_combine_aot_level,
         fmha_fwd_aot_level=args.fmha_fwd_aot_level,
+        add_gemm=args.add_gemm,
         add_moe=args.add_moe,
         jobs=args.jobs,
         dry_run=args.dry_run,

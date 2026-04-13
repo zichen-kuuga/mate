@@ -12,6 +12,9 @@ from .core import default_aot_path as default_aot_path
 from .core import gen_jit_spec as gen_jit_spec
 from .core import jit_spec_registry as jit_spec_registry
 from .core import temporary_max_jobs as temporary_max_jobs
+from .gemm_ops import gen_gemm_ops_aot as gen_gemm_ops_aot
+from .gemm_ops import gen_gemm_ops_spec as gen_gemm_ops_spec
+from .gemm_ops import get_gemm_ops_module as get_gemm_ops_module
 from .moe_fused_gate import gen_moe_fused_gate_aot as gen_moe_fused_gate_aot
 from .moe_fused_gate import gen_moe_fused_gate_spec as gen_moe_fused_gate_spec
 from .moe_fused_gate import get_moe_fused_gate_module as get_moe_fused_gate_module
@@ -27,6 +30,9 @@ __all__ = [
     "clear_cache_dir",
     "copy_built_kernels",
     "default_aot_path",
+    "gen_gemm_ops_aot",
+    "gen_gemm_ops_spec",
+    "get_gemm_ops_module",
     "gen_jit_spec",
     "jit_spec_registry",
     "gen_moe_fused_gate_aot",
@@ -48,6 +54,7 @@ def prewarm_modules(
     fmha_metadata_configs=None,
     fmha_combine_configs=None,
     fmha_fwd_configs=None,
+    include_gemm: bool = False,
     include_moe_fused_gate: bool = False,
     jobs=None,
     verbose: bool = False,
@@ -66,6 +73,10 @@ def prewarm_modules(
         specs.extend(gen_fmha_fwd_combine_specs(fmha_combine_configs))
     if fmha_fwd_configs:
         specs.extend(gen_fmha_fwd_specs(fmha_fwd_configs))
+    if include_gemm:
+        from .gemm_ops import gen_gemm_ops_spec
+
+        specs.append(gen_gemm_ops_spec())
     if include_moe_fused_gate:
         from .moe_fused_gate import gen_moe_fused_gate_spec
 

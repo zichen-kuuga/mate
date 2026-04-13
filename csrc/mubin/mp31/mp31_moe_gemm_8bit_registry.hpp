@@ -6,9 +6,11 @@
 
 #include <mutlass/fast_math.h>
 
+#include <mutex>
 #include <stdexcept>
 #include <unordered_map>
 
+#include "dtype_utils.hpp"
 #include "mp31_gemm_mubin.hpp"
 
 #define STRING(s) #s
@@ -86,22 +88,22 @@ static std::once_flag moe_gemm_asm_kern_registry_flag;
 static std::unordered_map<int, int> moe_gemm_asm_tile_m_to_id;
 static std::unordered_map<int, int> moe_gemm_asm_tile_n_to_id;
 static std::unordered_map<int, int> moe_gemm_asm_tile_k_to_id;
-static std::unordered_map<at::ScalarType, int> moe_gemm_asm_src_type_to_id;
-static std::unordered_map<at::ScalarType, int> moe_gemm_asm_dst_type_to_id;
+static std::unordered_map<int64_t, int> moe_gemm_asm_src_type_to_id;
+static std::unordered_map<int64_t, int> moe_gemm_asm_dst_type_to_id;
 
 inline void init_moe_gemm_asm_kern_registry() {
 
   std::call_once(moe_gemm_asm_kern_registry_flag, []() {
 
 
-    moe_gemm_asm_src_type_to_id[at::kHalf] = 0;
-    moe_gemm_asm_src_type_to_id[at::kBFloat16] = 1;
-    moe_gemm_asm_src_type_to_id[at::kFloat8_e4m3fn] = 2;
-    moe_gemm_asm_src_type_to_id[at::kFloat8_e5m2] = 3;
+    moe_gemm_asm_src_type_to_id[float16_code] = 0;
+    moe_gemm_asm_src_type_to_id[bfloat16_code] = 1;
+    moe_gemm_asm_src_type_to_id[float8_e4m3fn_code] = 2;
+    moe_gemm_asm_src_type_to_id[float8_e5m2_code] = 3;
 
-    moe_gemm_asm_dst_type_to_id[at::kBFloat16] = 0;
-    moe_gemm_asm_dst_type_to_id[at::kHalf] = 1;
-    moe_gemm_asm_dst_type_to_id[at::kFloat] = 2;
+    moe_gemm_asm_dst_type_to_id[bfloat16_code] = 0;
+    moe_gemm_asm_dst_type_to_id[float16_code] = 1;
+    moe_gemm_asm_dst_type_to_id[float32_code] = 2;
 
     moe_gemm_asm_tile_m_to_id[128] = 0;
     moe_gemm_asm_tile_m_to_id[256] = 1;
@@ -2691,4 +2693,3 @@ inline void init_moe_gemm_asm_kern_registry() {
 #undef STRING
 #undef STRINGIFY
 #undef REGISTER_MOE_GEMM_ASM_KERNEL
-

@@ -221,7 +221,7 @@ specs_attn = [
     ),
     ParamSpec(
         name="enable_cp",
-        domain=[False, True],
+        domain=[False],
         default=False,
     ),
 ]

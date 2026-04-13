@@ -96,15 +96,10 @@ mate_sources.extend(["csrc/torch_bindings.cpp"])
 # gemm source
 mate_sources.extend(
     [
-        "csrc/batch_gemm_fp8.mu",
-        "csrc/gemm_fp8_groupwise.mu",
-        "csrc/moe_gemm_asm.mu",
         "csrc/deepgemm_attention.mu",
     ]
 )
-mp31_gemm_mubin_src_dir = os.path.join("csrc", "mubin", "mp31", "gemm")
-mp31_gemm_mubin = glob.glob(os.path.join(mp31_gemm_mubin_src_dir, "*.cpp"))
-mate_sources.extend(mp31_gemm_mubin)
+# TVM-FFI migrated gemm-family operators are built via JIT/AOT, not the legacy torch binding.
 
 # FA mubin source
 mate_sources.extend(
@@ -136,6 +131,8 @@ include_path = [
     os.path.abspath("3rdparty/mutlass/include"),
     os.path.abspath("3rdparty/mutlass/tools/util/include"),
     os.path.abspath("3rdparty/mutlass/experimental/fmha"),
+    os.path.abspath("3rdparty/muThrust"),
+    os.path.abspath("3rdparty/muThrust/dependencies/cub"),
     os.path.abspath("include/"),
     find_tvm_ffi_include_path(),
     find_dlpack_include_path(),
