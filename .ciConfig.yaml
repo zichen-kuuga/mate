@@ -11,8 +11,8 @@ builds:
         muAlgPackageUrl: "https://sh-moss.mthreads.com/sw-build/computeQA/cuda_compatible/newest/master/muAlg.tar"
         muThrustPackageUrl: "https://sh-moss.mthreads.com/sw-build/computeQA/cuda_compatible/newest/master/muThrust.tar"
         torchMusaPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/ai_framework/s5000/torch_musa_PH1.tar.gz"
-        tvmPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/release_musa_4.3.0/2026-03-25/others/tvm.tar.gz"
         tilelangMusaPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/ai_framework/s5000/tilelang_musa.tar.gz"
+        tvmPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/release_musa_4.3.0/2026-04-10/others/tvm.tar.gz"
         condaPackageUrl: "https://sh-moss.mthreads.com/dependency/musa/miniforge/mudnn_py310.tar.gz"
         exports: |
           PATH=/usr/local/musa/bin:$PATH
@@ -42,8 +42,8 @@ tests:
         muAlgPackageUrl: "https://sh-moss.mthreads.com/sw-build/computeQA/cuda_compatible/newest/master/muAlg.tar"
         muThrustPackageUrl: "https://sh-moss.mthreads.com/sw-build/computeQA/cuda_compatible/newest/master/muThrust.tar"
         torchMusaPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/ai_framework/s5000/torch_musa_PH1.tar.gz"
-        tvmPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/release_musa_4.3.0/2026-03-25/others/tvm.tar.gz"
         tilelangMusaPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/ai_framework/s5000/tilelang_musa.tar.gz"
+        tvmPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/release_musa_4.3.0/2026-04-10/others/tvm.tar.gz"
         condaPackageUrl: "https://sh-moss.mthreads.com/dependency/musa/miniforge/mudnn_py310.tar.gz"
         exports: |
           PATH=/usr/local/musa/bin:$PATH

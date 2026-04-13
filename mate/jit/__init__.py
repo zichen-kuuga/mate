@@ -12,6 +12,15 @@ from .core import default_aot_path as default_aot_path
 from .core import gen_jit_spec as gen_jit_spec
 from .core import jit_spec_registry as jit_spec_registry
 from .core import temporary_max_jobs as temporary_max_jobs
+from .deep_gemm_attention import (
+    gen_deep_gemm_attention_aot as gen_deep_gemm_attention_aot,
+)
+from .deep_gemm_attention import (
+    gen_deep_gemm_attention_spec as gen_deep_gemm_attention_spec,
+)
+from .deep_gemm_attention import (
+    get_deep_gemm_attention_module as get_deep_gemm_attention_module,
+)
 from .gemm_ops import gen_gemm_ops_aot as gen_gemm_ops_aot
 from .gemm_ops import gen_gemm_ops_spec as gen_gemm_ops_spec
 from .gemm_ops import get_gemm_ops_module as get_gemm_ops_module
@@ -30,6 +39,9 @@ __all__ = [
     "clear_cache_dir",
     "copy_built_kernels",
     "default_aot_path",
+    "gen_deep_gemm_attention_aot",
+    "gen_deep_gemm_attention_spec",
+    "get_deep_gemm_attention_module",
     "gen_gemm_ops_aot",
     "gen_gemm_ops_spec",
     "get_gemm_ops_module",
@@ -55,6 +67,7 @@ def prewarm_modules(
     fmha_combine_configs=None,
     fmha_fwd_configs=None,
     include_gemm: bool = False,
+    include_deep_gemm_attention: bool = False,
     include_moe_fused_gate: bool = False,
     jobs=None,
     verbose: bool = False,
@@ -77,6 +90,10 @@ def prewarm_modules(
         from .gemm_ops import gen_gemm_ops_spec
 
         specs.append(gen_gemm_ops_spec())
+    if include_deep_gemm_attention:
+        from .deep_gemm_attention import gen_deep_gemm_attention_spec
+
+        specs.append(gen_deep_gemm_attention_spec())
     if include_moe_fused_gate:
         from .moe_fused_gate import gen_moe_fused_gate_spec
 

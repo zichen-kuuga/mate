@@ -1,5 +1,10 @@
 import torch
 from typing import Tuple, Optional
+from mate.deep_gemm import (
+    fp8_mqa_logits as mate_fp8_mqa_logits,
+    fp8_paged_mqa_logits as mate_fp8_paged_mqa_logits,
+    get_paged_mqa_logits_metadata as mate_get_paged_mqa_logits_metadata,
+)
 from mate.gemm import (
     ragged_m_moe_gemm_16bit,
     masked_moe_gemm_16bit,
@@ -146,7 +151,7 @@ def get_paged_mqa_logits_metadata(
     Tensor
         Schedule metadata, shape ``(num_mps + 1, 2)``
     """
-    return torch.ops.mate.get_paged_mqa_logits_metadata(context_lens, block_kv, num_mps)
+    return mate_get_paged_mqa_logits_metadata(context_lens, block_kv, num_mps)
 
 
 def fp8_paged_mqa_logits(
@@ -197,7 +202,7 @@ def fp8_paged_mqa_logits(
     Tensor
         FP32 logits, shape ``(batch_size * next_n, max_context_len)``
     """
-    return torch.ops.mate.fp8_paged_mqa_logits(
+    return mate_fp8_paged_mqa_logits(
         q,
         fused_kv_cache,
         weights,
@@ -261,13 +266,12 @@ def fp8_mqa_logits(
     kv_fp8, kv_scale = kv
     if max_seqlen_k > 0 and clean_logits:
         raise ValueError("max_seq_len_k is not supported with clean_logits")
-    return torch.ops.mate.fp8_mqa_logits(
+    return mate_fp8_mqa_logits(
         q,
-        kv_fp8,
+        (kv_fp8, kv_scale),
         weights,
         cu_seq_len_k_start,
         cu_seq_len_k_end,
-        kv_scale,
         clean_logits,
         int(max_seqlen_k),
     )

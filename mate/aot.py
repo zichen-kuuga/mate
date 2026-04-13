@@ -6,6 +6,7 @@ import tvm_ffi.cpp  # noqa: F401
 
 from mate.jit import build_jit_specs, copy_built_kernels, env as jit_env
 from mate.jit.attention.fmha import gen_fmha_aot
+from mate.jit.deep_gemm_attention import gen_deep_gemm_attention_aot
 from mate.jit.gemm_ops import gen_gemm_ops_aot
 from mate.jit.moe_fused_gate import gen_moe_fused_gate_aot
 
@@ -61,6 +62,7 @@ def compile_and_package_aot(
     fmha_combine_aot_level: int = 0,
     fmha_fwd_aot_level: int = 0,
     add_gemm: bool = True,
+    add_deep_gemm_attention: bool = True,
     add_moe: bool = True,
     jobs: int | None = None,
     dry_run: bool = False,
@@ -81,6 +83,8 @@ def compile_and_package_aot(
             combine_level=fmha_combine_aot_level,
             fwd_level=fmha_fwd_aot_level,
         )
+        if add_deep_gemm_attention:
+            specs.extend(gen_deep_gemm_attention_aot())
         if add_moe:
             specs.extend(gen_moe_fused_gate_aot())
         if add_gemm:
@@ -116,6 +120,12 @@ def main() -> None:
         type=parse_bool,
         default=True,
         help="Whether to include gemm-family legacy kernels in the AOT build",
+    )
+    parser.add_argument(
+        "--add-deep-gemm-attention",
+        type=parse_bool,
+        default=True,
+        help="Whether to include deep_gemm attention kernels in the AOT build",
     )
     parser.add_argument(
         "--add-moe",
@@ -175,6 +185,7 @@ def main() -> None:
         fmha_combine_aot_level=args.fmha_combine_aot_level,
         fmha_fwd_aot_level=args.fmha_fwd_aot_level,
         add_gemm=args.add_gemm,
+        add_deep_gemm_attention=args.add_deep_gemm_attention,
         add_moe=args.add_moe,
         jobs=args.jobs,
         dry_run=args.dry_run,

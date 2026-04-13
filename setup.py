@@ -93,13 +93,7 @@ cxx_flags = [
 # common source
 mate_sources.extend(["csrc/torch_bindings.cpp"])
 
-# gemm source
-mate_sources.extend(
-    [
-        "csrc/deepgemm_attention.mu",
-    ]
-)
-# TVM-FFI migrated gemm-family operators are built via JIT/AOT, not the legacy torch binding.
+# TVM-FFI migrated operators are built via JIT/AOT, not the legacy torch binding.
 
 # FA mubin source
 mate_sources.extend(

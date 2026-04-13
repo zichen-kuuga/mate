@@ -54,6 +54,17 @@ MATE uses **TVM-FFI** (Apache TVM's Foreign Function Interface) for bindings, wh
 - **Type-safe marshaling**: Automatic tensor/array conversion between languages
 - **Export syntax**: Use `TVM_FFI_DLL_EXPORT_TYPED_FUNC(name, func)` to expose C++ functions
 
+### TVM-FFI Kernel Binding Rules
+
+When exporting MATE kernels through TVM-FFI, follow these rules:
+
+- TVM-FFI functions do **not** need to be `void` by default. Return values are allowed when they represent real metadata or status produced by C++.
+- For kernel-style bindings, if an output tensor's shape, dtype, and device are already known on the Python side, allocate it in Python and pass it into C++ as a tensor/tensor view.
+- Do **not** use `alloc_tensor()` inside C++ FFI bindings for ordinary kernel outputs that can be preallocated by the caller.
+- Exception: if an output tensor's padding, row stride, or storage layout is tightly coupled to the kernel implementation and easy to misuse from Python, allocate it inside C++ and return the logical tensor/view from FFI.
+- Keep non-`void` returns only for values that are not ordinary output tensors, such as dispatch metadata that must be surfaced from C++.
+- When updating FFI bindings, prefer the kernel-library guidance from TVM-FFI over generic PyTorch extension patterns.
+
 
 ## External Documentation Resources
 
@@ -72,6 +83,7 @@ When working with MATE's dependencies and tools, refer to these official documen
 ### When to Consult These Docs
 
 - **Working on FFI bindings** → Check TVM-FFI docs for export patterns and type marshaling
+- **Working on kernel bindings** → Check the TVM-FFI kernel library guide for output-allocation patterns and `TensorView` usage
 
 
 ## Behavior Rules
