@@ -97,19 +97,7 @@ mate_sources.extend(["csrc/torch_bindings.cpp"])
 
 # TVM-FFI migrated flash attention ops are built via JIT/AOT, not the legacy torch binding.
 
-# mla
-mate_sources.extend(
-    [
-        "csrc/attention_scheduler.mu",
-        "csrc/attention_combine.mu",
-        "csrc/flash_mla_asm.mu",
-        "csrc/mla_pybind.mu",
-    ]
-)
-# flash mla mubin source
-mp31_mla_mubin_src_dir = os.path.join("csrc", "mubin", "mp31", "flash_mla")
-mp31_mla_mubin = glob.glob(os.path.join(mp31_mla_mubin_src_dir, "*.cpp"))
-mate_sources.extend(mp31_mla_mubin)
+# MLA operators are built via TVM-FFI JIT/AOT and are not part of mate._C.
 
 include_path = [
     os.path.abspath("3rdparty/mutlass/include"),

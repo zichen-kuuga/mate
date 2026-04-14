@@ -5,6 +5,7 @@ from typing import List, Optional, Union, Tuple
 
 from mate.api_logging import mate_api
 from .jit.flash_attention_ops import get_flash_attention_ops_module
+from .jit.mla_ops import get_mla_ops_module
 from .jit.attention.fmha import _fmha_get_metadata as jit_fmha_get_metadata  # noqa: F401
 from .jit.attention.fmha import _fmha_fwd as jit_fmha_fwd  # noqa: F401
 
@@ -12,6 +13,11 @@ from .jit.attention.fmha import _fmha_fwd as jit_fmha_fwd  # noqa: F401
 @functools.cache
 def _get_flash_attention_ops():
     return get_flash_attention_ops_module()
+
+
+@functools.cache
+def _get_mla_ops():
+    return get_mla_ops_module()
 
 
 def _check_valid_asm_input(
@@ -101,6 +107,47 @@ def _check_valid_asm_input(
 
 def maybe_contiguous(x):
     return x.contiguous() if x is not None and x.stride(-1) != 1 else x
+
+
+def _allocate_mla_decode_outputs(q: torch.Tensor, head_dim_v: int):
+    if q.dim() == 4:
+        out = torch.empty(
+            (*q.shape[:-1], head_dim_v),
+            dtype=q.dtype,
+            device=q.device,
+        )
+        softmax_lse = torch.empty(
+            q.shape[:-1],
+            dtype=torch.float32,
+            device=q.device,
+        )
+    else:
+        out = torch.empty(
+            (q.shape[0], q.shape[1], head_dim_v),
+            dtype=q.dtype,
+            device=q.device,
+        )
+        softmax_lse = torch.empty(
+            (q.shape[1], q.shape[0]),
+            dtype=torch.float32,
+            device=q.device,
+        )
+    return out, softmax_lse
+
+
+def _prepare_mla_query_input(
+    x: torch.Tensor, *, require_seq_dense: bool
+) -> torch.Tensor:
+    # Match Python-side materialization to the exact MLA backend stride contract.
+    if x.stride(-1) != 1:
+        return x.contiguous()
+    if require_seq_dense and x.dim() == 4:
+        if x.stride(1) != x.shape[-2] * x.stride(2):
+            return x.contiguous()
+    if require_seq_dense and x.dim() == 3:
+        if x.stride(0) != x.shape[-2] * x.stride(1):
+            return x.contiguous()
+    return x
 
 
 def _flash_attn_forward(
@@ -856,9 +903,18 @@ def flash_attn_with_kvcache(
     is_mla_decode = qv is not None and qv.shape[-1] == 512 and q.shape[-1] == 64
 
     if is_mla_decode:
-        out, softmax_lse, *rest = torch.ops.mate.dispatch_mla_impl_for_fa_interface(
-            qv,
-            q,
+        mla_qv = qv
+        mla_q = q
+        use_flash_mla_asm = mla_qv.shape[-2] == 128
+        require_seq_dense = not use_flash_mla_asm
+        mla_qv = _prepare_mla_query_input(
+            mla_qv, require_seq_dense=require_seq_dense
+        )
+        mla_q = _prepare_mla_query_input(mla_q, require_seq_dense=require_seq_dense)
+        out, softmax_lse = _allocate_mla_decode_outputs(mla_q, mla_qv.shape[-1])
+        _get_mla_ops().get_function("dispatch_mla_impl_for_fa_interface")(
+            mla_qv,
+            mla_q,
             v_cache,
             k_cache,
             cache_seqlens,
@@ -867,9 +923,12 @@ def flash_attn_with_kvcache(
             causal,
             cu_seqlens_q,
             max_seqlen_q,
+            out,
+            softmax_lse,
             scheduler_metadata[0] if scheduler_metadata is not None else None,
             scheduler_metadata[1] if scheduler_metadata is not None else False,
         )
+        rest = []
     else:
         out, softmax_lse, *rest = jit_fmha_fwd(
             q=q,

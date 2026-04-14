@@ -33,6 +33,9 @@ from .flash_attention_ops import (
 from .gemm_ops import gen_gemm_ops_aot as gen_gemm_ops_aot
 from .gemm_ops import gen_gemm_ops_spec as gen_gemm_ops_spec
 from .gemm_ops import get_gemm_ops_module as get_gemm_ops_module
+from .mla_ops import gen_mla_ops_aot as gen_mla_ops_aot
+from .mla_ops import gen_mla_ops_spec as gen_mla_ops_spec
+from .mla_ops import get_mla_ops_module as get_mla_ops_module
 from .moe_fused_gate import gen_moe_fused_gate_aot as gen_moe_fused_gate_aot
 from .moe_fused_gate import gen_moe_fused_gate_spec as gen_moe_fused_gate_spec
 from .moe_fused_gate import get_moe_fused_gate_module as get_moe_fused_gate_module
@@ -57,6 +60,9 @@ __all__ = [
     "gen_gemm_ops_aot",
     "gen_gemm_ops_spec",
     "get_gemm_ops_module",
+    "gen_mla_ops_aot",
+    "gen_mla_ops_spec",
+    "get_mla_ops_module",
     "gen_jit_spec",
     "jit_spec_registry",
     "gen_moe_fused_gate_aot",
@@ -81,6 +87,7 @@ def prewarm_modules(
     include_flash_attention: bool = False,
     include_gemm: bool = False,
     include_deep_gemm_attention: bool = False,
+    include_mla: bool = False,
     include_moe_fused_gate: bool = False,
     jobs=None,
     verbose: bool = False,
@@ -111,6 +118,10 @@ def prewarm_modules(
         from .deep_gemm_attention import gen_deep_gemm_attention_spec
 
         specs.append(gen_deep_gemm_attention_spec())
+    if include_mla:
+        from .mla_ops import gen_mla_ops_spec
+
+        specs.append(gen_mla_ops_spec())
     if include_moe_fused_gate:
         from .moe_fused_gate import gen_moe_fused_gate_spec
 

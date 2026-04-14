@@ -1,9 +1,44 @@
+import functools
 from typing import Optional, Tuple
 
 import torch
 
-import mate._C  # noqa: F401
 from mate.api_logging import mate_api
+from mate.jit.mla_ops import get_mla_ops_module
+from mate.jit.runtime import ffi_to_torch
+
+
+@functools.cache
+def _get_module():
+    return get_mla_ops_module()
+
+
+def _allocate_flashmla_outputs(
+    q: torch.Tensor, head_dim_v: int
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    out = torch.empty(
+        (*q.shape[:-1], head_dim_v),
+        dtype=q.dtype,
+        device=q.device,
+    )
+    softmax_lse = torch.empty(
+        q.shape[:-1],
+        dtype=torch.float32,
+        device=q.device,
+    )
+    return out, softmax_lse
+
+
+def _prepare_mla_query_input(
+    x: torch.Tensor, *, require_seq_dense: bool
+) -> torch.Tensor:
+    # Keep Python-side materialization aligned with the actual FFI layout contract.
+    if x.stride(-1) != 1:
+        return x.contiguous()
+    if require_seq_dense and x.dim() == 4:
+        if x.stride(1) != x.shape[-2] * x.stride(2):
+            return x.contiguous()
+    return x
 
 
 @mate_api
@@ -41,13 +76,17 @@ def get_mla_metadata(
         * tile_scheduler_metadata, shape ``(num_sm_parts, TileSchedulerMetaDataSize)``
         * num_splits, shape ``(batch_size + 1)``
     """
-    return torch.ops.mate.get_mla_decoding_metadata(
-        cache_seqlens,
-        num_q_tokens_per_head_k,
-        num_heads_k,
-        num_heads_q,
-        is_fp8_kvcache,
-        topk,
+    return ffi_to_torch(
+        _get_module().get_function("get_mla_decoding_metadata")(
+            cache_seqlens,
+            num_q_tokens_per_head_k,
+            num_heads_k,
+            num_heads_q,
+            is_fp8_kvcache,
+            topk,
+            None,
+            None,
+        )
     )
 
 
@@ -111,25 +150,34 @@ def flash_mla_with_kvcache(
     if indices is not None:
         assert not causal, "causal must be `false` if sparse attention is enabled."
 
+    q_nope = q[:, :, :, :head_dim_v]
+    q_pe = q[:, :, :, head_dim_v:]
     should_run_with_asm = q.shape[-2] == 128
+    q_nope = _prepare_mla_query_input(q_nope, require_seq_dense=not should_run_with_asm)
+    q_pe = _prepare_mla_query_input(q_pe, require_seq_dense=not should_run_with_asm)
     assert head_dim_v == 512
+    out, softmax_lse = _allocate_flashmla_outputs(q, head_dim_v)
     if should_run_with_asm:
-        return torch.ops.mate.flash_mla_asm(
-            q[:, :, :, :head_dim_v],
-            q[:, :, :, head_dim_v:],
+        _get_module().get_function("flash_mla_asm")(
+            q_nope,
+            q_pe,
             k_cache[:, :, :, :head_dim_v],
             k_cache[:, :, :, head_dim_v:],
             cache_seqlens,
             block_table,
             tile_scheduler_metadata,
             num_splits,
+            out,
+            softmax_lse,
             softmax_scale,
             causal,
+            None,
+            None,
         )
     else:
-        return torch.ops.mate.mla_with_kvcache(
-            q[:, :, :, :head_dim_v],
-            q[:, :, :, head_dim_v:],
+        _get_module().get_function("mla_with_kvcache")(
+            q_nope,
+            q_pe,
             k_cache[:, :, :, :head_dim_v],
             k_cache[:, :, :, head_dim_v:],
             cache_seqlens,
@@ -138,6 +186,9 @@ def flash_mla_with_kvcache(
             block_table,
             tile_scheduler_metadata,
             num_splits,
+            out,
+            softmax_lse,
             softmax_scale,
             causal,
         )
+    return out, softmax_lse

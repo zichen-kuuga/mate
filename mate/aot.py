@@ -8,6 +8,7 @@ from mate.jit import build_jit_specs, copy_built_kernels, env as jit_env
 from mate.jit.attention.fmha import gen_fmha_aot
 from mate.jit.deep_gemm_attention import gen_deep_gemm_attention_aot
 from mate.jit.gemm_ops import gen_gemm_ops_aot
+from mate.jit.mla_ops import gen_mla_ops_aot
 from mate.jit.moe_fused_gate import gen_moe_fused_gate_aot
 
 
@@ -63,6 +64,7 @@ def compile_and_package_aot(
     fmha_fwd_aot_level: int = 0,
     add_gemm: bool = True,
     add_deep_gemm_attention: bool = True,
+    add_mla: bool = True,
     add_moe: bool = True,
     jobs: int | None = None,
     dry_run: bool = False,
@@ -89,6 +91,8 @@ def compile_and_package_aot(
             specs.extend(gen_moe_fused_gate_aot())
         if add_gemm:
             specs.extend(gen_gemm_ops_aot())
+        if add_mla:
+            specs.extend(gen_mla_ops_aot())
 
         if dry_run:
             return specs
@@ -114,6 +118,12 @@ def main() -> None:
         type=int,
         default=None,
         help="Maximum parallel ninja jobs",
+    )
+    parser.add_argument(
+        "--add-mla",
+        type=parse_bool,
+        default=True,
+        help="Whether to include MLA kernels in the AOT build",
     )
     parser.add_argument(
         "--add-gemm",
@@ -186,6 +196,7 @@ def main() -> None:
         fmha_fwd_aot_level=args.fmha_fwd_aot_level,
         add_gemm=args.add_gemm,
         add_deep_gemm_attention=args.add_deep_gemm_attention,
+        add_mla=args.add_mla,
         add_moe=args.add_moe,
         jobs=args.jobs,
         dry_run=args.dry_run,
