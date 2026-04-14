@@ -21,6 +21,15 @@ from .deep_gemm_attention import (
 from .deep_gemm_attention import (
     get_deep_gemm_attention_module as get_deep_gemm_attention_module,
 )
+from .flash_attention_ops import (
+    gen_flash_attention_ops_aot as gen_flash_attention_ops_aot,
+)
+from .flash_attention_ops import (
+    gen_flash_attention_ops_spec as gen_flash_attention_ops_spec,
+)
+from .flash_attention_ops import (
+    get_flash_attention_ops_module as get_flash_attention_ops_module,
+)
 from .gemm_ops import gen_gemm_ops_aot as gen_gemm_ops_aot
 from .gemm_ops import gen_gemm_ops_spec as gen_gemm_ops_spec
 from .gemm_ops import get_gemm_ops_module as get_gemm_ops_module
@@ -42,6 +51,9 @@ __all__ = [
     "gen_deep_gemm_attention_aot",
     "gen_deep_gemm_attention_spec",
     "get_deep_gemm_attention_module",
+    "gen_flash_attention_ops_aot",
+    "gen_flash_attention_ops_spec",
+    "get_flash_attention_ops_module",
     "gen_gemm_ops_aot",
     "gen_gemm_ops_spec",
     "get_gemm_ops_module",
@@ -66,6 +78,7 @@ def prewarm_modules(
     fmha_metadata_configs=None,
     fmha_combine_configs=None,
     fmha_fwd_configs=None,
+    include_flash_attention: bool = False,
     include_gemm: bool = False,
     include_deep_gemm_attention: bool = False,
     include_moe_fused_gate: bool = False,
@@ -86,6 +99,10 @@ def prewarm_modules(
         specs.extend(gen_fmha_fwd_combine_specs(fmha_combine_configs))
     if fmha_fwd_configs:
         specs.extend(gen_fmha_fwd_specs(fmha_fwd_configs))
+    if include_flash_attention:
+        from .flash_attention_ops import gen_flash_attention_ops_spec
+
+        specs.append(gen_flash_attention_ops_spec())
     if include_gemm:
         from .gemm_ops import gen_gemm_ops_spec
 

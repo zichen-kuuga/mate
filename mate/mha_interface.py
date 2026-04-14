@@ -1,10 +1,17 @@
+import functools
 import torch
 import mate._C  # noqa: F401
 from typing import List, Optional, Union, Tuple
 
 from mate.api_logging import mate_api
+from .jit.flash_attention_ops import get_flash_attention_ops_module
 from .jit.attention.fmha import _fmha_get_metadata as jit_fmha_get_metadata  # noqa: F401
 from .jit.attention.fmha import _fmha_fwd as jit_fmha_fwd  # noqa: F401
+
+
+@functools.cache
+def _get_flash_attention_ops():
+    return get_flash_attention_ops_module()
 
 
 def _check_valid_asm_input(
@@ -220,7 +227,7 @@ def _flash_attn_varlen_backward(
 ) -> torch.Tensor:
     # dq, dk, dv are allocated by us so they should already be contiguous
     dout, q, k, v, out = [maybe_contiguous(x) for x in (dout, q, k, v, out)]
-    dq, dk, dv, softmax_d = torch.ops.mate.dnn_mha_varlen_bwd(
+    _get_flash_attention_ops().get_function("dnn_mha_varlen_bwd")(
         dout,
         q,
         k,
@@ -246,8 +253,6 @@ def _flash_attn_varlen_backward(
         None,
         None,
     )
-    # if dk.isnan().any() or dk.isnan().any() or dv.isnan().any() or softmax_d.isnan().any():
-    #     breakpoint()
     return None
 
 
@@ -416,7 +421,7 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
                     (batch, nr_heads, seq_q), dtype=torch.float32, device=q.device
                 )
 
-            out, softmax_lse = torch.ops.mate.flash_atten_varlen_asm(
+            _get_flash_attention_ops().get_function("flash_atten_varlen_asm")(
                 q,
                 k,
                 v,

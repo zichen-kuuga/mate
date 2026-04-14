@@ -1,4 +1,6 @@
 #pragma once
+#include <initializer_list>
+
 #include <tvm/ffi/container/tensor.h>
 #include <tvm/ffi/dtype.h>
 #include <tvm/ffi/error.h>
@@ -70,6 +72,15 @@ inline int64_t get_element_size(ffi::TensorView x) {
 
 inline ffi::Tensor alloc_tensor(tvm::ffi::Shape shape, DLDataType dtype, DLDevice device) {
   return ffi::Tensor::FromEnvAlloc(TVMFFIEnvTensorAlloc, shape, dtype, device);
+}
+
+inline void expect_shape(ffi::TensorView tensor, std::initializer_list<int64_t> expected, const char* name) {
+  TVM_FFI_ICHECK_EQ(tensor.ndim(), static_cast<int32_t>(expected.size())) << name << " has unexpected rank";
+  int32_t dim = 0;
+  for (int64_t value : expected) {
+    TVM_FFI_ICHECK_EQ(tensor.size(dim), value) << name << " has unexpected shape at dim " << dim;
+    ++dim;
+  }
 }
 
 struct StridedTensorView {

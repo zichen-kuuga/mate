@@ -17,6 +17,7 @@ from .fmha_combine import (
     get_fmha_fwd_combine_aot_configs,
     gen_fmha_fwd_combine_aot,
 )
+from ...flash_attention_ops import gen_flash_attention_ops_aot
 
 
 def gen_fmha_aot(
@@ -29,6 +30,7 @@ def gen_fmha_aot(
     specs.extend(gen_fmha_metadata_aot(metadata_level))
     specs.extend(gen_fmha_fwd_combine_aot(combine_level))
     specs.extend(gen_fmha_fwd_aot(fwd_level))
+    specs.extend(gen_flash_attention_ops_aot())
     return specs
 
 

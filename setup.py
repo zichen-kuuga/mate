@@ -95,17 +95,7 @@ mate_sources.extend(["csrc/torch_bindings.cpp"])
 
 # TVM-FFI migrated operators are built via JIT/AOT, not the legacy torch binding.
 
-# FA mubin source
-mate_sources.extend(
-    [
-        "csrc/flash_atten_asm.mu",
-        "csrc/flash_atten_bwd.mu",
-    ]
-)
-# flash atten mubin source
-mp31_fa_mubin_src_dir = os.path.join("csrc", "mubin", "mp31", "flash_atten")
-mp31_fa_mubin = glob.glob(os.path.join(mp31_fa_mubin_src_dir, "*.cpp"))
-mate_sources.extend(mp31_fa_mubin)
+# TVM-FFI migrated flash attention ops are built via JIT/AOT, not the legacy torch binding.
 
 # mla
 mate_sources.extend(
