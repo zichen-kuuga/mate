@@ -1,6 +1,5 @@
 import functools
 import torch
-import mate._C  # noqa: F401
 from typing import List, Optional, Union, Tuple
 
 from mate.api_logging import mate_api

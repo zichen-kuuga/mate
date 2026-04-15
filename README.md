@@ -12,7 +12,6 @@ MATE (**M**USA **A**I **T**ensor **E**ngine) is a centralized library for Genera
 
 - CLI documentation: [docs/mate_cli.md](docs/mate_cli.md)
 - FlashAttention compatibility summary: [docs/flash_attention.md](docs/flash_attention.md)
-- tvm-ffi migration rule: [docs/tvm_ffi_migration.md](docs/tvm_ffi_migration.md)
 - FlashAttention wrapper: [wrappers/flash-attention/README.md](wrappers/flash-attention/README.md)
 - FlashMLA wrapper: [wrappers/flash_mla/README.md](wrappers/flash_mla/README.md)
 - DeepGEMM wrapper: [wrappers/DeepGEMM/README.md](wrappers/DeepGEMM/README.md)
@@ -40,6 +39,12 @@ git clone https://github.com/MooreThreads/mate.git --recursive
 cd mate
 TVM_FFI_MUSA_ARCH_LIST=3.1 python -m mate.aot
 python -m build --wheel --no-isolation
+```
+
+Customize AOT coverage by operator family when needed:
+
+```bash
+python -m mate.aot --attention-aot-level 0 --add-gemm true --add-moe false
 ```
 
 ## Repository Layout

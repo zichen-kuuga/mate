@@ -21,6 +21,13 @@ def parse_bool(value: str) -> bool:
     raise argparse.ArgumentTypeError("Boolean flag must be one of: true/false/1/0")
 
 
+def validate_aot_level(value: str) -> int:
+    ivalue = int(value)
+    if ivalue not in [0, 1, 2]:
+        raise argparse.ArgumentTypeError("AOT level must be one of: 0, 1, 2")
+    return ivalue
+
+
 @contextmanager
 def override_jit_env(
     *,
@@ -59,12 +66,8 @@ def compile_and_package_aot(
     build_dir: Path,
     project_root: Path,
     *,
-    fmha_metadata_aot_level: int = 0,
-    fmha_combine_aot_level: int = 0,
-    fmha_fwd_aot_level: int = 0,
+    attention_aot_level: int = 1,
     add_gemm: bool = True,
-    add_deep_gemm_attention: bool = True,
-    add_mla: bool = True,
     add_moe: bool = True,
     jobs: int | None = None,
     dry_run: bool = False,
@@ -80,19 +83,15 @@ def compile_and_package_aot(
         jit_env.MATE_GEN_SRC_DIR.mkdir(parents=True, exist_ok=True)
         jit_env.MATE_JIT_DIR.mkdir(parents=True, exist_ok=True)
 
-        specs = gen_fmha_aot(
-            metadata_level=fmha_metadata_aot_level,
-            combine_level=fmha_combine_aot_level,
-            fwd_level=fmha_fwd_aot_level,
-        )
-        if add_deep_gemm_attention:
+        specs = []
+        if attention_aot_level > 0:
+            specs.extend(gen_fmha_aot(attention_aot_level))
+            specs.extend(gen_mla_ops_aot())
+        if add_gemm:
+            specs.extend(gen_gemm_ops_aot())
             specs.extend(gen_deep_gemm_attention_aot())
         if add_moe:
             specs.extend(gen_moe_fused_gate_aot())
-        if add_gemm:
-            specs.extend(gen_gemm_ops_aot())
-        if add_mla:
-            specs.extend(gen_mla_ops_aot())
 
         if dry_run:
             return specs
@@ -120,68 +119,28 @@ def main() -> None:
         help="Maximum parallel ninja jobs",
     )
     parser.add_argument(
-        "--add-mla",
-        type=parse_bool,
-        default=True,
-        help="Whether to include MLA kernels in the AOT build",
+        "--attention-aot-level",
+        type=validate_aot_level,
+        default=1,
+        help="Attention AOT level for the attention family "
+        "(FMHA, flash attention ops, and MLA). "
+        "Use 0 to disable attention AOT entirely.",
     )
     parser.add_argument(
         "--add-gemm",
         type=parse_bool,
         default=True,
-        help="Whether to include gemm-family legacy kernels in the AOT build",
-    )
-    parser.add_argument(
-        "--add-deep-gemm-attention",
-        type=parse_bool,
-        default=True,
-        help="Whether to include deep_gemm attention kernels in the AOT build",
+        help="Whether to include the GEMM family in the AOT build "
+        "(gemm ops and deep_gemm attention).",
     )
     parser.add_argument(
         "--add-moe",
         type=parse_bool,
         default=True,
-        help="Whether to include moe_fused_gate in the AOT build",
-    )
-
-    def validate_aot_level(value):
-        ivalue = int(value)
-        if ivalue not in [0, 1, 2]:
-            raise argparse.ArgumentTypeError("AOT level must be one of: 0, 1, 2")
-        return ivalue
-
-    parser.add_argument(
-        "--fmha-aot-level",
-        type=validate_aot_level,
-        help="FMHA AOT level for all kernels (metadata, fwd, combine). "
-        "If set, overrides individual kernel levels.",
-        default=None,
-    )
-    parser.add_argument(
-        "--fmha-metadata-aot-level",
-        type=validate_aot_level,
-        help="FMHA metadata AOT level",
-        default=1,
-    )
-    parser.add_argument(
-        "--fmha-fwd-aot-level",
-        type=validate_aot_level,
-        help="FMHA FWD AOT level",
-        default=1,
-    )
-    parser.add_argument(
-        "--fmha-combine-aot-level",
-        type=validate_aot_level,
-        help="FMHA combine AOT level",
-        default=1,
+        help="Whether to include the MOE family in the AOT build.",
     )
 
     args = parser.parse_args()
-
-    if args.fmha_aot_level is not None:
-        args.fmha_metadata_aot_level = args.fmha_aot_level
-        args.fmha_fwd_aot_level = args.fmha_aot_level
-        args.fmha_combine_aot_level = args.fmha_aot_level
 
     project_root = Path(__file__).resolve().parents[1]
     output_dir = args.out_dir or (project_root / "aot-ops")
@@ -191,12 +150,8 @@ def main() -> None:
         output_dir=output_dir,
         build_dir=build_dir,
         project_root=project_root,
-        fmha_metadata_aot_level=args.fmha_metadata_aot_level,
-        fmha_combine_aot_level=args.fmha_combine_aot_level,
-        fmha_fwd_aot_level=args.fmha_fwd_aot_level,
+        attention_aot_level=args.attention_aot_level,
         add_gemm=args.add_gemm,
-        add_deep_gemm_attention=args.add_deep_gemm_attention,
-        add_mla=args.add_mla,
         add_moe=args.add_moe,
         jobs=args.jobs,
         dry_run=args.dry_run,
