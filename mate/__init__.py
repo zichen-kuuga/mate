@@ -26,6 +26,7 @@ _LAZY_SUBMODULES = {
     "deep_gemm",
     "flashinfer",
     "flashmla",
+    "gdn_decode",
     "gemm",
     "mha_interface",
     "testing",
@@ -38,6 +39,7 @@ _LAZY_ATTR_MODULES = {
     "get_scheduler_metadata": "mha_interface",
     "get_mla_metadata": "flashmla",
     "flash_mla_with_kvcache": "flashmla",
+    "gated_delta_rule_decode": "gdn_decode",
     "moe_fused_gate": "moe_fused_gate",
 }
 
@@ -50,6 +52,8 @@ __all__ = [
     "flash_mla_with_kvcache",
     "flashinfer",
     "flashmla",
+    "gated_delta_rule_decode",
+    "gdn_decode",
     "gemm",
     "get_mla_metadata",
     "get_scheduler_metadata",
