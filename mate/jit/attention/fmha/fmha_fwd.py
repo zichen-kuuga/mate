@@ -29,6 +29,39 @@ from ...configs import KernelConfigGraph, ParamSpec, domain_by_case
 kern_fwd = get_fmha_template("fwd_kern.j2")
 
 
+def _resolve_mask(
+    seqlen_q,
+    seqlen_k,
+    is_causal,
+    window_size_left,
+    window_size_right,
+    attention_chunk=0,
+):
+    if window_size_left is None or window_size_left >= seqlen_k - 1:
+        window_size_left = -1
+    if window_size_right is None or window_size_right >= seqlen_q - 1:
+        window_size_right = -1
+
+    if is_causal:
+        window_size_right = 0
+
+    is_causal = window_size_left < 0 and window_size_right == 0 and attention_chunk == 0
+    is_local = (
+        window_size_left >= 0 or window_size_right >= 0 or attention_chunk >= 1
+    ) and not is_causal
+
+    # chunk
+    if window_size_left < 0:
+        window_size_left = seqlen_k - 1
+    if window_size_right < 0:
+        window_size_right = seqlen_q - 1
+    if attention_chunk > 0:
+        window_size_left = min(window_size_left, attention_chunk - 1)
+        window_size_right = min(window_size_right, attention_chunk - 1)
+
+    return is_causal, is_local, window_size_left, window_size_right
+
+
 def _fmha_fwd_encode(config: Mapping[str, object]) -> str:
     uri = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
     return f"fmha_fwd_{uri}"
@@ -39,8 +72,8 @@ def _render_fmha_fwd_source(config: Mapping[str, object]) -> str:
     render_config["func_name"] = str(
         render_config.get("func_name") or _fmha_fwd_encode(render_config)
     )
-    return TVM_HEADER + kern_fwd.render(render_config) + EXPORT_FUNC.render(
-        render_config
+    return (
+        TVM_HEADER + kern_fwd.render(render_config) + EXPORT_FUNC.render(render_config)
     )
 
 
@@ -535,14 +568,14 @@ def _fmha_fwd(
 
     qhead_per_kvhead = num_head // num_head_kv
 
-    local = False
-    if window_size_left is not None and window_size_right is not None:
-        if window_size_left >= 0 and window_size_right >= 0:
-            local = True
-    if is_causal:
-        local = False
-    if not local:
-        window_size_left, window_size_right = -1, -1
+    is_causal, is_local, window_size_left, window_size_right = _resolve_mask(
+        seqlen_q=seqlen_q,
+        seqlen_k=seqlen_k,
+        is_causal=is_causal,
+        window_size_left=window_size_left,
+        window_size_right=window_size_right,
+        attention_chunk=attention_chunk,
+    )
 
     # CP sanity checks
     assert cp_world_size > 0, (
@@ -554,7 +587,7 @@ def _fmha_fwd(
     assert cp_world_size == 1 or cp_tot_seqused_k is not None, (
         "cp_tot_seqused_k must be provided when context parallelism is enabled."
     )
-    assert not (local and cp_world_size > 1), (
+    assert not (is_local and cp_world_size > 1), (
         "Local attention (sliding window) is not currently supported with context parallelism (cp_world_size > 1)."
     )
 
@@ -635,7 +668,7 @@ def _fmha_fwd(
         "paged_kv": page_table is not None,
         "has_softcap": softcap != 0.0,
         "has_learnable_sink": learnable_sink is not None,
-        "is_local": local,
+        "is_local": is_local,
         "is_causal": is_causal,
         "is_packgqa": enable_packgqa,
         "head_ratio": qhead_per_kvhead,

@@ -66,7 +66,7 @@ def _check_valid_asm_input(
 
     window_size_left, window_size_right = window_size
     enable_mubin &= window_size_left is None or window_size_left < 0
-    enable_mubin &= window_size_right is None or window_size_right < 0
+    enable_mubin &= window_size_right is None or window_size_right <= 0
 
     enable_mubin &= learnable_sink is None
 
@@ -906,9 +906,7 @@ def flash_attn_with_kvcache(
         mla_q = q
         use_flash_mla_asm = mla_qv.shape[-2] == 128
         require_seq_dense = not use_flash_mla_asm
-        mla_qv = _prepare_mla_query_input(
-            mla_qv, require_seq_dense=require_seq_dense
-        )
+        mla_qv = _prepare_mla_query_input(mla_qv, require_seq_dense=require_seq_dense)
         mla_q = _prepare_mla_query_input(mla_q, require_seq_dense=require_seq_dense)
         out, softmax_lse = _allocate_mla_decode_outputs(mla_q, mla_qv.shape[-1])
         _get_mla_ops().get_function("dispatch_mla_impl_for_fa_interface")(
