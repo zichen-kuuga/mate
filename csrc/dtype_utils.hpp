@@ -7,13 +7,6 @@
 
 #include "dlpack/dlpack.h"
 
-#if __has_include(<ATen/core/ScalarType.h>)
-#include <ATen/core/ScalarType.h>
-#define MATE_HAS_ATEN_SCALAR_TYPE 1
-#else
-#define MATE_HAS_ATEN_SCALAR_TYPE 0
-#endif
-
 inline constexpr int64_t encode_dlpack_dtype(DLDataType dtype) {
   return (static_cast<int64_t>(dtype.code) << 16) | (static_cast<int64_t>(dtype.bits) << 8) |
          static_cast<int64_t>(dtype.lanes);
@@ -47,45 +40,6 @@ constexpr int64_t float32_code       = encode_dlpack_dtype(dl_float32);
 constexpr int64_t float8_e4m3fn_code = encode_dlpack_dtype(dl_float8_e4m3fn);
 constexpr int64_t float8_e5m2_code   = encode_dlpack_dtype(dl_float8_e5m2);
 constexpr int64_t float4_e2m1fn_code = encode_dlpack_dtype(dl_float4_e2m1fn);
-
-#if MATE_HAS_ATEN_SCALAR_TYPE
-inline DLDataType torch_type_to_dl_dtype(at::ScalarType scalar_type) {
-  switch (scalar_type) {
-    case at::kDouble:
-      return dl_float64;
-    case at::kFloat:
-      return dl_float32;
-    case at::kHalf:
-      return dl_float16;
-    case at::kBFloat16:
-      return dl_bfloat16;
-    case at::kFloat8_e4m3fn:
-      return dl_float8_e4m3fn;
-    case at::kFloat8_e5m2:
-      return dl_float8_e5m2;
-    case at::kLong:
-      return dl_int64;
-    case at::kInt:
-      return dl_int32;
-    case at::kShort:
-      return dl_int16;
-    case at::kChar:
-      return dl_int8;
-    case at::kUInt64:
-      return dl_uint64;
-    case at::kUInt32:
-      return dl_uint32;
-    case at::kUInt16:
-      return dl_uint16;
-    case at::kByte:
-      return dl_uint8;
-    case at::kBool:
-      return dl_bool;
-    default:
-      throw std::runtime_error("torch_type_to_dl_dtype got unsupported torch dtype");
-  }
-}
-#endif
 
 inline bool dtype_equal(DLDataType lhs, DLDataType rhs) {
   return lhs.code == rhs.code && lhs.bits == rhs.bits && lhs.lanes == rhs.lanes;

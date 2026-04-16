@@ -105,6 +105,8 @@ def test_varlen_fast_attn(
     is_varlen: bool,
 ) -> None:
     torch.set_default_device("musa")
+    torch.manual_seed(0)
+    torch.musa.manual_seed(0)
     query_lens = [x[0] for x in seq_lens]
     kv_lens = [x[1] for x in seq_lens]
     num_query_heads = num_heads[0]

@@ -4,12 +4,14 @@
 
 #include <cstdint>
 #include <initializer_list>
+#include <limits>
 #include <stdexcept>
 
 #include "dtype_utils.hpp"
 #include "mate_utils.hpp"
-#include "tvm/ffi/container/shape.h"
+#include "tvm/ffi/container/tensor.h"
 #include "tvm/ffi/error.h"
+#include "tvm/ffi/extra/c_env_api.h"
 
 inline const char* mudnn_status_to_string(musa::dnn::Status status) {
   switch (status) {
@@ -35,13 +37,13 @@ inline const char* mudnn_status_to_string(musa::dnn::Status status) {
 }
 
 #ifndef MATE_MUDNN_STATUS_CHECK
-#define MATE_MUDNN_STATUS_CHECK(error)                                                          \
-  do {                                                                                          \
-    musa::dnn::Status __err = (error);                                                          \
-    if (__err != musa::dnn::Status::SUCCESS) {                                                  \
-      TVM_FFI_THROW(RuntimeError) << "muDNN Error: " << mudnn_status_to_string(__err) << " ("   \
-                                  << static_cast<int>(__err) << ")";                           \
-    }                                                                                           \
+#define MATE_MUDNN_STATUS_CHECK(error)                                                        \
+  do {                                                                                        \
+    musa::dnn::Status __err = (error);                                                        \
+    if (__err != musa::dnn::Status::SUCCESS) {                                                \
+      TVM_FFI_THROW(RuntimeError) << "muDNN Error: " << mudnn_status_to_string(__err) << " (" \
+                                  << static_cast<int>(__err) << ")";                          \
+    }                                                                                         \
   } while (0)
 #endif
 
@@ -91,13 +93,9 @@ inline musa::dnn::Tensor::Type to_mudnn_tensor_type(DLDataType dtype) {
   return dl_dtype_to_mudnn_type(dtype);
 }
 
-#if MATE_HAS_ATEN_SCALAR_TYPE
-inline musa::dnn::Tensor::Type to_mudnn_tensor_type(const at::ScalarType scalar_type) {
-  return dl_dtype_to_mudnn_type(torch_type_to_dl_dtype(scalar_type));
-}
-#endif
-
-inline auto make_mudnn_tensor(void* ptr, DLDataType datatype, std::initializer_list<int64_t> shape,
+inline auto make_mudnn_tensor(void*                          ptr,
+                              DLDataType                     datatype,
+                              std::initializer_list<int64_t> shape,
                               std::initializer_list<int64_t> stride) {
   musa::dnn::Tensor tensor;
 
@@ -108,13 +106,6 @@ inline auto make_mudnn_tensor(void* ptr, DLDataType datatype, std::initializer_l
   return tensor;
 }
 
-#if MATE_HAS_ATEN_SCALAR_TYPE
-inline auto make_mudnn_tensor(void* ptr, const at::ScalarType datatype, std::initializer_list<int64_t> shape,
-                              std::initializer_list<int64_t> stride) {
-  return make_mudnn_tensor(ptr, torch_type_to_dl_dtype(datatype), shape, stride);
-}
-#endif
-
 inline auto make_mudnn_scalar_tensor(void* ptr, DLDataType datatype) {
   musa::dnn::Tensor tensor;
 
@@ -124,12 +115,6 @@ inline auto make_mudnn_scalar_tensor(void* ptr, DLDataType datatype) {
 
   return tensor;
 }
-
-#if MATE_HAS_ATEN_SCALAR_TYPE
-inline auto make_mudnn_scalar_tensor(void* ptr, const at::ScalarType datatype) {
-  return make_mudnn_scalar_tensor(ptr, torch_type_to_dl_dtype(datatype));
-}
-#endif
 
 inline auto make_mudnn_tensor(void* ptr, DLDataType datatype, tvm::ffi::ShapeView shape, tvm::ffi::ShapeView stride) {
   musa::dnn::Tensor tensor;
@@ -142,13 +127,6 @@ inline auto make_mudnn_tensor(void* ptr, DLDataType datatype, tvm::ffi::ShapeVie
   return tensor;
 }
 
-#if MATE_HAS_ATEN_SCALAR_TYPE
-inline auto make_mudnn_tensor(void* ptr, const at::ScalarType datatype, tvm::ffi::ShapeView shape,
-                              tvm::ffi::ShapeView stride) {
-  return make_mudnn_tensor(ptr, torch_type_to_dl_dtype(datatype), shape, stride);
-}
-#endif
-
 inline void fill_mudnn_tensor(musa::dnn::Handle& handle, musa::dnn::Tensor& tensor, DLDataType dtype, double value) {
   musa::dnn::Fill fill;
   if (dtype.code == kDLInt || dtype.code == kDLUInt || dtype.code == kDLBool) {
@@ -159,33 +137,46 @@ inline void fill_mudnn_tensor(musa::dnn::Handle& handle, musa::dnn::Tensor& tens
   MATE_MUDNN_STATUS_CHECK(fill.Run(handle, tensor));
 }
 
-inline void fill_mudnn_tensor(musaStream_t stream, void* ptr, DLDataType dtype,
-                              std::initializer_list<int64_t> shape, std::initializer_list<int64_t> stride,
-                              double value) {
+inline void fill_mudnn_tensor(musaStream_t                   stream,
+                              void*                          ptr,
+                              DLDataType                     dtype,
+                              std::initializer_list<int64_t> shape,
+                              std::initializer_list<int64_t> stride,
+                              double                         value) {
   musa::dnn::Handle handle;
   MATE_MUDNN_STATUS_CHECK(handle.SetStream(stream));
   auto tensor = make_mudnn_tensor(ptr, dtype, shape, stride);
   fill_mudnn_tensor(handle, tensor, dtype, value);
 }
 
-inline void fill_mudnn_tensor(musaStream_t stream, void* ptr, DLDataType dtype, tvm::ffi::ShapeView shape,
-                              tvm::ffi::ShapeView stride, double value) {
+inline void fill_mudnn_tensor(musaStream_t        stream,
+                              void*               ptr,
+                              DLDataType          dtype,
+                              tvm::ffi::ShapeView shape,
+                              tvm::ffi::ShapeView stride,
+                              double              value) {
   musa::dnn::Handle handle;
   MATE_MUDNN_STATUS_CHECK(handle.SetStream(stream));
   auto tensor = make_mudnn_tensor(ptr, dtype, shape, stride);
   fill_mudnn_tensor(handle, tensor, dtype, value);
-}
-
-inline void mudnn_internal_mem_free(void* ptr) {
-  if (ptr != nullptr) {
-    MATE_MUSA_RUNTIME_CHECK(musaFree(ptr));
-  }
 }
 
 inline musa::dnn::MemoryHandler mudnn_internal_mem_alloc(size_t size) {
-  void* data = nullptr;
-  if (size != 0) {
-    MATE_MUSA_RUNTIME_CHECK(musaMalloc(&data, size));
+  if (size == 0) {
+    return musa::dnn::MemoryHandler();
   }
-  return musa::dnn::MemoryHandler(data, mudnn_internal_mem_free);
+
+  TVM_FFI_ICHECK_LE(size, static_cast<size_t>(std::numeric_limits<int64_t>::max()))
+      << "muDNN workspace size exceeds int64_t range";
+
+  int device_id = 0;
+  MATE_MUSA_RUNTIME_CHECK(musaGetDevice(&device_id));
+
+  DLDevice device{kDLExtDev, device_id};
+  // muDNN expects an untyped workspace buffer. Keep the env-owned byte tensor
+  // alive through the deleter instead of falling back to raw device alloc/free.
+  tvm::ffi::Tensor workspace = tvm::ffi::Tensor::FromEnvAlloc(
+      TVMFFIEnvTensorAlloc, tvm::ffi::Shape{static_cast<int64_t>(size)}, dl_uint8, device);
+
+  return musa::dnn::MemoryHandler(workspace.data_ptr(), [workspace](void* ptr) { (void)ptr; });
 }
