@@ -77,12 +77,13 @@ from flash_mla import (
 - `get_mla_metadata(...)` follows the current upstream FlashMLA Python interface and returns `(FlashMLASchedMeta(), None)`.
 - The real scheduler tensors are initialized lazily on the first dense `flash_mla_with_kvcache(...)` call and cached inside `FlashMLASchedMeta`.
 - Reusing the same `FlashMLASchedMeta` requires the same decode configuration across calls.
+- `flash_mla_with_kvcache(...)` is the decode & dense prefill entry. The wrapper validates `FlashMLASchedMeta`, lazily materializes the real scheduler with `mate.flashmla.get_mla_metadata(...)`, and then forwards to `mate.flashmla.flash_mla_with_kvcache(...)`.
+- `flash_mla_sparse_fwd(...)` is the sparse MLA forward/prefill entry.
 
 ## Current Limitations
 
-- Only dense non-FP8 MLA decode is implemented today.
-- Sparse MLA decode and sparse MLA prefill keep their Python entry points for compatibility, but currently raise `NotImplementedError`.
-- Dense FP8 MLA is not supported.
+- Supported: Dense prefill, Dense non-FP8 MLA decode, Sparse MLA decode and sparse MLA prefill.
+- Not Suppoeted: Dense FP8 MLA decode.
 
 ## Notes
 

@@ -21,6 +21,7 @@ dynamic = ["version"]
 dependencies = [
     "torch>=2.7.0",
     "click>=8.0.0",
+    "tilelang_musa>=0.1.6",
 ]
 
 [tool.setuptools.dynamic]

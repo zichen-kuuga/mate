@@ -329,6 +329,8 @@ def test_mla_metadata_prealloc_return():
             None,
             meta,
             splits,
+            None,
+            None,
         )
     )
 

@@ -25,19 +25,19 @@ struct DecodingAttnImplMeta {
   int k_block_size;
 };
 
-template <int TILE_M = 128>
-DecodingAttnImplMeta get_attn_impl_meta(Arch                 arch,
-                                        int                  mp_count,
-                                        int                  num_q_tokens_per_head_k,
-                                        int                  h_k,
+DecodingAttnImplMeta get_attn_impl_meta(Arch                   arch,
+                                        int                    mp_count,
+                                        int                    num_q_tokens_per_head_k,
+                                        int                    h_k,
                                         ffi::Optional<int64_t> h_q,
-                                        bool                 is_fp8_kvcache,
-                                        bool                 is_sparse_attn) {
+                                        bool                   is_fp8_kvcache,
+                                        bool                   is_sparse_attn,
+                                        int                    tile_m = 128) {
   (void)h_q;
   if (arch.is_mp31()) {
     if (is_sparse_attn) {
       if (is_fp8_kvcache) {
-        TVM_FFI_ICHECK(false) << "Sparse FP8 MLA is not supported on MP31";
+        return {std::max(mp_count / h_k / mutlass::ceil_div(num_q_tokens_per_head_k, tile_m), 1), 5, 64};
       } else {
         TVM_FFI_ICHECK(false) << "Sparse BF16 MLA is not supported on MP31";
       }
@@ -45,7 +45,7 @@ DecodingAttnImplMeta get_attn_impl_meta(Arch                 arch,
       if (is_fp8_kvcache) {
         TVM_FFI_ICHECK(false) << "Dense FP8 MLA is not supported on MP31";
       } else {
-        return {std::max(mp_count / h_k / mutlass::ceil_div(num_q_tokens_per_head_k, TILE_M), 1), 5, 64};
+        return {std::max(mp_count / h_k / mutlass::ceil_div(num_q_tokens_per_head_k, tile_m), 1), 5, 64};
       }
     }
   } else {
@@ -103,9 +103,9 @@ void dispatch_mla_kernel(ffi::TensorView q_nope,
   auto stride_o      = make_stride(o_stride_num_heads, _1{}, make_stride(_0{}, o_stride_batch));
   auto stride_lse    = make_stride(_1{}, make_stride(lse_stride_num_heads, lse_stride_batch));
 
-  using StrideQ = decltype(stride_q_nope);
-  using StrideC = decltype(stride_ckv);
-  using StrideO = decltype(stride_o);
+  using StrideQ   = decltype(stride_q_nope);
+  using StrideC   = decltype(stride_ckv);
+  using StrideO   = decltype(stride_o);
   using StrideLse = decltype(stride_lse);
   using TileShape = Shape<_32, _64, Shape<_512, _64>>;
 
@@ -113,8 +113,8 @@ void dispatch_mla_kernel(ffi::TensorView q_nope,
                                mutlass::fmha::collective::CausalFusion<false, true>,
                                mutlass::fmha::collective::DefaultFusion>;
 
-  using CollectiveMainloop =
-      mutlass::fmha::collective::FmhaMlaMainloopTmeWarpSpecializedV2<Element, float, TileShape, StrideQ, StrideC, Fusion>;
+  using CollectiveMainloop = mutlass::fmha::collective::
+      FmhaMlaMainloopTmeWarpSpecializedV2<Element, float, TileShape, StrideQ, StrideC, Fusion>;
   using CollectiveEpilogue =
       mutlass::fmha::collective::FmhaFwdEpilogue<Element, float, Shape<_32, _512>, StrideO, StrideLse>;
   using MlaKernel = mutlass::fmha::kernel::MlaKernelTmeWarpSpecialized<CollectiveMainloop, CollectiveEpilogue>;
@@ -150,9 +150,9 @@ void dispatch_mla_kernel(ffi::TensorView q_nope,
       },
   };
 
-  musaStream_t           stream = get_stream(q_nope.device());
-  typename MlaKernel::Params params = MlaKernel::to_underlying_arguments(arguments);
-  int                    num_splits = 1;
+  musaStream_t               stream     = get_stream(q_nope.device());
+  typename MlaKernel::Params params     = MlaKernel::to_underlying_arguments(arguments);
+  int                        num_splits = 1;
 
   dim3 grid_dim{static_cast<uint32_t>(ceil_div(head_num_q * seqlen_q, get<0>(TileShape{}))),
                 static_cast<uint32_t>(num_splits),
@@ -213,7 +213,8 @@ void mla(ffi::TensorView q_nope,
 
   const DLDataType q_type = q_nope.dtype();
   TVM_FFI_ICHECK(is_bf16_or_fp16_dtype(q_type)) << "mla only supports fp16 and bf16";
-  TVM_FFI_ICHECK(dtype_equal(q_pe.dtype(), q_type) && dtype_equal(ckv.dtype(), q_type) && dtype_equal(kpe.dtype(), q_type))
+  TVM_FFI_ICHECK(dtype_equal(q_pe.dtype(), q_type) && dtype_equal(ckv.dtype(), q_type) &&
+                 dtype_equal(kpe.dtype(), q_type))
       << "all input tensors must have the same dtype";
   CHECK_INPUT_TYPE(page_table, dl_int32);
   CHECK_INPUT_TYPE(kv_len, dl_int32);
@@ -253,37 +254,37 @@ void mla(ffi::TensorView q_nope,
 
   ffi::MUSADeviceGuard device_guard(q_nope.device().device_id);
 
-#define LAUNCH_KERNEL(QKV_TYPE, OUT_TYPE, IS_CAUSAL)                         \
-  [&] {                                                                      \
-    dispatch_mla_kernel<QKV_TYPE, OUT_TYPE, IS_CAUSAL>(q_nope,               \
-                                                       q_pe,                 \
-                                                       ckv,                  \
-                                                       kpe,                  \
-                                                       out,                  \
-                                                       lse,                  \
-                                                       page_table,           \
-                                                       kv_len,               \
-                                                       static_cast<float>(sm_scale), \
-                                                       batch,                \
-                                                       page_count,           \
-                                                       page_size,            \
-                                                       head_num_q,           \
-                                                       head_dim_ckv,         \
-                                                       head_dim_kpe,         \
-                                                       seqlen_q,             \
-                                                       q_nope.stride(0),     \
-                                                       q_nope.stride(2),     \
-                                                       q_pe.stride(0),       \
-                                                       q_pe.stride(2),       \
-                                                       ckv.stride(0),        \
-                                                       ckv.stride(1),        \
-                                                       kpe.stride(0),        \
-                                                       kpe.stride(1),        \
+#define LAUNCH_KERNEL(QKV_TYPE, OUT_TYPE, IS_CAUSAL)                                               \
+  [&] {                                                                                            \
+    dispatch_mla_kernel<QKV_TYPE, OUT_TYPE, IS_CAUSAL>(q_nope,                                     \
+                                                       q_pe,                                       \
+                                                       ckv,                                        \
+                                                       kpe,                                        \
+                                                       out,                                        \
+                                                       lse,                                        \
+                                                       page_table,                                 \
+                                                       kv_len,                                     \
+                                                       static_cast<float>(sm_scale),               \
+                                                       batch,                                      \
+                                                       page_count,                                 \
+                                                       page_size,                                  \
+                                                       head_num_q,                                 \
+                                                       head_dim_ckv,                               \
+                                                       head_dim_kpe,                               \
+                                                       seqlen_q,                                   \
+                                                       q_nope.stride(0),                           \
+                                                       q_nope.stride(2),                           \
+                                                       q_pe.stride(0),                             \
+                                                       q_pe.stride(2),                             \
+                                                       ckv.stride(0),                              \
+                                                       ckv.stride(1),                              \
+                                                       kpe.stride(0),                              \
+                                                       kpe.stride(1),                              \
                                                        static_cast<int32_t>(page_table.stride(0)), \
-                                                       out.stride(0),        \
-                                                       out.stride(2),        \
-                                                       static_cast<int32_t>(lse.stride(0)), \
-                                                       static_cast<int32_t>(lse.stride(2))); \
+                                                       out.stride(0),                              \
+                                                       out.stride(2),                              \
+                                                       static_cast<int32_t>(lse.stride(0)),        \
+                                                       static_cast<int32_t>(lse.stride(2)));       \
   }()
 
   if (dtype_equal(q_type, dl_float16)) {
@@ -343,7 +344,8 @@ void mla_with_kvcache(ffi::TensorView                q_latent,
 
   const DLDataType q_type = q_latent.dtype();
   TVM_FFI_ICHECK(is_bf16_or_fp16_dtype(q_type)) << "mla only supports fp16 and bf16";
-  TVM_FFI_ICHECK(dtype_equal(q_rope.dtype(), q_type) && dtype_equal(ckv.dtype(), q_type) && dtype_equal(kpe.dtype(), q_type))
+  TVM_FFI_ICHECK(dtype_equal(q_rope.dtype(), q_type) && dtype_equal(ckv.dtype(), q_type) &&
+                 dtype_equal(kpe.dtype(), q_type))
       << "input tensor dtypes must match";
 
   CHECK_CONTIGUOUS(seqlens_k);
@@ -364,17 +366,17 @@ void mla_with_kvcache(ffi::TensorView                q_latent,
     CHECK_DEVICE(q_latent, cu_seqlens_q.value());
   }
 
-  const int batch_size      = !is_varlen_q ? static_cast<int>(q_latent.size(0))
-                                           : static_cast<int>(cu_seqlens_q.value().size(0) - 1);
-  const int seqlen_q        = !is_varlen_q ? static_cast<int>(q_latent.size(1)) : static_cast<int>(max_seqlen_q.value());
-  const int total_q         = !is_varlen_q ? static_cast<int>(q_latent.size(0) * q_latent.size(1))
-                                           : static_cast<int>(q_latent.size(0));
-  const int num_heads_q     = static_cast<int>(q_latent.size(-2));
-  const int head_dim_latent = static_cast<int>(q_latent.size(-1));
-  const int head_dim_rope   = static_cast<int>(q_rope.size(-1));
-  const int num_blocks      = static_cast<int>(ckv.size(0));
-  const int page_size       = static_cast<int>(ckv.size(1));
-  constexpr int num_heads_k = 1;
+  const int batch_size =
+      !is_varlen_q ? static_cast<int>(q_latent.size(0)) : static_cast<int>(cu_seqlens_q.value().size(0) - 1);
+  const int seqlen_q = !is_varlen_q ? static_cast<int>(q_latent.size(1)) : static_cast<int>(max_seqlen_q.value());
+  const int total_q =
+      !is_varlen_q ? static_cast<int>(q_latent.size(0) * q_latent.size(1)) : static_cast<int>(q_latent.size(0));
+  const int     num_heads_q     = static_cast<int>(q_latent.size(-2));
+  const int     head_dim_latent = static_cast<int>(q_latent.size(-1));
+  const int     head_dim_rope   = static_cast<int>(q_rope.size(-1));
+  const int     num_blocks      = static_cast<int>(ckv.size(0));
+  const int     page_size       = static_cast<int>(ckv.size(1));
+  constexpr int num_heads_k     = 1;
 
   if (!is_varlen_q) {
     expect_shape(q_latent, {batch_size, seqlen_q, num_heads_q, head_dim_latent}, "q_latent");
@@ -420,9 +422,10 @@ void mla_with_kvcache(ffi::TensorView                q_latent,
         << "non-contiguous q_latent layout is not representable for mla_with_kvcache; materialize q first";
     TVM_FFI_ICHECK_EQ(q_rope.stride(1), num_heads_q * q_rope.stride(2))
         << "non-contiguous q_rope layout is not representable for mla_with_kvcache; materialize q first";
-    q_latent_flattened.emplace(q_latent,
-                               ffi::Shape{batch_size, q_seq_per_hk, num_heads_k, head_dim_latent},
-                               ffi::Shape{q_latent.stride(0), q_latent.stride(2), q_latent.stride(2), q_latent.stride(3)});
+    q_latent_flattened.emplace(
+        q_latent,
+        ffi::Shape{batch_size, q_seq_per_hk, num_heads_k, head_dim_latent},
+        ffi::Shape{q_latent.stride(0), q_latent.stride(2), q_latent.stride(2), q_latent.stride(3)});
     q_rope_flattened.emplace(q_rope,
                              ffi::Shape{batch_size, q_seq_per_hk, num_heads_k, head_dim_rope},
                              ffi::Shape{q_rope.stride(0), q_rope.stride(2), q_rope.stride(2), q_rope.stride(3)});
@@ -441,7 +444,7 @@ void mla_with_kvcache(ffi::TensorView                q_latent,
 
   std::optional<StridedTensorView> out_view;
   std::optional<StridedTensorView> softmax_lse_view;
-  ffi::TensorView                  out_work = out;
+  ffi::TensorView                  out_work         = out;
   ffi::TensorView                  softmax_lse_work = softmax_lse;
   if (!is_varlen_q) {
     expect_shape(out, {batch_size, seqlen_q, num_heads_q, head_dim_latent}, "out");
@@ -456,7 +459,7 @@ void mla_with_kvcache(ffi::TensorView                q_latent,
     softmax_lse_view.emplace(softmax_lse,
                              ffi::Shape{batch_size, num_heads_k, q_seq_per_hk},
                              ffi::Shape{softmax_lse.stride(0), softmax_lse.stride(0), 1});
-    out_work = out_view->view;
+    out_work         = out_view->view;
     softmax_lse_work = softmax_lse_view->view;
   } else {
     expect_shape(out, {total_q, num_heads_q, head_dim_latent}, "out");
@@ -464,10 +467,11 @@ void mla_with_kvcache(ffi::TensorView                q_latent,
     out_view.emplace(out,
                      ffi::Shape{total_q, heads_ratio, num_heads_k, head_dim_latent},
                      ffi::Shape{out.stride(0), out.stride(1), out.stride(1), out.stride(2)});
-    softmax_lse_view.emplace(softmax_lse,
-                             ffi::Shape{num_heads_k, heads_ratio, total_q},
-                             ffi::Shape{softmax_lse.size(0) * softmax_lse.stride(0), softmax_lse.stride(0), softmax_lse.stride(1)});
-    out_work = out_view->view;
+    softmax_lse_view.emplace(
+        softmax_lse,
+        ffi::Shape{num_heads_k, heads_ratio, total_q},
+        ffi::Shape{softmax_lse.size(0) * softmax_lse.stride(0), softmax_lse.stride(0), softmax_lse.stride(1)});
+    out_work         = out_view->view;
     softmax_lse_work = softmax_lse_view->view;
   }
 
@@ -480,22 +484,25 @@ void mla_with_kvcache(ffi::TensorView                q_latent,
                    dl_float32,
                    q_latent.device());
 
-  auto stride_q_latent = !is_varlen_q
-                             ? make_stride(q_latent_work.stride(1), _1{}, make_stride(_0{}, static_cast<int>(q_latent_work.stride(0))))
-                             : make_stride(q_latent_work.stride(1), _1{}, make_stride(_0{}, 0));
+  auto stride_q_latent =
+      !is_varlen_q
+          ? make_stride(q_latent_work.stride(1), _1{}, make_stride(_0{}, static_cast<int>(q_latent_work.stride(0))))
+          : make_stride(q_latent_work.stride(1), _1{}, make_stride(_0{}, 0));
   auto stride_q_rope =
-      !is_varlen_q ? make_stride(q_rope_work.stride(1), _1{}, make_stride(_0{}, static_cast<int>(q_rope_work.stride(0))))
-                   : make_stride(q_rope_work.stride(1), _1{}, make_stride(_0{}, 0));
+      !is_varlen_q
+          ? make_stride(q_rope_work.stride(1), _1{}, make_stride(_0{}, static_cast<int>(q_rope_work.stride(0))))
+          : make_stride(q_rope_work.stride(1), _1{}, make_stride(_0{}, 0));
   auto stride_ckv = make_stride(ckv.stride(1), _1{}, make_stride(_0{}, ckv.stride(0)));
   auto stride_kpe = make_stride(kpe.stride(1), _1{}, make_stride(_0{}, kpe.stride(0)));
   auto stride_pt  = make_stride(static_cast<int>(block_table.stride(0)), _1{});
 
-  auto stride_out = !is_varlen_q ? make_stride(out_work.stride(2), _1{}, make_stride(_0{}, static_cast<int>(out_work.stride(0))))
-                                 : make_stride(out_work.stride(2), _1{}, make_stride(_0{}, 0));
-  auto stride_lse = !is_varlen_q
-                        ? make_stride(_1{}, make_stride(static_cast<int>(softmax_lse_work.stride(1)),
-                                                        static_cast<int>(softmax_lse_work.stride(0))))
-                        : make_stride(_1{}, make_stride(static_cast<int>(softmax_lse_work.stride(0)), 0));
+  auto stride_out = !is_varlen_q
+                        ? make_stride(out_work.stride(2), _1{}, make_stride(_0{}, static_cast<int>(out_work.stride(0))))
+                        : make_stride(out_work.stride(2), _1{}, make_stride(_0{}, 0));
+  auto stride_lse = !is_varlen_q ? make_stride(_1{},
+                                               make_stride(static_cast<int>(softmax_lse_work.stride(1)),
+                                                           static_cast<int>(softmax_lse_work.stride(0))))
+                                 : make_stride(_1{}, make_stride(static_cast<int>(softmax_lse_work.stride(0)), 0));
 
   auto run_mla = [&](auto element_type, auto use_trival_scheduler, auto causal, auto varlen_q) {
     static constexpr bool UseTrivalScheduler = decltype(use_trival_scheduler)::value;
@@ -509,11 +516,11 @@ void mla_with_kvcache(ffi::TensorView                q_latent,
     using Element   = decltype(element_type);
     using TileShape = Shape<_128, _64, Shape<_512, _64>>;
 
-    using Fusion = conditional_t<Causal,
-                                 mutlass::fmha::collective::CausalFusion<false, true>,
-                                 mutlass::fmha::collective::DefaultFusion>;
-    using CollectiveMainloop =
-        mate::flash_mla::FmhaMlaMainloopTmeWarpSpecialized<Element, float, TileShape, StrideQ, StrideC, Fusion, VarlenQ>;
+    using Fusion             = conditional_t<Causal,
+                                             mutlass::fmha::collective::CausalFusion<false, true>,
+                                             mutlass::fmha::collective::DefaultFusion>;
+    using CollectiveMainloop = mate::flash_mla::
+        FmhaMlaMainloopTmeWarpSpecialized<Element, float, TileShape, StrideQ, StrideC, Fusion, VarlenQ>;
     using CollectiveEpilogue =
         mate::flash_mla::MlaFwdEpilogue<Element, float, Shape<_32, _512>, StrideO, StrideLse, VarlenQ>;
     using TileScheduler = mate::flash_mla::FlashMlaTileScheduler<UseTrivalScheduler>;
@@ -521,7 +528,7 @@ void mla_with_kvcache(ffi::TensorView                q_latent,
         mate::flash_mla::MlaKernelTmeWarpSpecialized<CollectiveMainloop, CollectiveEpilogue, TileScheduler>;
 
     typename MlaKernel::ProblemShape problem_shape;
-    auto problem_size = make_shape(seqlen_q,
+    auto                             problem_size = make_shape(seqlen_q,
                                    page_size,
                                    make_shape(head_dim_latent, head_dim_rope),
                                    num_heads_q,
@@ -530,10 +537,10 @@ void mla_with_kvcache(ffi::TensorView                q_latent,
                                    total_q,
                                    seqlen_q);
 
-    get<0>(problem_shape) =
-        mutlass::fmha::collective::VariableLength{!is_varlen_q ? static_cast<int>(get<0>(problem_size)) : total_q,
-                                                  static_cast<int>(seqlen_q),
-                                                  !is_varlen_q ? nullptr : static_cast<int32_t*>(cu_seqlens_q.value().data_ptr())};
+    get<0>(problem_shape) = mutlass::fmha::collective::VariableLength{
+        !is_varlen_q ? static_cast<int>(get<0>(problem_size)) : total_q,
+        static_cast<int>(seqlen_q),
+        !is_varlen_q ? nullptr : static_cast<int32_t*>(cu_seqlens_q.value().data_ptr())};
     get<1>(problem_shape) = get<1>(problem_size);
     get<2>(problem_shape) = get<2>(problem_size);
     get<3>(problem_shape) = get<3>(problem_size);
@@ -684,51 +691,68 @@ void mla_with_kvcache(ffi::TensorView                q_latent,
   MATE_MUSA_RUNTIME_CHECK(musaGetLastError());
 }
 
-MetadataResult get_mla_decoding_metadata_impl(ffi::TensorView                seqlens_k,
+MetadataResult get_mla_decoding_metadata_impl(ffi::Optional<ffi::TensorView> seqlens_k,
                                               int64_t                        num_q_tokens_per_head_k,
                                               int64_t                        h_k,
                                               ffi::Optional<int64_t>         h_q,
                                               bool                           is_fp8_kvcache,
                                               ffi::Optional<int64_t>         topk,
                                               ffi::Optional<ffi::TensorView> tile_scheduler_metadata_opt,
-                                              ffi::Optional<ffi::TensorView> num_splits_opt) {
-  const bool is_sparse_attn = topk.has_value();
-  CHECK_MUSA(seqlens_k);
-  CHECK_CONTIGUOUS(seqlens_k);
-  CHECK_INPUT_TYPE(seqlens_k, dl_int32);
-  if (is_sparse_attn) {
-    CHECK_HAS_VALUE_WITH_MSG(h_q, "num_heads_q must be provided when topk is provided");
-  }
+                                              ffi::Optional<ffi::TensorView> num_splits_opt,
+                                              ffi::Optional<ffi::TensorView> q,
+                                              ffi::Optional<int64_t>         bs) {
+  FFI_CHECK(seqlens_k.has_value() || q.has_value(), "seqlens_k or q must be provided");
 
-  ffi::MUSADeviceGuard device_guard(seqlens_k.device().device_id);
+  auto                 tensor_device = seqlens_k.has_value() ? seqlens_k.value().device() : q.value().device();
+  auto                 device_id     = tensor_device.device_id;
+  ffi::MUSADeviceGuard device_guard(device_id);
 
-  const int batch_size = static_cast<int>(seqlens_k.size(0));
   musaDeviceProp dprops{};
-  MATE_MUSA_RUNTIME_CHECK(musaGetDeviceProperties(&dprops, seqlens_k.device().device_id));
+  MATE_MUSA_RUNTIME_CHECK(musaGetDeviceProperties(&dprops, device_id));
   const int mp_count = dprops.multiProcessorCount;
   Arch      arch     = {dprops.major, dprops.minor};
   TVM_FFI_ICHECK(arch.is_mp31()) << "Only MP31 is supported";
 
-  DecodingAttnImplMeta attn_impl_meta =
-      get_attn_impl_meta(arch, mp_count, static_cast<int>(num_q_tokens_per_head_k), static_cast<int>(h_k), h_q,
-                         is_fp8_kvcache, is_sparse_attn);
+  const int batch_size = static_cast<int>(
+      bs.has_value() ? bs.value() : (seqlens_k.has_value() ? seqlens_k.value().size(0) : q.value().size(0)));
+  const bool is_sparse_attn = topk.has_value();
 
-  ffi::Tensor tile_scheduler_metadata_storage;
-  ffi::Tensor num_splits_storage;
+  if (is_sparse_attn) {
+    CHECK_HAS_VALUE_WITH_MSG(h_q, "num_heads_q must be provided when topk is provided");
+  } else {
+    CHECK_HAS_VALUE_WITH_MSG(seqlens_k, "seqlens_k must be provided when topk is not provided");
+    CHECK_MUSA(seqlens_k.value());
+    CHECK_CONTIGUOUS(seqlens_k.value());
+    CHECK_INPUT_TYPE(seqlens_k.value(), dl_int32);
+  }
+
+  const int            tile_m         = is_sparse_attn ? 64 : 128;
+  DecodingAttnImplMeta attn_impl_meta = get_attn_impl_meta(arch,
+                                                           mp_count,
+                                                           static_cast<int>(num_q_tokens_per_head_k),
+                                                           static_cast<int>(h_k),
+                                                           h_q,
+                                                           is_fp8_kvcache,
+                                                           is_sparse_attn,
+                                                           tile_m);
+
+  ffi::Tensor     tile_scheduler_metadata_storage;
+  ffi::Tensor     num_splits_storage;
   ffi::TensorView tile_scheduler_metadata =
       tile_scheduler_metadata_opt.has_value()
           ? tile_scheduler_metadata_opt.value()
           : ffi::TensorView(tile_scheduler_metadata_storage = alloc_tensor(
                                 ffi::Shape{attn_impl_meta.num_mp_parts, mate::flash_mla::TileSchedulerMetaDataSize},
                                 dl_int32,
-                                seqlens_k.device()));
+                                tensor_device));
   ffi::TensorView num_splits =
       num_splits_opt.has_value()
           ? num_splits_opt.value()
-          : ffi::TensorView(num_splits_storage = alloc_tensor(ffi::Shape{batch_size + 1}, dl_int32, seqlens_k.device()));
+          : ffi::TensorView(num_splits_storage = alloc_tensor(ffi::Shape{batch_size + 1}, dl_int32, tensor_device));
 
-  CHECK_DEVICE(tile_scheduler_metadata, seqlens_k);
-  CHECK_DEVICE(num_splits, seqlens_k);
+  ffi::TensorView device_cmp_tensor = seqlens_k.has_value() ? seqlens_k.value() : q.value();
+  CHECK_DEVICE(tile_scheduler_metadata, device_cmp_tensor);
+  CHECK_DEVICE(num_splits, device_cmp_tensor);
   CHECK_CONTIGUOUS(tile_scheduler_metadata);
   CHECK_CONTIGUOUS(num_splits);
   CHECK_INPUT_TYPE(tile_scheduler_metadata, dl_int32);
@@ -739,7 +763,7 @@ MetadataResult get_mla_decoding_metadata_impl(ffi::TensorView                seq
   expect_shape(num_splits, {batch_size + 1}, "num_splits");
 
   mate::flash_mla::GetDecodingMetadataParams params = {};
-  params.seqlens_k_ptr               = static_cast<int32_t*>(seqlens_k.data_ptr());
+  params.seqlens_k_ptr = seqlens_k.has_value() ? static_cast<int32_t*>(seqlens_k.value().data_ptr()) : nullptr;
   params.tile_scheduler_metadata_ptr = static_cast<int32_t*>(tile_scheduler_metadata.data_ptr());
   params.num_splits_ptr              = static_cast<int32_t*>(num_splits.data_ptr());
   params.batch_size                  = batch_size;
@@ -747,29 +771,35 @@ MetadataResult get_mla_decoding_metadata_impl(ffi::TensorView                seq
   params.fixed_overhead_num_blocks   = attn_impl_meta.fixed_overhead_num_blocks;
   params.num_mp_parts                = attn_impl_meta.num_mp_parts;
   params.topk                        = is_sparse_attn ? static_cast<int>(topk.value()) : -1;
-  run_get_mla_metadata_kernel(params, get_stream(seqlens_k.device()));
+  run_get_mla_metadata_kernel(params,
+                              get_stream(seqlens_k.has_value() ? seqlens_k.value().device() : q.value().device()));
 
   return {tile_scheduler_metadata_storage, num_splits_storage, tile_scheduler_metadata, num_splits};
 }
 
-ffi::Array<ffi::Any> get_mla_decoding_metadata(ffi::TensorView                seqlens_k,
+ffi::Array<ffi::Any> get_mla_decoding_metadata(ffi::Optional<ffi::TensorView> seqlens_k,
                                                int64_t                        num_q_tokens_per_head_k,
                                                int64_t                        h_k,
                                                ffi::Optional<int64_t>         h_q,
                                                bool                           is_fp8_kvcache,
                                                ffi::Optional<int64_t>         topk,
                                                ffi::Optional<ffi::Tensor>     tile_scheduler_metadata,
-                                               ffi::Optional<ffi::Tensor>     num_splits) {
+                                               ffi::Optional<ffi::Tensor>     num_splits,
+                                               ffi::Optional<ffi::TensorView> q,
+                                               ffi::Optional<int64_t>         bs) {
   TVM_FFI_ICHECK(tile_scheduler_metadata.has_value() == num_splits.has_value())
       << "tile_scheduler_metadata and num_splits must be both provided or both omitted";
+
   ffi::Optional<ffi::TensorView> tile_scheduler_metadata_view;
   ffi::Optional<ffi::TensorView> num_splits_view;
+
   if (tile_scheduler_metadata.has_value()) {
     const ffi::Tensor& tile_scheduler_metadata_tensor = tile_scheduler_metadata.value();
     const ffi::Tensor& num_splits_tensor              = num_splits.value();
-    tile_scheduler_metadata_view = ffi::TensorView(tile_scheduler_metadata_tensor);
-    num_splits_view              = ffi::TensorView(num_splits_tensor);
+    tile_scheduler_metadata_view                      = ffi::TensorView(tile_scheduler_metadata_tensor);
+    num_splits_view                                   = ffi::TensorView(num_splits_tensor);
   }
+
   auto result = get_mla_decoding_metadata_impl(seqlens_k,
                                                num_q_tokens_per_head_k,
                                                h_k,
@@ -777,10 +807,14 @@ ffi::Array<ffi::Any> get_mla_decoding_metadata(ffi::TensorView                se
                                                is_fp8_kvcache,
                                                topk,
                                                tile_scheduler_metadata_view,
-                                               num_splits_view);
+                                               num_splits_view,
+                                               q,
+                                               bs);
+
   ffi::Tensor tile_scheduler_metadata_result =
       tile_scheduler_metadata.has_value() ? tile_scheduler_metadata.value() : result.tile_scheduler_metadata_storage;
   ffi::Tensor num_splits_result = num_splits.has_value() ? num_splits.value() : result.num_splits_storage;
+
   return ffi::Array<ffi::Any>{ffi::Any(tile_scheduler_metadata_result), ffi::Any(num_splits_result)};
 }
 
@@ -798,10 +832,10 @@ void dispatch_mla_impl_for_fa_interface(ffi::TensorView                q_nope,
                                         ffi::TensorView                softmax_lse,
                                         ffi::Optional<ffi::TensorView> workspace,
                                         bool                           is_inited) {
-  const int  num_heads_q = static_cast<int>(q_nope.size(-2));
-  const bool is_varlen_q = cu_seqlens_q.has_value();
-  const int  seqlen_q    = !is_varlen_q ? static_cast<int>(q_nope.size(1)) : static_cast<int>(max_seqlen_q.value());
-  const int  num_heads_k = ckv.dim() == 4 ? static_cast<int>(ckv.size(-2)) : 1;
+  const int  num_heads_q  = static_cast<int>(q_nope.size(-2));
+  const bool is_varlen_q  = cu_seqlens_q.has_value();
+  const int  seqlen_q     = !is_varlen_q ? static_cast<int>(q_nope.size(1)) : static_cast<int>(max_seqlen_q.value());
+  const int  num_heads_k  = ckv.dim() == 4 ? static_cast<int>(ckv.size(-2)) : 1;
   const int  q_seq_per_hk = seqlen_q * num_heads_q / num_heads_k;
   const int  batch_size   = static_cast<int>(seqlens_k.size(0));
 
@@ -818,9 +852,13 @@ void dispatch_mla_impl_for_fa_interface(ffi::TensorView                q_nope,
 
   musaDeviceProp dprops{};
   MATE_MUSA_RUNTIME_CHECK(musaGetDeviceProperties(&dprops, q_nope.device().device_id));
-  DecodingAttnImplMeta attn_impl_meta =
-      get_attn_impl_meta({dprops.major, dprops.minor}, dprops.multiProcessorCount, q_seq_per_hk, num_heads_k,
-                         ffi::Optional<int64_t>(), false, false);
+  DecodingAttnImplMeta attn_impl_meta = get_attn_impl_meta({dprops.major, dprops.minor},
+                                                           dprops.multiProcessorCount,
+                                                           q_seq_per_hk,
+                                                           num_heads_k,
+                                                           ffi::Optional<int64_t>(),
+                                                           false,
+                                                           false);
 
   const int64_t metadata_bytes =
       static_cast<int64_t>(attn_impl_meta.num_mp_parts) * mate::flash_mla::TileSchedulerMetaDataSize * sizeof(int32_t);
@@ -828,15 +866,13 @@ void dispatch_mla_impl_for_fa_interface(ffi::TensorView                q_nope,
   TVM_FFI_ICHECK_GE(workspace.value().numel(), metadata_bytes + num_splits_bytes)
       << "workspace is too small for MLA scheduler metadata";
 
-  StridedTensorView tile_scheduler_metadata_view(workspace.value(),
-                                                 ffi::Shape{attn_impl_meta.num_mp_parts, mate::flash_mla::TileSchedulerMetaDataSize},
-                                                 ffi::Shape{mate::flash_mla::TileSchedulerMetaDataSize, 1},
-                                                 dl_int32);
-  StridedTensorView num_splits_view(workspace.value(),
-                                    ffi::Shape{batch_size + 1},
-                                    ffi::Shape{1},
-                                    dl_int32,
-                                    ffi::Optional<int64_t>(metadata_bytes));
+  StridedTensorView tile_scheduler_metadata_view(
+      workspace.value(),
+      ffi::Shape{attn_impl_meta.num_mp_parts, mate::flash_mla::TileSchedulerMetaDataSize},
+      ffi::Shape{mate::flash_mla::TileSchedulerMetaDataSize, 1},
+      dl_int32);
+  StridedTensorView num_splits_view(
+      workspace.value(), ffi::Shape{batch_size + 1}, ffi::Shape{1}, dl_int32, ffi::Optional<int64_t>(metadata_bytes));
 
   if (!is_inited) {
     (void)get_mla_decoding_metadata_impl(seqlens_k,
@@ -846,7 +882,9 @@ void dispatch_mla_impl_for_fa_interface(ffi::TensorView                q_nope,
                                          false,
                                          ffi::Optional<int64_t>(),
                                          tile_scheduler_metadata_view.view,
-                                         num_splits_view.view);
+                                         num_splits_view.view,
+                                         ffi::Optional<ffi::TensorView>(),
+                                         ffi::Optional<int64_t>());
   }
 
   if (num_heads_q == 128) {

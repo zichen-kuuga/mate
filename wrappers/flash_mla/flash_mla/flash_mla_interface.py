@@ -8,12 +8,6 @@ import torch
 import mate
 
 
-_UNSUPPORTED_MSG = (
-    "The MATE flash_mla wrapper currently supports only dense non-FP8 MLA decode. "
-    "Sparse / FP8 entry points are kept for API compatibility only."
-)
-
-
 @dataclass
 class FlashMLASchedMeta:
     """Tile scheduler metadata container compatible with FlashMLA."""
@@ -148,19 +142,14 @@ def flash_mla_with_kvcache(
         softmax_scale = q.shape[-1] ** (-0.5)
 
     if (
-        indices is not None
-        or is_fp8_kvcache
-        or attn_sink is not None
+        attn_sink is not None
         or extra_k_cache is not None
         or extra_indices_in_kvcache is not None
         or topk_length is not None
         or extra_topk_length is not None
     ):
-        raise NotImplementedError(_UNSUPPORTED_MSG)
-
-    if block_table is None or cache_seqlens is None:
-        raise AssertionError(
-            "block_table and cache_seqlens must be provided when dense attention is used."
+        raise NotImplementedError(
+            "Unsupported attn_sink, extra_k_cache, extra_indices_in_kvcache, topk_length, extra_topk_length"
         )
 
     _check_sched_meta(
@@ -183,6 +172,7 @@ def flash_mla_with_kvcache(
             num_heads_q=q.shape[2],
             is_fp8_kvcache=is_fp8_kvcache,
             topk=topk,
+            q=q,
         )
         sched_meta.tile_scheduler_metadata = new_tile_scheduler_metadata
         sched_meta.num_splits = new_num_splits
@@ -211,5 +201,12 @@ def flash_mla_sparse_fwd(
     attn_sink: Optional[torch.Tensor] = None,
     topk_length: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    del q, kv, indices, sm_scale, d_v, attn_sink, topk_length
-    raise NotImplementedError(_UNSUPPORTED_MSG)
+    return mate.flashmla.flash_mla_sparse_fwd(
+        q=q,
+        kv=kv,
+        indices=indices,
+        sm_scale=sm_scale,
+        d_v=d_v,
+        attn_sink=attn_sink,
+        topk_length=topk_length,
+    )
