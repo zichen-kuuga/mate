@@ -16,6 +16,7 @@ from .fmha_utils import (
     get_fmha_template,
 )
 
+
 def _fmha_get_metadata_encode(config: Mapping[str, object]) -> str:
     name_list = ["fmha_get_metadata"]
     head_ratio = config["head_ratio"]
@@ -315,6 +316,8 @@ def _fmha_get_metadata(
     )
 
     packgqa = enable_packgqa if packgqa is None else packgqa
+    # num_warps = 1 << (math.ceil(batch_size / 31) - 1).bit_length()
+    num_warps = min(math.ceil(batch_size / 31), 32)
     constexpr_dict = {
         "has_cu_seqlens_q": cu_seqlens_q is not None,
         "has_cu_seqlens_k": cu_seqlens_k is not None,
@@ -326,7 +329,7 @@ def _fmha_get_metadata(
         "is_packgqa": packgqa,
         "head_ratio": qhead_per_kvhead,
         "sort": True,
-        "num_warps": math.ceil(batch_size / 31),
+        "num_warps": num_warps,
     }
 
     dispatch_name, mod = _fmha_metadata_module(constexpr_dict)
