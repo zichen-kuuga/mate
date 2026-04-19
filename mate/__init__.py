@@ -30,6 +30,7 @@ _LAZY_SUBMODULES = {
     "gdn_prefill",
     "gemm",
     "mha_interface",
+    "sage_attention_interface",
     "testing",
     "version",
 }
@@ -43,6 +44,8 @@ _LAZY_ATTR_MODULES = {
     "gated_delta_rule_decode": "gdn_decode",
     "gdn_prefill": "gdn_prefill",
     "moe_fused_gate": "moe_fused_gate",
+    "sage_attn_quantized": "sage_attention_interface",
+    "sage_attn_quantized_with_kvcache": "sage_attention_interface",
 }
 
 __all__ = [
@@ -64,6 +67,9 @@ __all__ = [
     "mate_api",
     "mha_interface",
     "moe_fused_gate",
+    "sage_attn_quantized",
+    "sage_attn_quantized_with_kvcache",
+    "sage_attention_interface",
     "testing",
     "version",
     "__version__",

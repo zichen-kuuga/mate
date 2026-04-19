@@ -21,7 +21,6 @@ dynamic = ["version"]
 dependencies = [
     "torch>=2.7.0",
     "click>=8.0.0",
-    "tilelang_musa>=0.1.6",
 ]
 
 [tool.setuptools.dynamic]
@@ -60,6 +59,9 @@ ignore = [
     "F821",
 ]
 
+[tool.pytest.ini_options]
+pythonpath = ["wrappers/sage-attention"]
+
 [tool.setuptools.packages.find]
 where=["."]
 include=["mate*"]
@@ -80,6 +82,7 @@ cli = ["safetensors>=0.4.0"]
 dev = [
     "safetensors>=0.4.0",
     "pytest>=7.0.0",
+    "triton",
 ]
 
 [project.urls]

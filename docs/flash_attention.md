@@ -1,6 +1,6 @@
 # FlashAttention3 Forward Compatibility
 
-This document is a quick reference for the current FlashAttention-compatible **forward** coverage provided by MATE on MUSA.
+This document is a quick reference for the current FlashAttention-3-compatible **forward** coverage provided by MATE on MUSA.
 
 ## At a Glance
 
@@ -37,4 +37,4 @@ This document is a quick reference for the current FlashAttention-compatible **f
 
 - This page summarizes the compatibility surface, not every internal kernel detail.
 - The statement `Any headdim <= 512` refers to the supported forward-path head-dimension range.
-- For wrapper-level usage, see [../wrappers/flash-attention/README.md](../wrappers/flash-attention/README.md).
+- For wrapper-level usage, see the `flash_attn_3` wrapper at [../wrappers/flash-attention/README.md](../wrappers/flash-attention/README.md).

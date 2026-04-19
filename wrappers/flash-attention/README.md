@@ -4,7 +4,7 @@
 
 ## Overview
 
-This wrapper is intended for projects that already target FlashAttention-3 style Python APIs and want to run on MUSA through MATE with smaller integration changes.
+This wrapper is intended for projects that already target FlashAttention-3 style Python APIs and want to run on MUSA through MATE with smaller integration changes. The current compatibility target is the `flash_attn_3` interface surface.
 
 - Package name: `flash_attn_3`
 - Public import path: `flash_attn_interface`
@@ -166,7 +166,7 @@ pytest tests/test_flash_attn.py tests/test_interface_unit.py
 
 ## Notes
 
-- This wrapper follows the FlashAttention-3 style Python package layout, but execution is provided by MATE on MUSA
+- This wrapper follows the FlashAttention-3 style Python package layout, and the current compatibility target is `flash_attn_3`
 - The `flash_attn` top-level package is intentionally not shipped, so Transformers FA2 / FA4 package checks keep failing
 - Actual feature coverage is documented in [../../docs/flash_attention.md](../../docs/flash_attention.md)
 - For the authoritative operator behavior, refer to the corresponding MATE APIs under `mate.mha_interface`

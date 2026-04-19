@@ -10,6 +10,7 @@ from mate.jit.deep_gemm_attention import gen_deep_gemm_attention_aot
 from mate.jit.gemm_ops import gen_gemm_ops_aot
 from mate.jit.mla_ops import gen_mla_ops_aot
 from mate.jit.moe_fused_gate import gen_moe_fused_gate_aot
+from mate.jit.sage_attention import gen_sage_attention_aot
 
 
 def parse_bool(value: str) -> bool:
@@ -87,6 +88,7 @@ def compile_and_package_aot(
         if attention_aot_level > 0:
             specs.extend(gen_fmha_aot(attention_aot_level))
             specs.extend(gen_mla_ops_aot())
+            specs.extend(gen_sage_attention_aot())
         if add_gemm:
             specs.extend(gen_gemm_ops_aot())
             specs.extend(gen_deep_gemm_attention_aot())
