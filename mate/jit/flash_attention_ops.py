@@ -28,8 +28,6 @@ INCLUDE_PATHS = [
     jit_env.MATE_INCLUDE_DIR,
     jit_env.MATE_CSRC_DIR,
     jit_env.MUTLASS_INCLUDE_DIR,
-    jit_env.MUALG_INCLUDE_DIR,
-    jit_env.MUTHRUST_INCLUDE_DIR,
 ]
 
 
@@ -37,7 +35,9 @@ def gen_flash_attention_ops_spec() -> JitSpec:
     sources = [
         jit_env.MATE_CSRC_DIR / "flash_atten_asm.mu",
         jit_env.MATE_CSRC_DIR / "flash_atten_bwd.mu",
-        *sorted((jit_env.MATE_CSRC_DIR / "mubin" / "mp31" / "flash_atten").glob("*.cpp")),
+        *sorted(
+            (jit_env.MATE_CSRC_DIR / "mubin" / "mp31" / "flash_atten").glob("*.cpp")
+        ),
     ]
     return gen_jit_spec(
         "flash_attention_ops",

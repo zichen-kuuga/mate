@@ -4,6 +4,7 @@
 import pytest
 import torch
 import torch_musa  # noqa: F401
+import pdb  # noqa: F401
 
 from einops import repeat, rearrange
 from typing import Optional, Union, Tuple  # noqa: F401
@@ -174,7 +175,7 @@ def test_metadata(
             cu_seqlens_k_new=None,
             cache_leftpad=None,
             page_size=page_size,
-            max_seqlen_k_new=None,
+            max_seqlen_k_new=0,
             causal=is_causal,
             window_size=window_size,
             attention_chunk=0,
@@ -355,7 +356,7 @@ def test_varlen_func_bshd(
             cu_seqlens_k_new=None,
             cache_leftpad=None,
             page_size=None,
-            max_seqlen_k_new=None,
+            max_seqlen_k_new=0,
             causal=is_causal,
             window_size=window_size,
             attention_chunk=0,
@@ -594,7 +595,7 @@ def test_varlen_func_ragged_qkv(
                     cu_seqlens_k_new=None,
                     cache_leftpad=None,
                     page_size=None,
-                    max_seqlen_k_new=None,
+                    max_seqlen_k_new=0,
                     causal=is_causal,
                     window_size=window_size,
                     attention_chunk=0,
@@ -683,7 +684,7 @@ def test_varlen_func_ragged_qkv(
             cu_seqlens_k_new=None,
             cache_leftpad=None,
             page_size=None,
-            max_seqlen_k_new=None,
+            max_seqlen_k_new=0,
             causal=is_causal,
             window_size=window_size,
             attention_chunk=0,
@@ -858,7 +859,7 @@ def test_varlen_func_ragged_qkv_advance(
             cu_seqlens_k_new=None,
             cache_leftpad=None,
             page_size=None,
-            max_seqlen_k_new=None,
+            max_seqlen_k_new=0,
             causal=is_causal,
             window_size=window_size,
             attention_chunk=0,
@@ -1122,7 +1123,7 @@ def test_paged_attn(
                     cu_seqlens_k_new=None,
                     cache_leftpad=None,
                     page_size=page_size,
-                    max_seqlen_k_new=None,
+                    max_seqlen_k_new=0,
                     causal=is_causal,
                     window_size=window_size,
                     attention_chunk=0,
@@ -1198,7 +1199,7 @@ def test_paged_attn(
             cu_seqlens_k_new=None,
             cache_leftpad=None,
             page_size=page_size,
-            max_seqlen_k_new=None,
+            max_seqlen_k_new=0,
             causal=is_causal,
             window_size=window_size,
             attention_chunk=0,
@@ -1440,7 +1441,7 @@ def test_paged_attn_advance(
             cu_seqlens_k_new=None,
             cache_leftpad=None,
             page_size=page_size,
-            max_seqlen_k_new=None,
+            max_seqlen_k_new=0,
             causal=is_causal,
             window_size=window_size,
             attention_chunk=0,
@@ -1676,3 +1677,169 @@ def test_combine(
     atol, rtol = 1.5e-2, 1e-2
     torch.testing.assert_close(lse, ref_lse, atol=atol, rtol=rtol)
     torch.testing.assert_close(out, ref_out, atol=atol, rtol=rtol)
+
+
+@pytest.mark.parametrize(
+    "cache_seqlen_list",
+    [
+        [1],
+        [1, 63],
+        [63, 64, 65],
+        [1, 63, 64, 127],
+    ],
+)
+@pytest.mark.parametrize("append_seqlen", [1, 3, 7])
+@torch.inference_mode()
+def test_paged_attn_appendkv(cache_seqlen_list: list[int], append_seqlen: int):
+    torch.manual_seed(666)
+    torch.musa.manual_seed(666)
+
+    device = "musa"
+    dtype = torch.bfloat16
+    batch_size = len(cache_seqlen_list)
+    seqlen_q = 1
+    total_seqlens_kv = [
+        cache_seqlen + append_seqlen for cache_seqlen in cache_seqlen_list
+    ]
+    max_total_seqlen_kv = max(total_seqlens_kv)
+    head_qo = 8
+    head_kv = 1
+    headdim_qk = 128
+    headdim_vo = 128
+    page_size = 64
+
+    q = torch.randn(
+        batch_size, seqlen_q, head_qo, headdim_qk, device=device, dtype=dtype
+    )
+    k_new = torch.randn(
+        batch_size, append_seqlen, head_kv, headdim_qk, device=device, dtype=dtype
+    )
+    v_new = torch.randn(
+        batch_size, append_seqlen, head_kv, headdim_vo, device=device, dtype=dtype
+    )
+    cache_seqlens = torch.tensor(cache_seqlen_list, dtype=torch.int32, device=device)
+    total_seqlens = torch.tensor(total_seqlens_kv, dtype=torch.int32, device=device)
+
+    k_cache, v_cache, page_table, k_cache_paged, v_cache_paged, _ = (
+        generate_block_kvcache(
+            max_total_seqlen_kv,
+            page_size,
+            batch_size,
+            head_kv,
+            headdim_qk,
+            headdim_vo,
+            device,
+            dtype,
+        )
+    )
+    k_cache = k_cache.clone().fill_(0)
+    v_cache = v_cache.clone().fill_(0)
+    k_cache_paged = k_cache_paged.clone().fill_(0)
+    v_cache_paged = v_cache_paged.clone().fill_(0)
+
+    softmax_scale = headdim_qk**-0.5
+
+    k_full = k_cache.clone()
+    v_full = v_cache.clone()
+    for batch_idx, cache_seqlen in enumerate(cache_seqlen_list):
+        logical_slice = slice(cache_seqlen, cache_seqlen + append_seqlen)
+        k_full[batch_idx, logical_slice] = k_new[batch_idx]
+        v_full[batch_idx, logical_slice] = v_new[batch_idx]
+    key_padding_mask = rearrange(
+        torch.arange(max_total_seqlen_kv, device=device), "s -> 1 s"
+    ) < rearrange(total_seqlens, "b -> b 1")
+    out_ref, _, score_ref = attention_ref(
+        q=q,
+        k=k_full,
+        v=v_full,
+        query_padding_mask=None,
+        key_padding_mask=key_padding_mask,
+        key_leftpad=None,
+        attn_bias=None,
+        dropout_p=0.0,
+        dropout_mask=None,
+        causal=True,
+        qv=None,
+        q_descale=None,
+        k_descale=None,
+        v_descale=None,
+        window_size=(None, None),
+        attention_chunk=0,
+        sink_token_length=0,
+        learnable_sink=None,
+        softcap=0.0,
+        upcast=True,
+        reorder_ops=False,
+        intermediate_dtype=None,
+    )
+    _, lse_ref = lse_ref_from_score(
+        score_ref,
+        is_causal=True,
+        cu_seqlens_q=None,
+        cu_seqlens_k=None,
+        seqused_q=None,
+        seqused_k=total_seqlens,
+        learnable_sink=None,
+    )
+
+    out, lse, *_ = flash_attn_with_kvcache(
+        q=q,
+        k_cache=k_cache_paged,
+        v_cache=v_cache_paged,
+        k=k_new,
+        v=v_new,
+        qv=None,
+        rotary_cos=None,
+        rotary_sin=None,
+        cache_seqlens=cache_seqlens,
+        cache_batch_idx=None,
+        cache_leftpad=None,
+        page_table=page_table,
+        cu_seqlens_q=None,
+        cu_seqlens_k_new=None,
+        max_seqlen_q=None,
+        rotary_seqlens=None,
+        q_descale=None,
+        k_descale=None,
+        v_descale=None,
+        softmax_scale=softmax_scale,
+        causal=True,
+        window_size=(None, None),
+        learnable_sink=None,
+        attention_chunk=0,
+        softcap=0.0,
+        rotary_interleaved=False,
+        scheduler_metadata=None,
+        num_splits=-1,
+        pack_gqa=True,
+        sm_margin=0,
+        return_softmax_lse=True,
+    )
+    torch.musa.synchronize()
+
+    atol, rtol = 1.5e-2, 1e-2
+    try:
+        for batch_idx, cache_seqlen in enumerate(cache_seqlen_list):
+            for append_idx in range(append_seqlen):
+                logical_pos = cache_seqlen + append_idx
+                page_idx = logical_pos // page_size
+                page_offset = logical_pos % page_size
+                physical_page = page_table[batch_idx, page_idx]
+                torch.testing.assert_close(
+                    k_cache_paged[physical_page, page_offset],
+                    k_new[batch_idx, append_idx],
+                    atol=atol,
+                    rtol=rtol,
+                )
+                torch.testing.assert_close(
+                    v_cache_paged[physical_page, page_offset],
+                    v_new[batch_idx, append_idx],
+                    atol=atol,
+                    rtol=rtol,
+                )
+
+        torch.testing.assert_close(out, out_ref, atol=atol, rtol=rtol)
+        torch.testing.assert_close(lse, lse_ref, atol=atol, rtol=rtol)
+        assert lse.shape == (batch_size, head_qo, seqlen_q)
+    except AssertionError:
+        raise

@@ -12,6 +12,7 @@ _aot_package_dir = _data_dir / "aot"
 _aot_ops_dir = _root / "aot-ops"
 _aot_ops_package_dir = _root / "build" / "aot-ops-package-dir"
 
+
 def _remove_path(path: Path) -> None:
     if path.is_symlink():
         path.unlink()
@@ -102,8 +103,6 @@ def _create_data_dir(use_symlinks=True):
                 shutil.copytree(src, dst, symlinks=False, dirs_exist_ok=True)
 
     ln("3rdparty/mutlass", "mutlass")
-    ln("3rdparty/muAlg", "muAlg")
-    ln("3rdparty/muThrust", "muThrust")
     ln("csrc", "csrc")
     ln("include", "include")
 

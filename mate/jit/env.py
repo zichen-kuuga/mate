@@ -16,7 +16,9 @@ def _load_build_meta_version() -> str | None:
     if not build_meta_path.exists():
         return None
 
-    spec = importlib.util.spec_from_file_location("mate._build_meta_runtime", build_meta_path)
+    spec = importlib.util.spec_from_file_location(
+        "mate._build_meta_runtime", build_meta_path
+    )
     if spec is None or spec.loader is None:
         return None
 
@@ -101,7 +103,9 @@ def _stringify_musa_target_flags(target_flags: str | Sequence[str]) -> str:
 
 def _parse_musa_target_flags(target_flags: str | Sequence[str]) -> str:
     target_flags = _stringify_musa_target_flags(target_flags)
-    normalized = [f"mp{match}" for match in re.findall(r"--offload-arch=mp_(\d+)", target_flags)]
+    normalized = [
+        f"mp{match}" for match in re.findall(r"--offload-arch=mp_(\d+)", target_flags)
+    ]
     if not normalized:
         raise ValueError(f"No MUSA architectures found in target flags: {target_flags}")
     return "_".join(sorted(dict.fromkeys(normalized)))
@@ -125,7 +129,9 @@ MATE_BASE_DIR: pathlib.Path = pathlib.Path(
 MATE_CACHE_DIR: pathlib.Path = MATE_BASE_DIR / ".cache" / "mate"
 
 
-def _resolve_repo_or_packaged(repo_relative: str, packaged_relative: str) -> pathlib.Path:
+def _resolve_repo_or_packaged(
+    repo_relative: str, packaged_relative: str
+) -> pathlib.Path:
     repo_path = _repo_root / repo_relative
     packaged_path = _package_root / "data" / packaged_relative
     if _prefer_repo_tree() and repo_path.exists():
@@ -138,16 +144,19 @@ def _resolve_repo_or_packaged(repo_relative: str, packaged_relative: str) -> pat
 def resolve_csrc_dir() -> pathlib.Path:
     return _resolve_repo_or_packaged("csrc", "csrc")
 
-MATE_WORKSPACE_DIR: pathlib.Path = MATE_CACHE_DIR / MATE_BASE_VERSION / MATE_MUSA_ARCH_KEY
+
+MATE_WORKSPACE_DIR: pathlib.Path = (
+    MATE_CACHE_DIR / MATE_BASE_VERSION / MATE_MUSA_ARCH_KEY
+)
 MATE_GEN_SRC_DIR: pathlib.Path = MATE_WORKSPACE_DIR / "generated"
 MATE_JIT_DIR: pathlib.Path = MATE_WORKSPACE_DIR / "cached_ops"
 MATE_DATA: pathlib.Path = _package_root / "data"
 MATE_CSRC_DIR: pathlib.Path = resolve_csrc_dir()
 MATE_TEMPLATE_DIR: pathlib.Path = MATE_CSRC_DIR / "templates"
 MATE_INCLUDE_DIR: pathlib.Path = _resolve_repo_or_packaged("include", "include")
-MUTLASS_INCLUDE_DIR: pathlib.Path = _resolve_repo_or_packaged("3rdparty/mutlass/include", "mutlass/include")
-MUALG_INCLUDE_DIR: pathlib.Path = _resolve_repo_or_packaged("3rdparty/muAlg", "muAlg")
-MUTHRUST_INCLUDE_DIR: pathlib.Path = _resolve_repo_or_packaged("3rdparty/muThrust", "muThrust")
+MUTLASS_INCLUDE_DIR: pathlib.Path = _resolve_repo_or_packaged(
+    "3rdparty/mutlass/include", "mutlass/include"
+)
 MATE_AOT_DIR: pathlib.Path = MATE_DATA / "aot"
 
 

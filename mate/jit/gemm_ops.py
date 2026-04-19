@@ -30,8 +30,6 @@ INCLUDE_PATHS = [
     jit_env.MUTLASS_INCLUDE_DIR,
     jit_env.MUTLASS_INCLUDE_DIR.parent / "tools" / "util" / "include",
     jit_env.MUTLASS_INCLUDE_DIR.parent / "experimental" / "fmha",
-    jit_env.MUALG_INCLUDE_DIR,
-    jit_env.MUTHRUST_INCLUDE_DIR,
 ]
 
 

@@ -28,8 +28,6 @@ INCLUDE_PATHS = [
     jit_env.MATE_INCLUDE_DIR,
     jit_env.MATE_CSRC_DIR,
     jit_env.MUTLASS_INCLUDE_DIR,
-    jit_env.MUALG_INCLUDE_DIR,
-    jit_env.MUTHRUST_INCLUDE_DIR,
 ]
 
 

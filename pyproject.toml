@@ -68,8 +68,6 @@ include=["mate*"]
 "mate" = ["_build_meta.py"]
 "mate.data" = ["csrc/**", "include/**", "aot/**"]
 "mate.data.mutlass" = ["include/**"]
-"mate.data.muAlg" = ["**"]
-"mate.data.muThrust" = ["**"]
 
 [project.optional-dependencies]
 # Full functionality including safetensors support

@@ -13,6 +13,7 @@ def _get_fmha_template_env(template_dir: str) -> Environment:
         lstrip_blocks=True,
     )
 
+
 FMHA_EXTRA_CUDA_CFLAGS = [
     "-Od3",
     "-DNDEBUG",

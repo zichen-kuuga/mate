@@ -183,13 +183,25 @@ mode_k = [
         meaningful_if=lambda cfg: bool(cfg["paged_kv"]),
         depends_on=("paged_kv",),
     ),
-    ParamSpec(  # NOTE:  Change me when supported.
+    ParamSpec(
+        name="is_append_kv",  # AppendKV not in AOT
+        domain=[False],
+        default=False,
+    ),
+    ParamSpec(
         name="has_cu_seqlens_k_new",
+        domain=[False],
+        default=False,
+        meaningful_if=lambda cfg: bool(cfg["is_append_kv"]),
+        depends_on=["is_append_kv"],
+    ),
+    ParamSpec(  # NOTE:  Change me when supported.
+        name="has_leftpad_k",
         domain=[False],
         default=False,
     ),
     ParamSpec(  # NOTE:  Change me when supported.
-        name="has_leftpad_k",
+        name="has_kv_batch_idx",
         domain=[False],
         default=False,
     ),
@@ -464,15 +476,28 @@ def _fmha_fwd(
     cp_rank: int = 0,
     cp_tot_seqused_k: Optional[torch.Tensor] = None,
 ):
-    assert k_new is None, "k_new parameter is not supported yet"
-    assert kv_batch_idx is None, "kv_batch_idx parameter is not supported yet"
+    # Feature gates.
     assert leftpad_k is None, "leftpad_k parameter is not supported yet"
     assert rotary_cos is None, "rotary_cos parameter is not supported yet"
     assert q_v is None, "qv parameter is not supported yet"
     assert attention_chunk == 0, "attention_chunk parameter is not supported yet"
+    assert not ((k_new is None) ^ (v_new is None)), (
+        "k_new and v_new must be provided together"
+    )
+    if k_new is None:
+        assert cu_seqlens_k_new is None, (
+            "cu_seqlens_k_new must be None when k_new is None"
+        )
 
+    # Canonicalize tensor layout before deriving runtime metadata.
     q, k, v = [maybe_contiguous(t) for t in (q, k, v)]
+    if k_new is not None:
+        k_new, v_new = [maybe_contiguous(t) for t in (k_new, v_new)]
+
+    # Infer runtime shape metadata.
     num_head, head_dim = q.shape[-2:]
+    num_head_kv = k.shape[-2]
+    head_dim_v = v.shape[-1]
 
     if cu_seqlens_q is None:
         batch_size, seqlen_q = q.shape[:2]
@@ -485,32 +510,95 @@ def _fmha_fwd(
         total_q = q.shape[0]
 
     if page_table is not None:
+        max_num_pages_per_seq = page_table.shape[1]
+        num_pages, page_size = k.shape[:2]
+        seqlen_k = max_num_pages_per_seq * page_size
+    else:
+        num_pages, page_size = 0, 1
+        seqlen_k = k.shape[-3]
+
+    batch_size_k = (
+        page_table.shape[0]
+        if page_table is not None
+        else (k.shape[0] if cu_seqlens_k is None else cu_seqlens_k.shape[0] - 1)
+    )
+
+    # Validate device placement and dtypes.
+    assert all(
+        t is None or t.is_musa
+        for t in (
+            q,
+            k,
+            v,
+            cu_seqlens_q,
+            cu_seqlens_k,
+            cu_seqlens_k_new,
+            seqused_q,
+            seqused_k,
+            page_table,
+            learnable_sink,
+            k_new,
+            v_new,
+            kv_batch_idx,
+        )
+    ), "inputs must be on MUSA device"
+
+    assert q.dtype in [torch.float16, torch.bfloat16], (
+        "inputs must be float16 or bfloat16"
+    )
+    assert q.dtype == k.dtype == v.dtype, "inputs must have the same dtype"
+    if k_new is not None:
+        assert k_new.dtype == q.dtype == v_new.dtype, (
+            "k_new and v_new must have the same dtype as q, k and v"
+        )
+
+    for t in [cu_seqlens_q, cu_seqlens_k, cu_seqlens_k_new, seqused_q, seqused_k]:
+        if t is not None:
+            assert t.dtype == torch.int32, (
+                "cu_seqlens_q, cu_seqlens_k, cu_seqlens_k_new, seqused_q, seqused_k must be int32"
+            )
+            assert t.stride(0) == 1, (
+                "cu_seqlens_q, cu_seqlens_k, cu_seqlens_k_new, seqused_q, seqused_k must be contiguous"
+            )
+
+    if page_table is not None:
         assert cu_seqlens_k is None, "page_table is not supported with cu_seqlens_k"
         assert page_table.dtype == torch.int32, "page_table must be int32"
         assert page_table.stride(-1) == 1, "page_table must be contiguous"
-        max_num_pages_per_seq = page_table.shape[1]
-        assert page_table.shape == (batch_size, max_num_pages_per_seq)
-        num_pages, page_size = k.shape[:2]
-        seqlen_k = num_pages * page_size
-    else:
-        seqlen_k = k.shape[-3]
-        num_pages, page_size = 0, 1
 
-    num_head_kv = k.shape[-2]
-    head_dim_v = v.shape[-1]
+    if kv_batch_idx is not None:
+        assert kv_batch_idx.dtype == torch.int32, "kv_batch_idx must be int32"
+        assert kv_batch_idx.shape == (batch_size,), (
+            "kv_batch_idx must have shape (batch_size,)"
+        )
+        assert kv_batch_idx.stride(0) == 1, "kv_batch_idx must be contiguous"
+
+    if learnable_sink is not None:
+        assert learnable_sink.shape == (num_head,)
+        assert learnable_sink.dtype == torch.bfloat16, "learnable_sink must be bfloat16"
+
+    # Validate old-KV and append-KV layouts.
+    if kv_batch_idx is None:
+        assert batch_size_k == batch_size, (
+            "batch_size must equal batch_size_k when kv_batch_idx is None"
+        )
 
     if cu_seqlens_k is None:
         if page_table is None:
-            assert k.shape == (batch_size, seqlen_k, num_head_kv, head_dim)
-            assert v.shape == (batch_size, seqlen_k, num_head_kv, head_dim_v)
+            assert k.shape == (batch_size_k, seqlen_k, num_head_kv, head_dim)
+            assert v.shape == (batch_size_k, seqlen_k, num_head_kv, head_dim_v)
         else:
             assert k.shape == (num_pages, page_size, num_head_kv, head_dim)
             assert v.shape == (num_pages, page_size, num_head_kv, head_dim_v)
+            assert page_table.shape == (batch_size_k, max_num_pages_per_seq)
     else:
         assert k.shape == (seqlen_k, num_head_kv, head_dim)
         assert v.shape == (seqlen_k, num_head_kv, head_dim_v)
         assert cu_seqlens_k.shape == (batch_size + 1,), (
             "cu_seqlens_k must have shape (batch_size + 1,)"
+        )
+        assert kv_batch_idx is None, (
+            "kv_batch_idx is not supported when cu_seqlens_k is provided"
         )
 
     if cu_seqlens_q is not None:
@@ -525,43 +613,37 @@ def _fmha_fwd(
         "seqused_k must have shape (batch_size,)"
     )
 
-    assert q.dtype in [torch.float16, torch.bfloat16], (
-        "inputs must be float16 or bfloat16"
-    )
-    assert q.dtype == k.dtype == v.dtype, "inputs must have the same dtype"
-    for t in [cu_seqlens_q, cu_seqlens_k, seqused_q, seqused_k]:
-        if t is not None:
-            assert t.dtype == torch.int32, (
-                "cu_seqlens_q, cu_seqlens_k, seqused_q, seqused_k must be int32"
+    if k_new is not None:
+        if cu_seqlens_k_new is None:
+            seqlen_k_new = k_new.shape[1]
+            assert k_new.shape == (batch_size, seqlen_k_new, num_head_kv, head_dim), (
+                "k_new must have shape (batch_size, seqlen_k_new, num_head_kv, head_dim)"
             )
-            assert t.stride(0) == 1, (
-                "cu_seqlens_q, cu_seqlens_k, seqused_q, seqused_k must be contiguous"
+            assert v_new.shape == (batch_size, seqlen_k_new, num_head_kv, head_dim_v), (
+                "v_new must have shape (batch_size, seqlen_k_new, num_head_kv, head_dim_v)"
+            )
+        else:
+            total_k_new = k_new.shape[0]
+            assert k_new.shape == (total_k_new, num_head_kv, head_dim), (
+                "packed k_new must have shape (total_k_new, num_head_kv, head_dim)"
+            )
+            assert v_new.shape == (total_k_new, num_head_kv, head_dim_v), (
+                "packed v_new must have shape (total_k_new, num_head_kv, head_dim_v)"
+            )
+            assert cu_seqlens_k_new.shape == (batch_size + 1,), (
+                "cu_seqlens_k_new must have shape (batch_size + 1,)"
+            )
+            assert cu_seqlens_k_new[-1].item() == total_k_new, (
+                "cu_seqlens_k_new[-1] must equal total_k_new"
             )
 
+    assert num_head % num_head_kv == 0, "num_head must be divisible by num_head_kv"
+
+    # Derive execution policy.
     if learnable_sink is not None:
-        assert learnable_sink.shape == (num_head,)
-        assert learnable_sink.dtype == torch.bfloat16, "learnable_sink must be bfloat16"
-
         # FIXME: bug learnable_sink + split
         num_splits = -1
         scheduler_metadata = None
-
-    assert all(
-        t is None or t.is_musa
-        for t in (
-            q,
-            k,
-            v,
-            cu_seqlens_q,
-            cu_seqlens_k,
-            seqused_q,
-            seqused_k,
-            page_table,
-            learnable_sink,
-        )
-    ), "inputs must be on MUSA device"
-
-    assert num_head % num_head_kv == 0, "num_head must be divisible by num_head_kv"
 
     if softmax_scale is None:
         softmax_scale = 1.0 / math.sqrt(head_dim)
@@ -663,10 +745,12 @@ def _fmha_fwd(
         "has_cu_seqlens_k": cu_seqlens_k is not None,
         "has_seqused_q": seqused_q is not None,
         "has_seqused_k": seqused_k is not None,
-        "has_cu_seqlens_k_new": False,
+        "has_cu_seqlens_k_new": cu_seqlens_k_new is not None,
+        "has_kv_batch_idx": kv_batch_idx is not None,
         "has_leftpad_k": False,
         "paged_kv": page_table is not None,
         "has_softcap": softcap != 0.0,
+        "is_append_kv": k_new is not None,
         "has_learnable_sink": learnable_sink is not None,
         "is_local": is_local,
         "is_causal": is_causal,
