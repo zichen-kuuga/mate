@@ -193,7 +193,7 @@ mode_k = [
         domain=[False],
         default=False,
         meaningful_if=lambda cfg: bool(cfg["is_append_kv"]),
-        depends_on=["is_append_kv"],
+        depends_on=("is_append_kv",),
     ),
     ParamSpec(  # NOTE:  Change me when supported.
         name="has_leftpad_k",

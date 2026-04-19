@@ -3,10 +3,10 @@
 #include <mutlass/mutlass.h>
 
 #include <mute/tensor.hpp>
-#include "mate/attention/fmha/utils.hpp"
 #include <mutlass/gemm/collective/collective_builder.hpp>
 
 #include "../../common/mma_mp31_sqmma.hpp"
+#include "mate/attention/fmha/utils.hpp"
 
 namespace mate::deep_gemm {
 
@@ -656,9 +656,8 @@ struct Mp31Fp8NonPagedMqaLogits {
           pipeline_k.consumer_wait(pipe_k_read);
           const uint32_t kv_stage_idx = pipe_k_read.index();
 
-          Tensor accum = partition_fragment_C(TiledMma{}, take<0, 2>(TileShape{}));
-          Tensor accum_mn =
-              make_tensor(accum.data(), mate::attention::fmha::layout_acc_mn(tiled_mma, accum.layout()));
+          Tensor accum    = partition_fragment_C(TiledMma{}, take<0, 2>(TileShape{}));
+          Tensor accum_mn = make_tensor(accum.data(), mate::attention::fmha::layout_acc_mn(tiled_mma, accum.layout()));
           clear(accum);
 
           mute::gemm(tiled_mma, tKrK(_, _, _, kv_stage_idx), tQrQ(_, _, _, q_stage), accum);
@@ -666,9 +665,10 @@ struct Mp31Fp8NonPagedMqaLogits {
 
           using LayoutC_TV = typename TiledMma::LayoutC_TV;
 
-          constexpr auto separated = mate::attention::fmha::layout_separate(get<0>(typename TiledMma::Shape_MNK{}),
-                                                                            mute::make_layout(mute::shape<0>(LayoutC_TV{})),
-                                                                            mute::stride<0>(LayoutC_TV{}));
+          constexpr auto separated =
+              mate::attention::fmha::layout_separate(get<0>(typename TiledMma::Shape_MNK{}),
+                                                     mute::make_layout(mute::shape<0>(LayoutC_TV{})),
+                                                     mute::stride<0>(LayoutC_TV{}));
           constexpr int lanes_per_pos = mute::size(get<1>(separated));
 
           constexpr int kSubWarpStride = mutlass::NumThreadsPerWarp / lanes_per_pos;

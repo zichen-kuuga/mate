@@ -179,7 +179,7 @@ struct SageAttenQuantizedASMDispatcher {
       }
 
       auto [curr_asm_meta, success] = kernel_map.try_emplace(id, asm_meta->second.first, asm_meta->second.second);
-      config.asm_func = &curr_asm_meta->second.asm_func;
+      config.asm_func               = &curr_asm_meta->second.asm_func;
       return config;
     }
   }
@@ -297,7 +297,9 @@ class SageAttentionQuantizedAsmKernel {
 
   };  // struct Params
 
-  SageAttentionQuantizedAsmKernel(const Params& in_params, const Config& in_config, const LaunchConfig& in_launch_config)
+  SageAttentionQuantizedAsmKernel(const Params&       in_params,
+                                  const Config&       in_config,
+                                  const LaunchConfig& in_launch_config)
       : params(in_params), config(in_config), launch_config(in_launch_config) {
   }
 
@@ -331,11 +333,11 @@ class SageAttentionQuantizedAsmKernel {
     params.output_ptr  = args.p_output;
     params.out_lse_ptr = args.p_lse_output;
 
-    params.q_desc   = tensor_desc_q.desc;
-    params.k_desc   = tensor_desc_k.desc;
-    params.k_desc_1 = tensor_desc_k.desc;
-    params.v_desc   = tensor_desc_v.desc;
-    params.out_desc = tensor_desc_out.desc;
+    params.q_desc     = tensor_desc_q.desc;
+    params.k_desc     = tensor_desc_k.desc;
+    params.k_desc_1   = tensor_desc_k.desc;
+    params.v_desc     = tensor_desc_v.desc;
+    params.out_desc   = tensor_desc_out.desc;
     params.is_qk_int8 = args.is_qk_int8;
 
     if (args.is_qk_int8) {
@@ -377,8 +379,8 @@ class SageAttentionQuantizedAsmKernel {
     params.head_group_mul = fast_head_group.multiplier;
     params.head_group_sft = fast_head_group.shift_right;
 
-    const int qk_element_size = args.is_qk_int8 ? static_cast<int>(sizeof(int8_t))
-                                                : static_cast<int>(sizeof(mutlass::float_e4m3_t));
+    const int qk_element_size =
+        args.is_qk_int8 ? static_cast<int>(sizeof(int8_t)) : static_cast<int>(sizeof(mutlass::float_e4m3_t));
     params.ldg_key_stride = args.seq_stride_k * config.tile_n * qk_element_size;
 
     params.batch_stride_k = args.batch_stride_k;
@@ -393,16 +395,16 @@ class SageAttentionQuantizedAsmKernel {
     params.head_stride_out  = args.head_stride_out;
     params.seq_stride_out   = args.seq_stride_out;
 
-    params.tile_size_q = config.tile_m * config.tile_k * qk_element_size;
-    params.tile_size_k = config.tile_n * config.tile_k * qk_element_size;
-    params.tile_size_v = config.tile_hdim * config.tile_k * sizeof(mutlass::float_e4m3_t);
+    params.tile_size_q         = config.tile_m * config.tile_k * qk_element_size;
+    params.tile_size_k         = config.tile_n * config.tile_k * qk_element_size;
+    params.tile_size_v         = config.tile_hdim * config.tile_k * sizeof(mutlass::float_e4m3_t);
     params.tile_size_key_scale = (args.quant_mode == 6 ? config.tile_n / 16 : config.tile_n) * sizeof(float);
 
     int seq_q_tile_num = mutlass::ceil_div(args.seqlen_q, config.tile_m);
     params.tile_num    = seq_q_tile_num * args.batch * args.nr_heads;
 
     // Match the non-persistent dense flash-attention wrapper in ComputeAsmKern.
-    int block_num                 = 1;
+    int block_num                = 1;
     params.double_block_num_sub1 = 2 * block_num - 1;
     int  double_block_num        = 2 * block_num;
     auto fast_double_block_num   = mutlass::FastDivmod(double_block_num);
@@ -762,7 +764,7 @@ class SageAttentionQuantizedWithKVCacheAsmKernel {
     params.tile_num    = seq_q_tile_num * args.batch * args.nr_heads;
 
     // Match the non-persistent dense flash-attention wrapper in ComputeAsmKern.
-    int block_num                 = 1;
+    int block_num                = 1;
     params.double_block_num_sub1 = 2 * block_num - 1;
     int  double_block_num        = 2 * block_num;
     auto fast_double_block_num   = mutlass::FastDivmod(double_block_num);
@@ -873,8 +875,7 @@ void sage_attn_quantized_asm(ffi::TensorView out,
   const DLDataType q_dtype = q.dtype();
   const DLDataType k_dtype = k.dtype();
   const DLDataType v_dtype = v.dtype();
-  const bool qk_int8_path =
-      dtype_equal(q_dtype, dl_int8) && dtype_equal(k_dtype, dl_int8) && is_fp8_dtype(v_dtype);
+  const bool qk_int8_path  = dtype_equal(q_dtype, dl_int8) && dtype_equal(k_dtype, dl_int8) && is_fp8_dtype(v_dtype);
 
   if (qk_int8_path) {
     TVM_FFI_ICHECK(dtype_equal(q_dtype, k_dtype)) << "q and k must have same dtype";
@@ -887,26 +888,26 @@ void sage_attn_quantized_asm(ffi::TensorView out,
 
   using Args = mate::sage_attention::SageAttenQuantizedASMArgs;
   Args args;
-  args.is_causal = is_causal;
-  args.is_kv_cache = false;
-  args.is_qk_int8 = qk_int8_path;
-  args.quant_mode = quant_mode;
-  args.q_data_type = q_dtype;
-  args.k_data_type = k_dtype;
-  args.v_data_type = v_dtype;
+  args.is_causal     = is_causal;
+  args.is_kv_cache   = false;
+  args.is_qk_int8    = qk_int8_path;
+  args.quant_mode    = quant_mode;
+  args.q_data_type   = q_dtype;
+  args.k_data_type   = k_dtype;
+  args.v_data_type   = v_dtype;
   args.out_data_type = out.dtype();
 
   musaDeviceProp prop{};
   MATE_MUSA_RUNTIME_CHECK(musaGetDeviceProperties(&prop, q.device().device_id));
   args.num_mp = prop.multiProcessorCount;
 
-  args.batch = q.size(0);
-  args.seqlen_q = q.size(1);
-  args.nr_heads = q.size(2);
-  args.headdim_qk = q.size(3);
-  args.seqlen_kv = k.size(1);
+  args.batch       = q.size(0);
+  args.seqlen_q    = q.size(1);
+  args.nr_heads    = q.size(2);
+  args.headdim_qk  = q.size(3);
+  args.seqlen_kv   = k.size(1);
   args.nr_heads_kv = k.size(2);
-  args.headdim_v = v.size(3);
+  args.headdim_v   = v.size(3);
 
   TVM_FFI_ICHECK_GT(args.nr_heads_kv, 0) << "nheads_kv must be positive";
   TVM_FFI_ICHECK_EQ(args.nr_heads % args.nr_heads_kv, 0) << "nheads must be divisible by nheads_kv";
@@ -954,64 +955,63 @@ void sage_attn_quantized_asm(ffi::TensorView out,
   expect_shape(out, {args.batch, args.seqlen_q, args.nr_heads, args.headdim_v}, "out");
   expect_shape(out_lse, {args.batch, args.nr_heads, args.seqlen_q}, "out_lse");
 
-  args.batch_stride_q = q.stride(0);
-  args.seq_stride_q = q.stride(1);
-  args.head_stride_q = q.stride(2);
-  args.batch_stride_k = k.stride(0);
-  args.seq_stride_k = k.stride(1);
-  args.head_stride_k = k.stride(2);
-  args.batch_stride_v = v.stride(0);
-  args.seq_stride_v = v.stride(1);
-  args.head_stride_v = v.stride(2);
+  args.batch_stride_q       = q.stride(0);
+  args.seq_stride_q         = q.stride(1);
+  args.head_stride_q        = q.stride(2);
+  args.batch_stride_k       = k.stride(0);
+  args.seq_stride_k         = k.stride(1);
+  args.head_stride_k        = k.stride(2);
+  args.batch_stride_v       = v.stride(0);
+  args.seq_stride_v         = v.stride(1);
+  args.head_stride_v        = v.stride(2);
   args.batch_stride_q_scale = q_scale.size(0) == 1 ? 0 : q_scale.stride(0);
-  args.seq_stride_q_scale = q_scale.size(1) == 1 ? 0 : q_scale.stride(1);
-  args.head_stride_q_scale = q_scale.size(2) == 1 ? 0 : q_scale.stride(2);
+  args.seq_stride_q_scale   = q_scale.size(1) == 1 ? 0 : q_scale.stride(1);
+  args.head_stride_q_scale  = q_scale.size(2) == 1 ? 0 : q_scale.stride(2);
   args.batch_stride_k_scale = k_scale.size(0) == 1 ? 0 : k_scale.stride(0);
-  args.seq_stride_k_scale = k_scale.size(1) == 1 ? 0 : k_scale.stride(1);
-  args.head_stride_k_scale = k_scale.size(2) == 1 ? 0 : k_scale.stride(2);
+  args.seq_stride_k_scale   = k_scale.size(1) == 1 ? 0 : k_scale.stride(1);
+  args.head_stride_k_scale  = k_scale.size(2) == 1 ? 0 : k_scale.stride(2);
   args.batch_stride_v_scale = v_scale.size(0) == 1 ? 0 : v_scale.stride(0);
-  args.seq_stride_v_scale = v_scale.size(1) == 1 ? 0 : v_scale.stride(1);
-  args.head_stride_v_scale = v_scale.size(2) == 1 ? 0 : v_scale.stride(2);
-  args.batch_stride_out = out.stride(0);
-  args.seq_stride_out = out.stride(1);
-  args.head_stride_out = out.stride(2);
+  args.seq_stride_v_scale   = v_scale.size(1) == 1 ? 0 : v_scale.stride(1);
+  args.head_stride_v_scale  = v_scale.size(2) == 1 ? 0 : v_scale.stride(2);
+  args.batch_stride_out     = out.stride(0);
+  args.seq_stride_out       = out.stride(1);
+  args.head_stride_out      = out.stride(2);
 
-  args.nr_k = static_cast<int32_t>(k.numel());
-  args.nr_q_scale = static_cast<int32_t>(q_scale.numel());
-  args.nr_k_scale = static_cast<int32_t>(k_scale.numel());
-  args.nr_v_scale = static_cast<int32_t>(v_scale.numel());
+  args.nr_k          = static_cast<int32_t>(k.numel());
+  args.nr_q_scale    = static_cast<int32_t>(q_scale.numel());
+  args.nr_k_scale    = static_cast<int32_t>(k_scale.numel());
+  args.nr_v_scale    = static_cast<int32_t>(v_scale.numel());
   args.softmax_scale = softmax_scale;
 
-  args.p_q = q.data_ptr();
-  args.p_k = k.data_ptr();
-  args.p_v = v.data_ptr();
-  args.p_q_scale = q_scale.data_ptr();
-  args.p_k_scale = k_scale.data_ptr();
-  args.p_v_scale = v_scale.data_ptr();
-  args.p_output = out.data_ptr();
+  args.p_q          = q.data_ptr();
+  args.p_k          = k.data_ptr();
+  args.p_v          = v.data_ptr();
+  args.p_q_scale    = q_scale.data_ptr();
+  args.p_k_scale    = k_scale.data_ptr();
+  args.p_v_scale    = v_scale.data_ptr();
+  args.p_output     = out.data_ptr();
   args.p_lse_output = out_lse.data_ptr();
 
-  musaStream_t stream = get_stream(q.device());
-  using Kernel = mate::sage_attention::mubin::SageAttentionQuantizedAsmKernel<Args>;
+  musaStream_t stream                 = get_stream(q.device());
+  using Kernel                        = mate::sage_attention::mubin::SageAttentionQuantizedAsmKernel<Args>;
   auto [param, config, launch_config] = Kernel::to_underlying_arguments(args, stream);
-  auto kernel = Kernel(param, config, launch_config);
+  auto kernel                         = Kernel(param, config, launch_config);
   kernel.run();
 }
 
-void sage_attn_quantized_with_kvcache_asm(
-    ffi::TensorView                out,
-    ffi::TensorView                out_lse,
-    ffi::TensorView                q,
-    ffi::TensorView                k_cache,
-    ffi::TensorView                v_cache,
-    ffi::TensorView                page_table,
-    ffi::TensorView                cache_seqlens,
-    ffi::TensorView                q_scale,
-    ffi::TensorView                k_scale,
-    ffi::TensorView                v_scale,
-    double                         softmax_scale,
-    bool                           is_causal,
-    int64_t                        quant_mode) {
+void sage_attn_quantized_with_kvcache_asm(ffi::TensorView out,
+                                          ffi::TensorView out_lse,
+                                          ffi::TensorView q,
+                                          ffi::TensorView k_cache,
+                                          ffi::TensorView v_cache,
+                                          ffi::TensorView page_table,
+                                          ffi::TensorView cache_seqlens,
+                                          ffi::TensorView q_scale,
+                                          ffi::TensorView k_scale,
+                                          ffi::TensorView v_scale,
+                                          double          softmax_scale,
+                                          bool            is_causal,
+                                          int64_t         quant_mode) {
   check_mp31(q.device(), "sage_attn_quantized_with_kvcache_asm");
   CHECK_LAST_DIM_CONTIGUOUS_INPUT(q);
   CHECK_LAST_DIM_CONTIGUOUS_INPUT(k_cache);
@@ -1039,13 +1039,13 @@ void sage_attn_quantized_with_kvcache_asm(
 
   using Args = mate::sage_attention::SageAttenQuantizedASMArgs;
   Args args;
-  args.is_causal = is_causal;
-  args.is_kv_cache = true;
-  args.is_qk_int8 = false;
-  args.quant_mode = quant_mode;
-  args.q_data_type = q.dtype();
-  args.k_data_type = k_cache.dtype();
-  args.v_data_type = v_cache.dtype();
+  args.is_causal     = is_causal;
+  args.is_kv_cache   = true;
+  args.is_qk_int8    = false;
+  args.quant_mode    = quant_mode;
+  args.q_data_type   = q.dtype();
+  args.k_data_type   = k_cache.dtype();
+  args.v_data_type   = v_cache.dtype();
   args.out_data_type = out.dtype();
 
   TVM_FFI_ICHECK(is_fp8_dtype(args.q_data_type)) << "q must be e4m3 or e5m2";
@@ -1057,14 +1057,14 @@ void sage_attn_quantized_with_kvcache_asm(
   MATE_MUSA_RUNTIME_CHECK(musaGetDeviceProperties(&prop, q.device().device_id));
   args.num_mp = prop.multiProcessorCount;
 
-  args.batch = q.size(0);
-  args.seqlen_q = q.size(1);
-  args.nr_heads = q.size(2);
-  args.headdim_qk = q.size(3);
-  args.num_blocks = k_cache.size(0);
+  args.batch           = q.size(0);
+  args.seqlen_q        = q.size(1);
+  args.nr_heads        = q.size(2);
+  args.headdim_qk      = q.size(3);
+  args.num_blocks      = k_cache.size(0);
   args.page_block_size = k_cache.size(1);
-  args.nr_heads_kv = k_cache.size(2);
-  args.headdim_v = v_cache.size(3);
+  args.nr_heads_kv     = k_cache.size(2);
+  args.headdim_v       = v_cache.size(3);
 
   TVM_FFI_ICHECK_GT(args.nr_heads_kv, 0) << "nheads_kv must be positive";
   TVM_FFI_ICHECK_EQ(args.nr_heads % args.nr_heads_kv, 0) << "nheads must be divisible by nheads_kv";
@@ -1091,18 +1091,15 @@ void sage_attn_quantized_with_kvcache_asm(
   }
 
   expect_shape(q, {args.batch, args.seqlen_q, args.nr_heads, args.headdim_qk}, "q");
-  expect_shape(
-      k_cache, {args.num_blocks, args.page_block_size, args.nr_heads_kv, args.headdim_qk}, "k_cache");
-  expect_shape(
-      v_cache, {args.num_blocks, args.page_block_size, args.nr_heads_kv, args.headdim_v}, "v_cache");
+  expect_shape(k_cache, {args.num_blocks, args.page_block_size, args.nr_heads_kv, args.headdim_qk}, "k_cache");
+  expect_shape(v_cache, {args.num_blocks, args.page_block_size, args.nr_heads_kv, args.headdim_v}, "v_cache");
   if (quant_mode == 0) {
     expect_shape(q_scale, {1, 1, 1, 1}, "q_scale");
     expect_shape(k_scale, {1, 1, 1, 1}, "k_scale");
     expect_shape(v_scale, {1, 1, 1, 1}, "v_scale");
   } else {
     expect_shape(q_scale, {args.batch, q_seq_scale_num, args.nr_heads, 1}, "q_scale");
-    expect_shape(
-        k_scale, {args.num_blocks, k_seq_scale_num / args.num_blocks, args.nr_heads_kv, 1}, "k_scale");
+    expect_shape(k_scale, {args.num_blocks, k_seq_scale_num / args.num_blocks, args.nr_heads_kv, 1}, "k_scale");
     if (quant_mode == 1) {
       expect_shape(v_scale, {args.num_blocks, args.page_block_size, args.nr_heads_kv, args.headdim_v}, "v_scale");
     } else {
@@ -1114,49 +1111,49 @@ void sage_attn_quantized_with_kvcache_asm(
   expect_shape(page_table, {args.batch, page_table.size(1)}, "page_table");
   expect_shape(cache_seqlens, {args.batch}, "cache_seqlens");
 
-  args.batch_stride_q = q.stride(0);
-  args.seq_stride_q = q.stride(1);
-  args.head_stride_q = q.stride(2);
-  args.num_blocks_stride_k_cache = k_cache.stride(0);
+  args.batch_stride_q                 = q.stride(0);
+  args.seq_stride_q                   = q.stride(1);
+  args.head_stride_q                  = q.stride(2);
+  args.num_blocks_stride_k_cache      = k_cache.stride(0);
   args.page_block_size_stride_k_cache = k_cache.stride(1);
-  args.nheads_k_stride_k_cache = k_cache.stride(2);
-  args.batch_stride_block_table = page_table.stride(0);
-  args.batch_stride_out = out.stride(0);
-  args.seq_stride_out = out.stride(1);
-  args.head_stride_out = out.stride(2);
-  args.batch_stride_q_scale = q_scale.size(0) == 1 ? 0 : q_scale.stride(0);
-  args.seq_stride_q_scale = q_scale.size(1) == 1 ? 0 : q_scale.stride(1);
-  args.head_stride_q_scale = q_scale.size(2) == 1 ? 0 : q_scale.stride(2);
-  args.batch_stride_k_scale = k_scale.size(0) == 1 ? 0 : k_scale.stride(0);
-  args.seq_stride_k_scale = k_scale.size(1) == 1 ? 0 : k_scale.stride(1);
-  args.head_stride_k_scale = k_scale.size(2) == 1 ? 0 : k_scale.stride(2);
-  args.batch_stride_v_scale = v_scale.size(0) == 1 ? 0 : v_scale.stride(0);
-  args.seq_stride_v_scale = v_scale.size(1) == 1 ? 0 : v_scale.stride(1);
-  args.head_stride_v_scale = v_scale.size(2) == 1 ? 0 : v_scale.stride(2);
+  args.nheads_k_stride_k_cache        = k_cache.stride(2);
+  args.batch_stride_block_table       = page_table.stride(0);
+  args.batch_stride_out               = out.stride(0);
+  args.seq_stride_out                 = out.stride(1);
+  args.head_stride_out                = out.stride(2);
+  args.batch_stride_q_scale           = q_scale.size(0) == 1 ? 0 : q_scale.stride(0);
+  args.seq_stride_q_scale             = q_scale.size(1) == 1 ? 0 : q_scale.stride(1);
+  args.head_stride_q_scale            = q_scale.size(2) == 1 ? 0 : q_scale.stride(2);
+  args.batch_stride_k_scale           = k_scale.size(0) == 1 ? 0 : k_scale.stride(0);
+  args.seq_stride_k_scale             = k_scale.size(1) == 1 ? 0 : k_scale.stride(1);
+  args.head_stride_k_scale            = k_scale.size(2) == 1 ? 0 : k_scale.stride(2);
+  args.batch_stride_v_scale           = v_scale.size(0) == 1 ? 0 : v_scale.stride(0);
+  args.seq_stride_v_scale             = v_scale.size(1) == 1 ? 0 : v_scale.stride(1);
+  args.head_stride_v_scale            = v_scale.size(2) == 1 ? 0 : v_scale.stride(2);
 
-  args.nr_k = static_cast<int32_t>(k_cache.numel());
-  args.nr_q_scale = static_cast<int32_t>(q_scale.numel());
-  args.nr_k_scale = static_cast<int32_t>(k_scale.numel());
-  args.nr_v_scale = static_cast<int32_t>(v_scale.numel());
+  args.nr_k          = static_cast<int32_t>(k_cache.numel());
+  args.nr_q_scale    = static_cast<int32_t>(q_scale.numel());
+  args.nr_k_scale    = static_cast<int32_t>(k_scale.numel());
+  args.nr_v_scale    = static_cast<int32_t>(v_scale.numel());
   args.softmax_scale = softmax_scale;
 
-  args.p_q = q.data_ptr();
-  args.p_k_cache = k_cache.data_ptr();
-  args.p_v_cache = v_cache.data_ptr();
-  args.p_page_table = page_table.data_ptr();
-  args.p_cache_seqlens = cache_seqlens.data_ptr();
-  args.nr_page_table = static_cast<int32_t>(page_table.numel());
+  args.p_q              = q.data_ptr();
+  args.p_k_cache        = k_cache.data_ptr();
+  args.p_v_cache        = v_cache.data_ptr();
+  args.p_page_table     = page_table.data_ptr();
+  args.p_cache_seqlens  = cache_seqlens.data_ptr();
+  args.nr_page_table    = static_cast<int32_t>(page_table.numel());
   args.nr_cache_seqlens = static_cast<int32_t>(cache_seqlens.numel());
-  args.p_q_scale = q_scale.data_ptr();
-  args.p_k_scale = k_scale.data_ptr();
-  args.p_v_scale = v_scale.data_ptr();
-  args.p_output = out.data_ptr();
-  args.p_lse_output = out_lse.data_ptr();
+  args.p_q_scale        = q_scale.data_ptr();
+  args.p_k_scale        = k_scale.data_ptr();
+  args.p_v_scale        = v_scale.data_ptr();
+  args.p_output         = out.data_ptr();
+  args.p_lse_output     = out_lse.data_ptr();
 
-  musaStream_t stream = get_stream(q.device());
-  using Kernel = mate::sage_attention::mubin::SageAttentionQuantizedWithKVCacheAsmKernel<Args>;
+  musaStream_t stream                 = get_stream(q.device());
+  using Kernel                        = mate::sage_attention::mubin::SageAttentionQuantizedWithKVCacheAsmKernel<Args>;
   auto [param, config, launch_config] = Kernel::to_underlying_arguments(args, stream);
-  auto kernel = Kernel(param, config, launch_config);
+  auto kernel                         = Kernel(param, config, launch_config);
   kernel.run();
 }
 

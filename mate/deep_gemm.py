@@ -82,7 +82,9 @@ def m_grouped_fp8_gemm_nt_contiguous(
     if not disable_ue8m0_cast:
         raise Exception("m_grouped_fp8_gemm_nt_contiguous UE8M0 cast is not supported!")
 
-    ragged_m_moe_gemm_8bit(a, b, m_indices, d, scale_granularity_mnk=recipe, alignment_m=alignment_m)
+    ragged_m_moe_gemm_8bit(
+        a, b, m_indices, d, scale_granularity_mnk=recipe, alignment_m=alignment_m
+    )
 
 
 def m_grouped_fp8_gemm_nt_masked(
@@ -113,6 +115,7 @@ def m_grouped_fp8_gemm_nt_masked(
 
     return res[2:] if enable_overlap else None
 
+
 def k_grouped_fp8_gemm_tn_contiguous(
     a: Tuple[torch.Tensor, torch.Tensor],
     b: Tuple[torch.Tensor, torch.Tensor],
@@ -122,21 +125,21 @@ def k_grouped_fp8_gemm_tn_contiguous(
     recipe: Optional[Tuple[int, int, int]] = None,
     compiled_dims: str = "nk",
 ):
-    
     if ks_tensor is None:
         if ks is None:
             raise Exception("Must give the ks whether on host or device!")
         ks_tensor = torch.tensor(ks, device="musa", dtype=torch.int32)
-    
-    res = ragged_k_moe_gemm_8bit(
+
+    ragged_k_moe_gemm_8bit(
         a,
         b,
         ks_tensor,
         d,
-        scale_granularity_mnk = recipe,
+        scale_granularity_mnk=recipe,
     )
 
     return d
+
 
 def k_grouped_bf16_gemm_tn_contiguous(
     a: torch.Tensor,
@@ -146,13 +149,12 @@ def k_grouped_bf16_gemm_tn_contiguous(
     ks_tensor: Optional[torch.Tensor] = None,
     compiled_dims: str = "nk",
 ):
-    
     if ks_tensor is None:
         if ks is None:
             raise Exception("Must give the ks whether on host or device!")
         ks_tensor = torch.tensor(ks, device="musa", dtype=torch.int32)
 
-    res = ragged_k_moe_gemm_16bit(
+    ragged_k_moe_gemm_16bit(
         a,
         b,
         ks_tensor,
@@ -160,6 +162,7 @@ def k_grouped_bf16_gemm_tn_contiguous(
     )
 
     return d
+
 
 # legacy deepgemm api
 fp8_m_grouped_gemm_nt_masked = m_grouped_fp8_gemm_nt_masked
@@ -203,8 +206,12 @@ def get_paged_mqa_logits_metadata(
         Schedule metadata, shape ``(num_mps + 1, 2)``
     """
     num_mps = _resolve_num_mps(context_lens.device, num_mps)
-    schedule_meta = torch.empty((num_mps + 1, 2), device=context_lens.device, dtype=torch.int32)
-    _get_module().get_function("get_paged_mqa_logits_metadata")(context_lens, block_kv, schedule_meta)
+    schedule_meta = torch.empty(
+        (num_mps + 1, 2), device=context_lens.device, dtype=torch.int32
+    )
+    _get_module().get_function("get_paged_mqa_logits_metadata")(
+        context_lens, block_kv, schedule_meta
+    )
     return schedule_meta
 
 

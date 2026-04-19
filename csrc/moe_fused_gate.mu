@@ -579,35 +579,35 @@ __global__ void moe_fused_gate_kernel_static(void*    input,
 }
 
 // Macro to compute compile-time constants and launch the kernel.
-#define LAUNCH_MOE_GATE_CONFIG(T, EXPERTS, EXPERT_GROUP, MAP_POLICY)                  \
-  do {                                                                                \
-    constexpr int vlen       = EXPERTS / WARP_SIZE;                                   \
-    int           block_x    = num_experts / vlen;                                    \
-    int           block_y    = block_size / block_x;                                  \
-    int64_t       num_blocks = (num_rows + block_y - 1) / block_y;                    \
-    dim3          block_dim(block_size, 1, 1);                                        \
-    constexpr int VPT          = (EXPERTS) / (EXPERT_GROUP);                          \
-    constexpr int ROWS_PER_CTA = block_size / (EXPERTS / vlen);                       \
-    moe_fused_gate_kernel_static<T, VPT, (EXPERTS), ROWS_PER_CTA, vlen, MAP_POLICY>   \
-        <<<num_blocks, block_dim, 0, stream>>>(input.data_ptr(),                      \
-                                               bias.data_ptr(),                       \
-                                               static_cast<float*>(output.data_ptr()), \
+#define LAUNCH_MOE_GATE_CONFIG(T, EXPERTS, EXPERT_GROUP, MAP_POLICY)                      \
+  do {                                                                                    \
+    constexpr int vlen       = EXPERTS / WARP_SIZE;                                       \
+    int           block_x    = num_experts / vlen;                                        \
+    int           block_y    = block_size / block_x;                                      \
+    int64_t       num_blocks = (num_rows + block_y - 1) / block_y;                        \
+    dim3          block_dim(block_size, 1, 1);                                            \
+    constexpr int VPT          = (EXPERTS) / (EXPERT_GROUP);                              \
+    constexpr int ROWS_PER_CTA = block_size / (EXPERTS / vlen);                           \
+    moe_fused_gate_kernel_static<T, VPT, (EXPERTS), ROWS_PER_CTA, vlen, MAP_POLICY>       \
+        <<<num_blocks, block_dim, 0, stream>>>(input.data_ptr(),                          \
+                                               bias.data_ptr(),                           \
+                                               static_cast<float*>(output.data_ptr()),    \
                                                static_cast<int32_t*>(indices.data_ptr()), \
-                                               num_rows,                              \
-                                               topk_group,                            \
-                                               topk,                                  \
-                                               num_fused_shared_experts,              \
-                                               routed_scaling_factor,                 \
-                                               renorm,                                \
-                                               apply_routed_scaling_factor_on_output, \
-                                               last_val,                              \
-                                               num_token_non_padded,                  \
-                                               static_index_map_ptr,                  \
-                                               dynamic_index_map_ptr,                 \
-                                               dynamic_index_map_valid_ptr,           \
-                                               random_index_ptr,                      \
-                                               num_physical_experts);                 \
-    dispatched = true;                                                                \
+                                               num_rows,                                  \
+                                               topk_group,                                \
+                                               topk,                                      \
+                                               num_fused_shared_experts,                  \
+                                               routed_scaling_factor,                     \
+                                               renorm,                                    \
+                                               apply_routed_scaling_factor_on_output,     \
+                                               last_val,                                  \
+                                               num_token_non_padded,                      \
+                                               static_index_map_ptr,                      \
+                                               dynamic_index_map_ptr,                     \
+                                               dynamic_index_map_valid_ptr,               \
+                                               random_index_ptr,                          \
+                                               num_physical_experts);                     \
+    dispatched = true;                                                                    \
   } while (0);
 
 //------------------------------------------------------------------------------
@@ -928,24 +928,24 @@ bool dispatch_moe_fuse_gate_static(ffi::TensorView output,
 
 #undef LAUNCH_MOE_GATE_CONFIG
 
-void moe_fused_gate(ffi::TensorView              output,
-                    ffi::TensorView              indices,
-                    ffi::TensorView              input,
-                    ffi::TensorView              bias,
-                    int64_t                      num_expert_group,
-                    int64_t                      topk_group,
-                    int64_t                      topk,
-                    int64_t                      num_fused_shared_experts,
-                    double                       routed_scaling_factor,
-                    bool                         renorm,
-                    bool                         apply_routed_scaling_factor_on_output,
-                    int64_t                      num_token_non_padded,
+void moe_fused_gate(ffi::TensorView                output,
+                    ffi::TensorView                indices,
+                    ffi::TensorView                input,
+                    ffi::TensorView                bias,
+                    int64_t                        num_expert_group,
+                    int64_t                        topk_group,
+                    int64_t                        topk,
+                    int64_t                        num_fused_shared_experts,
+                    double                         routed_scaling_factor,
+                    bool                           renorm,
+                    bool                           apply_routed_scaling_factor_on_output,
+                    int64_t                        num_token_non_padded,
                     ffi::Optional<ffi::TensorView> static_index_map,
                     ffi::Optional<ffi::TensorView> dynamic_index_map,
                     ffi::Optional<ffi::TensorView> dynamic_index_map_valid,
                     ffi::Optional<ffi::TensorView> random_index,
-                    int64_t                      num_physical_experts,
-                    int64_t                      map_policy) {
+                    int64_t                        num_physical_experts,
+                    int64_t                        map_policy) {
   CHECK_INPUT(output);
   CHECK_INPUT(indices);
   CHECK_INPUT(input);
@@ -1053,9 +1053,8 @@ void moe_fused_gate(ffi::TensorView              output,
 
   if (!static_dispatched) {
     int64_t computed_vpt = num_experts / num_expert_group;
-    TVM_FFI_ICHECK(computed_vpt <= MAX_VPT)
-        << "Per group experts: num_experts / num_expert_group = (" << computed_vpt
-        << ") exceeds the maximum supported (" << MAX_VPT << ")";
+    TVM_FFI_ICHECK(computed_vpt <= MAX_VPT) << "Per group experts: num_experts / num_expert_group = (" << computed_vpt
+                                            << ") exceeds the maximum supported (" << MAX_VPT << ")";
     dispatch_moe_fuse_gate_dynamic(output,
                                    indices,
                                    input,

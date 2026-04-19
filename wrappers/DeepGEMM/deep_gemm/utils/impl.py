@@ -2,6 +2,7 @@ import torch
 from typing import Optional
 
 _num_sms: Optional[int] = None
+__all__ = ["get_num_sms", "set_num_sms", "get_tc_util", "set_tc_util"]
 
 
 def get_num_sms() -> int:

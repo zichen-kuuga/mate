@@ -4,7 +4,6 @@ import deep_gemm
 
 from mate.testing.utils import (
     align,
-    ceil_div,
     group_quantize_fp8,
 )
 

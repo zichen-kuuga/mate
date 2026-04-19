@@ -28,7 +28,7 @@ dependencies = [
 [project.urls]
 Homepage = "https://github.com/MooreThreads/mate"
 Repository = "https://github.com/MooreThreads/mate"
-Documentation = "https://github.com/MooreThreads/mate/tree/main/wrappers/sage-attention"
+Documentation = "https://github.com/MooreThreads/mate/tree/main/wrappers/SageAttention"
 
 [tool.setuptools.packages.find]
 where = ["."]

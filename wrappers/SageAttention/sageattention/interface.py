@@ -8,11 +8,11 @@ and routes execution to MATE kernels on MUSA.
 from __future__ import annotations
 
 import math
-from typing import Any, Optional, Tuple, Union
+from typing import Any, Literal, Optional, Tuple, Union, overload
 
-import mate
 import torch
 from mate.jit.utils import maybe_contiguous
+from mate.sage_attention_interface import sage_attn_quantized
 from mate.testing import quantize_sage_attention_tensor
 
 
@@ -27,6 +27,7 @@ _SUPPORTED_DENSE_RECIPES = {
     (128, 128, -1, 128),
 }
 _SUPPORTED_QK_QUANT_DTYPES = {"int8", "fp8"}
+SageAttentionOutput = Tuple[torch.Tensor, torch.Tensor]
 
 
 def _validate_tensor_layout(tensor_layout: str) -> str:
@@ -125,8 +126,8 @@ def _compute_lse_correction(
             .squeeze(-1)
             .to(torch.float32)
         )
-    return torch.matmul(q, k_mean_broadcast.transpose(2, 3)).squeeze(-1).to(
-        torch.float32
+    return (
+        torch.matmul(q, k_mean_broadcast.transpose(2, 3)).squeeze(-1).to(torch.float32)
     )
 
 
@@ -169,7 +170,9 @@ def _run_quantized_sage_attention(
     _validate_inputs(q, k, v)
     resolved_quant_recipe = _validate_supported_quant_recipe(quant_recipe)
     resolved_qk_quant_dtype = _validate_qk_quant_dtype(qk_quant_dtype)
-    resolved_sm_scale = sm_scale if sm_scale is not None else 1.0 / math.sqrt(q.shape[-1])
+    resolved_sm_scale = (
+        sm_scale if sm_scale is not None else 1.0 / math.sqrt(q.shape[-1])
+    )
     output_dtype = q.dtype
     qk_quant_torch_dtype = _resolve_qk_quant_dtype(resolved_qk_quant_dtype)
 
@@ -178,7 +181,9 @@ def _run_quantized_sage_attention(
     v_bnhd = maybe_contiguous(_to_bnhd(v, tensor_layout).to(torch.bfloat16))
 
     lse_correction = (
-        _compute_lse_correction(q, k, tensor_layout) if return_lse and smooth_k else None
+        _compute_lse_correction(q, k, tensor_layout)
+        if return_lse and smooth_k
+        else None
     )
 
     q_quant, q_scale = quantize_sage_attention_tensor(
@@ -201,7 +206,7 @@ def _run_quantized_sage_attention(
         quant_dtype=torch.float8_e4m3fn,
     )
 
-    result = mate.sage_attention_interface.sage_attn_quantized(
+    result = sage_attn_quantized(
         q=q_quant,
         k=k_quant,
         v=v_quant,
@@ -223,6 +228,43 @@ def _run_quantized_sage_attention(
     )
 
 
+@overload
+def sageattn_qk_int8_pv_fp8_cuda_sm90(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    tensor_layout: str = "HND",
+    is_causal: bool = False,
+    qk_quant_gran: str = "per_thread",
+    qk_quant_dtype: str = _DEFAULT_QK_QUANT_DTYPE,
+    sm_scale: Optional[float] = None,
+    pv_accum_dtype: str = "fp32+fp32",
+    smooth_k: bool = True,
+    return_lse: Literal[False] = False,
+    quant_recipe: Optional[QuantRecipe] = None,
+    **kwargs: Any,
+) -> torch.Tensor: ...
+
+
+@overload
+def sageattn_qk_int8_pv_fp8_cuda_sm90(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    tensor_layout: str = "HND",
+    is_causal: bool = False,
+    qk_quant_gran: str = "per_thread",
+    qk_quant_dtype: str = _DEFAULT_QK_QUANT_DTYPE,
+    sm_scale: Optional[float] = None,
+    pv_accum_dtype: str = "fp32+fp32",
+    smooth_k: bool = True,
+    return_lse: Literal[True] = True,
+    quant_recipe: Optional[QuantRecipe] = None,
+    **kwargs: Any,
+) -> SageAttentionOutput: ...
+
+
+@overload
 def sageattn_qk_int8_pv_fp8_cuda_sm90(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -237,7 +279,24 @@ def sageattn_qk_int8_pv_fp8_cuda_sm90(
     return_lse: bool = False,
     quant_recipe: Optional[QuantRecipe] = None,
     **kwargs: Any,
-) -> Union[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]:
+) -> Union[torch.Tensor, SageAttentionOutput]: ...
+
+
+def sageattn_qk_int8_pv_fp8_cuda_sm90(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    tensor_layout: str = "HND",
+    is_causal: bool = False,
+    qk_quant_gran: str = "per_thread",
+    qk_quant_dtype: str = _DEFAULT_QK_QUANT_DTYPE,
+    sm_scale: Optional[float] = None,
+    pv_accum_dtype: str = "fp32+fp32",
+    smooth_k: bool = True,
+    return_lse: bool = False,
+    quant_recipe: Optional[QuantRecipe] = None,
+    **kwargs: Any,
+) -> Union[torch.Tensor, SageAttentionOutput]:
     r"""
     SageAttention wrapper with configurable QK quantization dtype on MUSA.
 
@@ -267,6 +326,41 @@ def sageattn_qk_int8_pv_fp8_cuda_sm90(
     )
 
 
+@overload
+def sageattn(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    tensor_layout: str = "HND",
+    is_causal: bool = False,
+    sm_scale: Optional[float] = None,
+    return_lse: Literal[False] = False,
+    qk_quant_gran: str = "per_thread",
+    qk_quant_dtype: str = _DEFAULT_QK_QUANT_DTYPE,
+    quant_recipe: Optional[QuantRecipe] = None,
+    smooth_k: bool = True,
+    **kwargs: Any,
+) -> torch.Tensor: ...
+
+
+@overload
+def sageattn(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    tensor_layout: str = "HND",
+    is_causal: bool = False,
+    sm_scale: Optional[float] = None,
+    return_lse: Literal[True] = True,
+    qk_quant_gran: str = "per_thread",
+    qk_quant_dtype: str = _DEFAULT_QK_QUANT_DTYPE,
+    quant_recipe: Optional[QuantRecipe] = None,
+    smooth_k: bool = True,
+    **kwargs: Any,
+) -> SageAttentionOutput: ...
+
+
+@overload
 def sageattn(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -280,7 +374,23 @@ def sageattn(
     quant_recipe: Optional[QuantRecipe] = None,
     smooth_k: bool = True,
     **kwargs: Any,
-) -> Union[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]:
+) -> Union[torch.Tensor, SageAttentionOutput]: ...
+
+
+def sageattn(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    tensor_layout: str = "HND",
+    is_causal: bool = False,
+    sm_scale: Optional[float] = None,
+    return_lse: bool = False,
+    qk_quant_gran: str = "per_thread",
+    qk_quant_dtype: str = _DEFAULT_QK_QUANT_DTYPE,
+    quant_recipe: Optional[QuantRecipe] = None,
+    smooth_k: bool = True,
+    **kwargs: Any,
+) -> Union[torch.Tensor, SageAttentionOutput]:
     r"""
     Automatically selects the supported SageAttention implementation on MUSA.
 

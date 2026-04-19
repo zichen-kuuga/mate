@@ -1,10 +1,7 @@
 import importlib.util
 import os
 import pathlib
-import re
-from collections.abc import Sequence
 
-import tvm_ffi.cpp.extension as tvm_ffi_ext
 from packaging.version import InvalidVersion, Version
 
 _package_root: pathlib.Path = pathlib.Path(__file__).resolve().parents[1]
@@ -80,47 +77,75 @@ def _resolve_mate_base_version(version_string: str | None = None) -> str:
     return Version(version_string or resolve_runtime_version_string()).base_version
 
 
-def _normalize_musa_arch_list(arch_list: str) -> str:
-    normalized = []
-    for arch in arch_list.split():
-        parts = arch.split(".")
-        if len(parts) != 2 or not all(part.isdigit() for part in parts):
-            raise ValueError(f"Invalid MUSA architecture: {arch}")
-        major, minor = parts
-        normalized.append(f"mp{major}{minor}")
-    if not normalized:
+def _parse_arch_token(arch: str) -> tuple[int, int]:
+    parts = arch.split(".")
+    if len(parts) != 2 or not all(part.isdigit() for part in parts):
+        raise ValueError(f"Invalid MUSA architecture: {arch}")
+    major, minor = (int(part) for part in parts)
+    return major, minor
+
+
+def _normalize_arch_pairs(arch_pairs: list[tuple[int, int]]) -> tuple[str, ...]:
+    unique_arch_pairs = sorted(set(arch_pairs))
+    if not unique_arch_pairs:
         raise ValueError("No MUSA architectures resolved for JIT cache namespace")
-    return "_".join(sorted(dict.fromkeys(normalized)))
+    return tuple(f"mp{major}{minor}" for major, minor in unique_arch_pairs)
 
 
-def _stringify_musa_target_flags(target_flags: str | Sequence[str]) -> str:
-    if isinstance(target_flags, str):
-        return target_flags
-    if isinstance(target_flags, Sequence):
-        return " ".join(str(flag) for flag in target_flags)
-    return str(target_flags)
+def _normalize_musa_arch_list(arch_list: str) -> tuple[str, ...]:
+    arch_pairs = [_parse_arch_token(arch) for arch in arch_list.split()]
+    return _normalize_arch_pairs(arch_pairs)
 
 
-def _parse_musa_target_flags(target_flags: str | Sequence[str]) -> str:
-    target_flags = _stringify_musa_target_flags(target_flags)
-    normalized = [
-        f"mp{match}" for match in re.findall(r"--offload-arch=mp_(\d+)", target_flags)
-    ]
-    if not normalized:
-        raise ValueError(f"No MUSA architectures found in target flags: {target_flags}")
-    return "_".join(sorted(dict.fromkeys(normalized)))
+def _detect_visible_musa_arch_list() -> tuple[str, ...]:
+    try:
+        import torch_musa
+    except Exception as exc:
+        raise RuntimeError(
+            "Unable to auto-detect visible MUSA architectures because torch_musa "
+            "is not available. Set MATE_MUSA_ARCH_LIST explicitly, for example "
+            "'MATE_MUSA_ARCH_LIST=3.1'."
+        ) from exc
+
+    if not torch_musa.is_available():
+        raise RuntimeError(
+            "Unable to auto-detect visible MUSA architectures because no MUSA "
+            "device is available. Set MATE_MUSA_ARCH_LIST explicitly, for example "
+            "'MATE_MUSA_ARCH_LIST=3.1'."
+        )
+
+    arch_pairs: list[tuple[int, int]] = []
+    for device_idx in range(torch_musa.device_count()):
+        props = torch_musa.get_device_properties(device_idx)
+        arch_pairs.append((int(props.major), int(props.minor)))
+    return _normalize_arch_pairs(arch_pairs)
+
+
+def resolve_musa_arch_list() -> tuple[str, ...]:
+    arch_list = os.environ.get("MATE_MUSA_ARCH_LIST")
+    if arch_list is not None:
+        stripped = arch_list.strip()
+        if not stripped:
+            raise ValueError("MATE_MUSA_ARCH_LIST is set but empty.")
+        return _normalize_musa_arch_list(stripped)
+    return _detect_visible_musa_arch_list()
+
+
+def resolve_musa_target_flags() -> tuple[str, ...]:
+    return tuple(f"--offload-arch=mp_{arch[2:]}" for arch in resolve_musa_arch_list())
 
 
 def resolve_musa_arch_key() -> str:
-    arch_list = os.environ.get("TVM_FFI_MUSA_ARCH_LIST")
-    if arch_list:
-        return _normalize_musa_arch_list(arch_list)
-    return _parse_musa_target_flags(tvm_ffi_ext._get_musa_target())
+    return "_".join(resolve_musa_arch_list())
 
 
 MATE_VERSION = Version(resolve_runtime_version_string())
 MATE_BASE_VERSION = MATE_VERSION.base_version
-MATE_MUSA_ARCH_KEY = resolve_musa_arch_key()
+MATE_MUSA_ARCH_LIST = resolve_musa_arch_list()
+MATE_MUSA_TARGET_FLAGS = tuple(
+    f"--offload-arch=mp_{arch[2:]}" for arch in MATE_MUSA_ARCH_LIST
+)
+MATE_MUSA_ARCH_KEY = "_".join(MATE_MUSA_ARCH_LIST)
 
 MATE_BASE_DIR: pathlib.Path = pathlib.Path(
     os.getenv("MATE_WORKSPACE_BASE", pathlib.Path.home().as_posix())
@@ -156,6 +181,10 @@ MATE_TEMPLATE_DIR: pathlib.Path = MATE_CSRC_DIR / "templates"
 MATE_INCLUDE_DIR: pathlib.Path = _resolve_repo_or_packaged("include", "include")
 MUTLASS_INCLUDE_DIR: pathlib.Path = _resolve_repo_or_packaged(
     "3rdparty/mutlass/include", "mutlass/include"
+)
+MUALG_INCLUDE_DIR: pathlib.Path = _resolve_repo_or_packaged("3rdparty/muAlg", "muAlg")
+MUTHRUST_INCLUDE_DIR: pathlib.Path = _resolve_repo_or_packaged(
+    "3rdparty/muThrust", "muThrust"
 )
 MATE_AOT_DIR: pathlib.Path = MATE_DATA / "aot"
 

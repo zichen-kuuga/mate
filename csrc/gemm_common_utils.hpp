@@ -11,7 +11,8 @@ inline void fill_zero_tensor(ffi::TensorView tensor) {
   }
   CHECK_MUSA(tensor);
   ffi::MUSADeviceGuard device_guard(tensor.device().device_id);
-  fill_mudnn_tensor(get_stream(tensor.device()), tensor.data_ptr(), tensor.dtype(), tensor.shape(), tensor.strides(), 0.0);
+  fill_mudnn_tensor(
+      get_stream(tensor.device()), tensor.data_ptr(), tensor.dtype(), tensor.shape(), tensor.strides(), 0.0);
 }
 
 inline bool gemm_early_return(int m, int n, int k, ffi::TensorView out) {

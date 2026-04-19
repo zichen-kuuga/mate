@@ -653,15 +653,15 @@ void dispatch_flash_atten_asm(ffi::TensorView q,
   args.data_type = q.dtype();
 
   ffi::MUSADeviceGuard device_guard(q.device().device_id);
-  musaDeviceProp dprops{};
+  musaDeviceProp       dprops{};
   MATE_MUSA_RUNTIME_CHECK(musaGetDeviceProperties(&dprops, q.device().device_id));
   args.num_mp = dprops.multiProcessorCount;
 
-  args.batch      = static_cast<int32_t>(q.size(0));
-  args.seqlen_q   = static_cast<int32_t>(q.size(1));
-  args.nr_heads   = static_cast<int32_t>(q.size(2));
-  args.headdim_qk = static_cast<int32_t>(q.size(3));
-  args.seqlen_kv  = static_cast<int32_t>(k.size(1));
+  args.batch       = static_cast<int32_t>(q.size(0));
+  args.seqlen_q    = static_cast<int32_t>(q.size(1));
+  args.nr_heads    = static_cast<int32_t>(q.size(2));
+  args.headdim_qk  = static_cast<int32_t>(q.size(3));
+  args.seqlen_kv   = static_cast<int32_t>(k.size(1));
   args.nr_heads_kv = static_cast<int32_t>(k.size(2));
   args.headdim_v   = static_cast<int32_t>(v.size(3));
 
@@ -675,15 +675,15 @@ void dispatch_flash_atten_asm(ffi::TensorView q,
   expect_shape(out, {args.batch, args.seqlen_q, args.nr_heads, args.headdim_v}, "out");
   expect_shape(out_lse, {args.batch, args.nr_heads, args.seqlen_q}, "out_lse");
 
-  args.batch_stride_q = static_cast<int32_t>(q.stride(0));
-  args.head_stride_q  = static_cast<int32_t>(q.stride(2));
-  args.seq_stride_q   = static_cast<int32_t>(q.stride(1));
-  args.batch_stride_k = static_cast<int32_t>(k.stride(0));
-  args.head_stride_k  = static_cast<int32_t>(k.stride(2));
-  args.seq_stride_k   = static_cast<int32_t>(k.stride(1));
-  args.batch_stride_v = static_cast<int32_t>(v.stride(0));
-  args.head_stride_v  = static_cast<int32_t>(v.stride(2));
-  args.seq_stride_v   = static_cast<int32_t>(v.stride(1));
+  args.batch_stride_q   = static_cast<int32_t>(q.stride(0));
+  args.head_stride_q    = static_cast<int32_t>(q.stride(2));
+  args.seq_stride_q     = static_cast<int32_t>(q.stride(1));
+  args.batch_stride_k   = static_cast<int32_t>(k.stride(0));
+  args.head_stride_k    = static_cast<int32_t>(k.stride(2));
+  args.seq_stride_k     = static_cast<int32_t>(k.stride(1));
+  args.batch_stride_v   = static_cast<int32_t>(v.stride(0));
+  args.head_stride_v    = static_cast<int32_t>(v.stride(2));
+  args.seq_stride_v     = static_cast<int32_t>(v.stride(1));
   args.batch_stride_out = static_cast<int32_t>(out.stride(0));
   args.head_stride_out  = static_cast<int32_t>(out.stride(2));
   args.seq_stride_out   = static_cast<int32_t>(out.stride(1));
@@ -696,10 +696,10 @@ void dispatch_flash_atten_asm(ffi::TensorView q,
   args.p_output      = out.data_ptr();
   args.p_lse_output  = out_lse.data_ptr();
 
-  musaStream_t stream = get_stream(q.device());
-  using Kernel        = mate::flash_attention::mubin::FlashAttentionAsmKernel<Args>;
+  musaStream_t stream                 = get_stream(q.device());
+  using Kernel                        = mate::flash_attention::mubin::FlashAttentionAsmKernel<Args>;
   auto [param, config, launch_config] = Kernel::to_underlying_arguments(args, stream);
-  auto kernel = Kernel(param, config, launch_config);
+  auto kernel                         = Kernel(param, config, launch_config);
   kernel.run();
 }
 
@@ -770,8 +770,7 @@ void dispatch_flash_atten_varlen_asm(ffi::TensorView q,
     std::array<int64_t, 4> out_shape{1, out.size(0), out.size(1), out.size(2)};
     std::array<int64_t, 4> out_strides{out.size(0) * out.stride(0), out.stride(0), out.stride(1), out.stride(2)};
     std::array<int64_t, 3> out_lse_shape{1, out_lse.size(0), out_lse.size(1)};
-    std::array<int64_t, 3> out_lse_strides{
-        out_lse.size(0) * out_lse.stride(0), out_lse.stride(0), out_lse.stride(1)};
+    std::array<int64_t, 3> out_lse_strides{out_lse.size(0) * out_lse.stride(0), out_lse.stride(0), out_lse.stride(1)};
     dispatch_flash_atten_asm(q.as_strided(ffi::ShapeView(q_shape.data(), q_shape.size()),
                                           ffi::ShapeView(q_strides.data(), q_strides.size())),
                              k.as_strided(ffi::ShapeView(k_shape.data(), k_shape.size()),
@@ -788,7 +787,7 @@ void dispatch_flash_atten_varlen_asm(ffi::TensorView q,
   }
 
   ffi::MUSADeviceGuard device_guard(q.device().device_id);
-  musaDeviceProp dprops{};
+  musaDeviceProp       dprops{};
   MATE_MUSA_RUNTIME_CHECK(musaGetDeviceProperties(&dprops, q.device().device_id));
   args.num_mp = dprops.multiProcessorCount;
 
@@ -811,31 +810,31 @@ void dispatch_flash_atten_varlen_asm(ffi::TensorView q,
   expect_shape(out, {args.total_seqlen_q, args.nr_heads, args.headdim_v}, "out");
   expect_shape(out_lse, {args.nr_heads, args.total_seqlen_q}, "out_lse");
 
-  args.total_seqlen_stride_q = static_cast<int32_t>(q.stride(0));
-  args.head_stride_q         = static_cast<int32_t>(q.stride(1));
-  args.total_seqlen_stride_k = static_cast<int32_t>(k.stride(0));
-  args.head_stride_k         = static_cast<int32_t>(k.stride(1));
-  args.total_seqlen_stride_v = static_cast<int32_t>(v.stride(0));
-  args.head_stride_v         = static_cast<int32_t>(v.stride(1));
+  args.total_seqlen_stride_q   = static_cast<int32_t>(q.stride(0));
+  args.head_stride_q           = static_cast<int32_t>(q.stride(1));
+  args.total_seqlen_stride_k   = static_cast<int32_t>(k.stride(0));
+  args.head_stride_k           = static_cast<int32_t>(k.stride(1));
+  args.total_seqlen_stride_v   = static_cast<int32_t>(v.stride(0));
+  args.head_stride_v           = static_cast<int32_t>(v.stride(1));
   args.total_seqlen_stride_out = static_cast<int32_t>(out.stride(0));
   args.head_stride_out         = static_cast<int32_t>(out.stride(1));
 
-  args.nr_k          = static_cast<int32_t>(k.numel());
-  args.max_seqlen_q  = static_cast<int32_t>(max_seqlen_q);
-  args.max_seqlen_kv = static_cast<int32_t>(max_seqlen_kv);
-  args.p_q           = q.data_ptr();
-  args.p_k           = k.data_ptr();
-  args.p_v           = v.data_ptr();
-  args.softmax_scale = softmax_scale;
+  args.nr_k                = static_cast<int32_t>(k.numel());
+  args.max_seqlen_q        = static_cast<int32_t>(max_seqlen_q);
+  args.max_seqlen_kv       = static_cast<int32_t>(max_seqlen_kv);
+  args.p_q                 = q.data_ptr();
+  args.p_k                 = k.data_ptr();
+  args.p_v                 = v.data_ptr();
+  args.softmax_scale       = softmax_scale;
   args.p_input_cu_seqlen_q = input_cu_seqlen_q.data_ptr();
   args.p_input_cu_seqlen_k = input_cu_seqlen_k.data_ptr();
-  args.p_output           = out.data_ptr();
-  args.p_lse_output       = out_lse.data_ptr();
+  args.p_output            = out.data_ptr();
+  args.p_lse_output        = out_lse.data_ptr();
 
-  musaStream_t stream = get_stream(q.device());
-  using Kernel        = mate::flash_attention::mubin::FlashAttentionVarlenAsmKernel<Args>;
+  musaStream_t stream                 = get_stream(q.device());
+  using Kernel                        = mate::flash_attention::mubin::FlashAttentionVarlenAsmKernel<Args>;
   auto [param, config, launch_config] = Kernel::to_underlying_arguments(args, stream);
-  auto kernel = Kernel(param, config, launch_config);
+  auto kernel                         = Kernel(param, config, launch_config);
   kernel.run();
 }
 

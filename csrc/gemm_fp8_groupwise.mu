@@ -1,7 +1,7 @@
+#include <mudnn_xmma.h>
 #include <musa.h>
 #include <musa_bf16.h>
 #include <musa_fp16.h>
-#include <mudnn_xmma.h>
 #include <musa_runtime.h>
 
 #include <string>
@@ -53,7 +53,7 @@ struct MatMulFP8ScaledParam {
 namespace {
 
 namespace gemm_common = mate::gemm::common;
-namespace gemm_mudnn = mate::gemm::mudnn;
+namespace gemm_mudnn  = mate::gemm::mudnn;
 
 MatMulScalingMode get_scaling_mode_gemm_fp8(const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk) {
   const int scale_granularity_m = static_cast<int>(std::get<0>(scale_granularity_mnk));
@@ -87,7 +87,7 @@ void gemm_fp8_mudnn_run(const MatMulFP8ScaledParam& param, musa::dnn::Handle& ha
 
   const int64_t scale_a_dim0 = param.major_scale_a == TensorMajor::K ? param.scale_a_m : param.scale_a_k;
   const int64_t scale_a_dim1 = param.major_scale_a == TensorMajor::K ? param.scale_a_k : param.scale_a_m;
-  auto scale_a = make_mudnn_tensor(
+  auto          scale_a      = make_mudnn_tensor(
       param.p_scale_a, dl_float32, {scale_a_dim0, scale_a_dim1}, {param.stride_scale_a[0], param.stride_scale_a[1]});
 
   musa::dnn::Tensor scale_b;
@@ -96,14 +96,14 @@ void gemm_fp8_mudnn_run(const MatMulFP8ScaledParam& param, musa::dnn::Handle& ha
   } else {
     const int64_t scale_b_dim0 = param.major_scale_b == TensorMajor::K ? param.scale_b_n : param.scale_b_k;
     const int64_t scale_b_dim1 = param.major_scale_b == TensorMajor::K ? param.scale_b_k : param.scale_b_n;
-    scale_b = make_mudnn_tensor(
+    scale_b                    = make_mudnn_tensor(
         param.p_scale_b, dl_float32, {scale_b_dim0, scale_b_dim1}, {param.stride_scale_b[0], param.stride_scale_b[1]});
   }
 
   musa::dnn::MatMulLtParam lt_param;
-  const bool is_scale_mn_major = param.major_scale_a == TensorMajor::MN;
-  MATE_MUDNN_STATUS_CHECK(
-      lt_param.SetScale(scale_a, scale_b, musa::dnn::Tensor{}, musa::dnn::Tensor{}, param.quant_tile, is_scale_mn_major));
+  const bool               is_scale_mn_major = param.major_scale_a == TensorMajor::MN;
+  MATE_MUDNN_STATUS_CHECK(lt_param.SetScale(
+      scale_a, scale_b, musa::dnn::Tensor{}, musa::dnn::Tensor{}, param.quant_tile, is_scale_mn_major));
   gemm_mudnn::run_mudnn_lt_matmul(handle, d, a, b, param.major_a, param.major_b, lt_param);
 }
 
@@ -116,15 +116,15 @@ void dispatch_backend(const MatMulFP8ScaledParam& param, const std::string& back
 
 }  // namespace
 
-void gemm_fp8_nt_groupwise(ffi::TensorView a,
-                           ffi::TensorView b,
-                           ffi::TensorView scale_a,
-                           ffi::TensorView scale_b,
-                           const std::string& scale_major_mode,
-                           int64_t mma_sm,
+void gemm_fp8_nt_groupwise(ffi::TensorView                              a,
+                           ffi::TensorView                              b,
+                           ffi::TensorView                              scale_a,
+                           ffi::TensorView                              scale_b,
+                           const std::string&                           scale_major_mode,
+                           int64_t                                      mma_sm,
                            const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk,
-                           ffi::TensorView d,
-                           const std::string& backend) {
+                           ffi::TensorView                              d,
+                           const std::string&                           backend) {
   check_mp31(a.device(), "gemm_fp8_nt_groupwise");
   CHECK_MUSA(a);
   CHECK_MUSA(b);
@@ -171,10 +171,10 @@ void gemm_fp8_nt_groupwise(ffi::TensorView a,
   param.scale_granularity_n = static_cast<int>(std::get<1>(scale_granularity_mnk));
   param.scale_granularity_k = static_cast<int>(std::get<2>(scale_granularity_mnk));
   param.scale_mode          = get_scaling_mode_gemm_fp8(scale_granularity_mnk);
-  param.quant_tile = (param.scale_mode == MatMulScalingMode::CHANNEL_CHANNEL ||
-                      param.scale_mode == MatMulScalingMode::CHANNEL_TENSOR)
-                         ? 0
-                         : param.scale_granularity_k;
+  param.quant_tile =
+      (param.scale_mode == MatMulScalingMode::CHANNEL_CHANNEL || param.scale_mode == MatMulScalingMode::CHANNEL_TENSOR)
+          ? 0
+          : param.scale_granularity_k;
 
   CHECK_CONTIGUOUS(scale_a);
   if (param.scale_mode == MatMulScalingMode::CHANNEL_TENSOR) {

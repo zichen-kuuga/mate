@@ -52,8 +52,7 @@ def relative_l1_distance(x: torch.Tensor, y: torch.Tensor) -> float:
     x_flat = x.reshape(-1).to(torch.float32)
     y_flat = y.reshape(-1).to(torch.float32)
     return (
-        (x_flat - y_flat).abs().sum()
-        / (x_flat.abs().sum() + y_flat.abs().sum() + 1e-8)
+        (x_flat - y_flat).abs().sum() / (x_flat.abs().sum() + y_flat.abs().sum() + 1e-8)
     ).item()
 
 
@@ -176,8 +175,10 @@ def _compute_lse_reference(
             .to(torch.float32)
         )
     else:
-        lse_correction = torch.matmul(q, k_mean_broadcast.transpose(2, 3)).squeeze(-1).to(
-            torch.float32
+        lse_correction = (
+            torch.matmul(q, k_mean_broadcast.transpose(2, 3))
+            .squeeze(-1)
+            .to(torch.float32)
         )
     return lse_ref + lse_correction * scale
 

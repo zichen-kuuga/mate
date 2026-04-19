@@ -20,7 +20,7 @@ This file provides guidance to AI-assisted contributions to MATE.
 | Enable API logging (with stats) | `export MATE_LOGLEVEL=5` |
 | Set API log destination | `export MATE_LOGDEST=mylog.txt` |
 | Enable verbose JIT logging | `export MATE_JIT_VERBOSE=1` |
-| Set target architectures | `export TVM_FFI_MUSA_ARCH_LIST="3.1"` |
+| Set target architectures | `export MATE_MUSA_ARCH_LIST="3.1"` |
 
 
 ## Quick Start for Development

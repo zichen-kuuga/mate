@@ -17,12 +17,12 @@ inline void validate_mudnn_backend(const std::string& backend, const char* func_
   TVM_FFI_THROW(ValueError) << func_name << " got unsupported backend: " << backend;
 }
 
-inline void run_mudnn_lt_matmul(musa::dnn::Handle& handle,
-                                musa::dnn::Tensor& output,
-                                const musa::dnn::Tensor& a,
-                                const musa::dnn::Tensor& b,
-                                TensorMajor major_a,
-                                TensorMajor major_b,
+inline void run_mudnn_lt_matmul(musa::dnn::Handle&              handle,
+                                musa::dnn::Tensor&              output,
+                                const musa::dnn::Tensor&        a,
+                                const musa::dnn::Tensor&        b,
+                                TensorMajor                     major_a,
+                                TensorMajor                     major_b,
                                 const musa::dnn::MatMulLtParam& lt_param) {
   musa::dnn::BatchMatMul bmm;
   MATE_MUDNN_STATUS_CHECK(bmm.SetComputeMode(musa::dnn::BatchMatMul::ComputeMode::TENSOR));

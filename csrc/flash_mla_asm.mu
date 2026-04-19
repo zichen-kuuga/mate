@@ -5,10 +5,10 @@
 #include <mutlass/fast_math.h>
 
 #include <cmath>
-#include <mutex>
-#include <optional>
 #include <mute/algorithm/tuple_algorithms.hpp>
 #include <mute/arch/copy_mp31_desc.hpp>
+#include <mutex>
+#include <optional>
 
 #include "asm_common.hpp"
 #include "attention_combine.hpp"
@@ -542,19 +542,19 @@ void flash_mla_asm(ffi::TensorView                q_nope,
   TVM_FFI_ICHECK(is_bf16_or_fp16_dtype(q_nope.dtype())) << "flash_mla_asm only supports fp16 and bf16";
 
   mate::flash_mla::MLAAsmArgs args{};
-  args.is_causal   = is_causal;
-  args.is_varlen_q = is_varlen_q;
-  args.data_type   = q_nope.dtype();
+  args.is_causal       = is_causal;
+  args.is_varlen_q     = is_varlen_q;
+  args.data_type       = q_nope.dtype();
   args.page_block_size = 64;
   args.nr_block        = static_cast<int32_t>(ckv.size(0));
 
-  args.batch      = !is_varlen_q ? static_cast<int32_t>(q_nope.size(0))
-                                 : static_cast<int32_t>(cu_seqlens_q.value().size(0) - 1);
+  args.batch =
+      !is_varlen_q ? static_cast<int32_t>(q_nope.size(0)) : static_cast<int32_t>(cu_seqlens_q.value().size(0) - 1);
   args.seqlen_q   = !is_varlen_q ? static_cast<int32_t>(q_nope.size(1)) : static_cast<int32_t>(max_seqlen_q.value());
   args.nr_heads   = static_cast<int32_t>(q_nope.size(-2));
   args.headdim_qk = static_cast<int32_t>(q_nope.size(-1) + q_pe.size(-1));
-  args.total_q    = !is_varlen_q ? static_cast<int32_t>(q_nope.size(0) * q_nope.size(1))
-                                 : static_cast<int32_t>(q_nope.size(0));
+  args.total_q =
+      !is_varlen_q ? static_cast<int32_t>(q_nope.size(0) * q_nope.size(1)) : static_cast<int32_t>(q_nope.size(0));
   args.seqlen_kv   = args.page_block_size;
   args.nr_heads_kv = 1;
   args.headdim_v   = static_cast<int32_t>(ckv.size(-1));
@@ -623,34 +623,24 @@ void flash_mla_asm(ffi::TensorView                q_nope,
 
   StridedTensorView q_nope_reshaped =
       !is_varlen_q
-          ? StridedTensorView(q_nope,
-                              ffi::Shape{args.batch, args.seqlen_q, args.nr_heads, 8, 64},
-                              ffi::Shape{q_nope.stride(0),
-                                         q_nope.stride(1),
-                                         q_nope.stride(2),
-                                         64 * q_nope.stride(-1),
-                                         q_nope.stride(-1)})
-          : StridedTensorView(q_nope,
-                              ffi::Shape{args.total_q, args.nr_heads, 8, 64},
-                              ffi::Shape{q_nope.stride(0),
-                                         q_nope.stride(1),
-                                         64 * q_nope.stride(-1),
-                                         q_nope.stride(-1)});
+          ? StridedTensorView(
+                q_nope,
+                ffi::Shape{args.batch, args.seqlen_q, args.nr_heads, 8, 64},
+                ffi::Shape{
+                    q_nope.stride(0), q_nope.stride(1), q_nope.stride(2), 64 * q_nope.stride(-1), q_nope.stride(-1)})
+          : StridedTensorView(
+                q_nope,
+                ffi::Shape{args.total_q, args.nr_heads, 8, 64},
+                ffi::Shape{q_nope.stride(0), q_nope.stride(1), 64 * q_nope.stride(-1), q_nope.stride(-1)});
   StridedTensorView q_pe_reshaped =
       !is_varlen_q
-          ? StridedTensorView(q_pe,
-                              ffi::Shape{args.batch, args.seqlen_q, args.nr_heads, 1, 64},
-                              ffi::Shape{q_pe.stride(0),
-                                         q_pe.stride(1),
-                                         q_pe.stride(2),
-                                         64 * q_pe.stride(-1),
-                                         q_pe.stride(-1)})
+          ? StridedTensorView(
+                q_pe,
+                ffi::Shape{args.batch, args.seqlen_q, args.nr_heads, 1, 64},
+                ffi::Shape{q_pe.stride(0), q_pe.stride(1), q_pe.stride(2), 64 * q_pe.stride(-1), q_pe.stride(-1)})
           : StridedTensorView(q_pe,
                               ffi::Shape{args.total_q, args.nr_heads, 1, 64},
-                              ffi::Shape{q_pe.stride(0),
-                                         q_pe.stride(1),
-                                         64 * q_pe.stride(-1),
-                                         q_pe.stride(-1)});
+                              ffi::Shape{q_pe.stride(0), q_pe.stride(1), 64 * q_pe.stride(-1), q_pe.stride(-1)});
 
   auto q_nope_work = q_nope_reshaped.view;
   auto q_pe_work   = q_pe_reshaped.view;
@@ -674,33 +664,32 @@ void flash_mla_asm(ffi::TensorView                q_nope,
 
   const int64_t ckv_stride_block     = ckv.stride(0);
   const int64_t ckv_stride_page_size = ckv.stride(1);
-  args.stride_k[0] = static_cast<int32_t>(8 * ckv_stride_page_size);
-  args.stride_k[1] = static_cast<int32_t>(ckv_stride_page_size);
-  args.stride_k[2] = static_cast<int32_t>(64 * ckv_stride_page_size);
-  args.stride_k[3] = static_cast<int32_t>(ckv_stride_block);
-  args.stride_v[0] = static_cast<int32_t>(ckv_stride_page_size);
-  args.stride_v[1] = static_cast<int32_t>(ckv_stride_page_size);
-  args.stride_v[2] = static_cast<int32_t>(ckv_stride_page_size);
-  args.stride_v[3] = static_cast<int32_t>(ckv_stride_block);
+  args.stride_k[0]                   = static_cast<int32_t>(8 * ckv_stride_page_size);
+  args.stride_k[1]                   = static_cast<int32_t>(ckv_stride_page_size);
+  args.stride_k[2]                   = static_cast<int32_t>(64 * ckv_stride_page_size);
+  args.stride_k[3]                   = static_cast<int32_t>(ckv_stride_block);
+  args.stride_v[0]                   = static_cast<int32_t>(ckv_stride_page_size);
+  args.stride_v[1]                   = static_cast<int32_t>(ckv_stride_page_size);
+  args.stride_v[2]                   = static_cast<int32_t>(ckv_stride_page_size);
+  args.stride_v[3]                   = static_cast<int32_t>(ckv_stride_block);
 
   args.block_table_stride0 = static_cast<int32_t>(block_table.stride(0));
   args.softmax_scale       = softmax_scale;
   args.q_seq_per_hk        = q_seq_per_hk;
   args.nr_mp_parts         = static_cast<int32_t>(tile_scheduler_metadata.size(0));
 
-  const int head_out = args.nr_heads_kv;
+  const int                        head_out = args.nr_heads_kv;
   std::optional<StridedTensorView> out_view;
   std::optional<StridedTensorView> out_lse_view;
-  ffi::TensorView                  out_work = out;
+  ffi::TensorView                  out_work     = out;
   ffi::TensorView                  out_lse_work = out_lse;
   if (!is_varlen_q) {
     out_view.emplace(out,
                      ffi::Shape{args.batch, q_seq_per_hk, head_out, headdim_latent},
                      ffi::Shape{out.stride(0), out.stride(2), out.stride(2), out.stride(3)});
-    out_lse_view.emplace(out_lse,
-                         ffi::Shape{args.batch, head_out, q_seq_per_hk},
-                         ffi::Shape{out_lse.stride(0), out_lse.stride(0), 1});
-    out_work = out_view->view;
+    out_lse_view.emplace(
+        out_lse, ffi::Shape{args.batch, head_out, q_seq_per_hk}, ffi::Shape{out_lse.stride(0), out_lse.stride(0), 1});
+    out_work     = out_view->view;
     out_lse_work = out_lse_view->view;
   }
 
@@ -713,46 +702,44 @@ void flash_mla_asm(ffi::TensorView                q_nope,
     args.nosplit_batch_stride_lse = static_cast<int32_t>(out_lse_work.stride(0));
     args.head_stride_lse          = static_cast<int32_t>(out_lse_work.stride(1));
   } else {
-    args.seq_stride_out  = static_cast<int32_t>(out.stride(-3));
-    args.head_stride_out = static_cast<int32_t>(out.stride(-2));
-    args.head_stride_lse = static_cast<int32_t>(out_lse.stride(-2));
+    args.seq_stride_out   = static_cast<int32_t>(out.stride(-3));
+    args.head_stride_out  = static_cast<int32_t>(out.stride(-2));
+    args.head_stride_lse  = static_cast<int32_t>(out_lse.stride(-2));
     args.batch_stride_lse = args.seqlen_q * 128;
     args.seq_stride_lse   = 128;
   }
 
-  const int total_num_splits = args.batch + static_cast<int>(tile_scheduler_metadata.size(0));
-  const int num_mp_parts     = static_cast<int>(tile_scheduler_metadata.size(0));
-  ffi::Tensor softmax_lse_accum = alloc_tensor(ffi::Shape{total_num_splits, head_out, q_seq_per_hk},
-                                               dl_float32,
-                                               q_nope.device());
-  ffi::Tensor out_accum = alloc_tensor(ffi::Shape{total_num_splits, head_out, q_seq_per_hk, headdim_latent},
-                                       dl_float32,
-                                       q_nope.device());
+  const int   total_num_splits = args.batch + static_cast<int>(tile_scheduler_metadata.size(0));
+  const int   num_mp_parts     = static_cast<int>(tile_scheduler_metadata.size(0));
+  ffi::Tensor softmax_lse_accum =
+      alloc_tensor(ffi::Shape{total_num_splits, head_out, q_seq_per_hk}, dl_float32, q_nope.device());
+  ffi::Tensor out_accum =
+      alloc_tensor(ffi::Shape{total_num_splits, head_out, q_seq_per_hk, headdim_latent}, dl_float32, q_nope.device());
 
   if (is_varlen_q) {
     args.batch_stride_out = static_cast<int32_t>(out_accum.stride(0));
   }
 
-  args.p_output          = !is_varlen_q ? out_work.data_ptr() : out.data_ptr();
-  args.p_lse_output      = !is_varlen_q ? out_lse_work.data_ptr() : out_lse.data_ptr();
-  args.out_accum_ptr     = out_accum.data_ptr();
-  args.out_lseaccum_ptr  = softmax_lse_accum.data_ptr();
-  args.p_q               = q_nope_work.data_ptr();
-  args.p_q_rope          = q_pe_work.data_ptr();
-  args.p_k               = ckv.data_ptr();
-  args.p_v               = ckv.data_ptr();
-  args.kv_cache_ptr      = nullptr;
-  args.block_table_ptr   = block_table.data_ptr();
-  args.cache_seqlen_ptr  = seqlens_k.data_ptr();
+  args.p_output                    = !is_varlen_q ? out_work.data_ptr() : out.data_ptr();
+  args.p_lse_output                = !is_varlen_q ? out_lse_work.data_ptr() : out_lse.data_ptr();
+  args.out_accum_ptr               = out_accum.data_ptr();
+  args.out_lseaccum_ptr            = softmax_lse_accum.data_ptr();
+  args.p_q                         = q_nope_work.data_ptr();
+  args.p_q_rope                    = q_pe_work.data_ptr();
+  args.p_k                         = ckv.data_ptr();
+  args.p_v                         = ckv.data_ptr();
+  args.kv_cache_ptr                = nullptr;
+  args.block_table_ptr             = block_table.data_ptr();
+  args.cache_seqlen_ptr            = seqlens_k.data_ptr();
   args.tile_scheduler_metadata_ptr = tile_scheduler_metadata.data_ptr();
   args.num_splits_ptr              = num_splits.data_ptr();
   args.seqlens_q_ptr               = is_varlen_q ? cu_seqlens_q.value().data_ptr() : nullptr;
 
   musaStream_t stream = get_stream(q_nope.device());
 
-  using Kernel = mate::flash_mla::mubin::MLAAsmKernel;
+  using Kernel                         = mate::flash_mla::mubin::MLAAsmKernel;
   auto [params, config, launch_config] = Kernel::to_underlying_arguments(args, stream);
-  auto kernel = Kernel(params, config, launch_config);
+  auto kernel                          = Kernel(params, config, launch_config);
   kernel.run();
 
   mate::flash_mla::MlaCombineParams combine_params{};
@@ -764,14 +751,14 @@ void flash_mla_asm(ffi::TensorView                q_nope,
   combine_params.num_splits_ptr       = static_cast<int*>(num_splits.data_ptr());
   combine_params.seqlens_q_ptr        = static_cast<int*>(args.seqlens_q_ptr);
   combine_params.o_batch_stride       = !is_varlen_q ? static_cast<int>(out_work.stride(0)) : q_seq_per_hk;
-  combine_params.o_row_stride         = !is_varlen_q ? static_cast<int>(out_work.stride(1)) : static_cast<int>(out.stride(1));
-  combine_params.o_head_stride        = !is_varlen_q ? static_cast<int>(out_work.stride(2)) : 0;
-  combine_params.max_q_seq_per_hk     = q_seq_per_hk;
-  combine_params.total_q              = args.total_q;
-  combine_params.h_r                  = args.nr_heads;
-  combine_params.h_k                  = 1;
-  combine_params.batch_size           = args.batch;
-  combine_params.num_mp_parts         = num_mp_parts;
+  combine_params.o_row_stride  = !is_varlen_q ? static_cast<int>(out_work.stride(1)) : static_cast<int>(out.stride(1));
+  combine_params.o_head_stride = !is_varlen_q ? static_cast<int>(out_work.stride(2)) : 0;
+  combine_params.max_q_seq_per_hk = q_seq_per_hk;
+  combine_params.total_q          = args.total_q;
+  combine_params.h_r              = args.nr_heads;
+  combine_params.h_k              = 1;
+  combine_params.batch_size       = args.batch;
+  combine_params.num_mp_parts     = num_mp_parts;
 
   if (dtype_equal(args.data_type, dl_float16)) {
     if (is_varlen_q) {

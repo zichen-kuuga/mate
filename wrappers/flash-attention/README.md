@@ -45,12 +45,10 @@ Install a built wheel:
 pip install dist/flash_attn_3-*.whl
 ```
 
-If you previously installed the legacy `mate-flash-attention` package or the old
-`flash_attn` wrapper, uninstall them before installing `flash_attn_3` so the
+If you previously installed the legacy `mate-flash-attention` package, uninstall it before installing `flash_attn_3` so the
 environment does not keep stale wrapper metadata.
 
 ```bash
-pip uninstall -y flash_attn
 pip uninstall -y mate-flash-attention
 pip install dist/flash_attn_3-*.whl
 ```

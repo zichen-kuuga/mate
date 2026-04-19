@@ -10,11 +10,11 @@
 #define STRING(s) #s
 #define STRINGIFY(a) STRING(a)
 #define REGISTER_SAGE_FA_ASM_KERNEL(IS_CAUSAL, DTYPE, HEADDIM_QK, IS_KV_CACHE, QUANT_MODE, IS_QK_INT8, KERN_NAME) \
-  {                                                                                                                  \
-    auto fa_id = FlashAttenAsmID{IS_CAUSAL, 0, DTYPE, HEADDIM_QK, IS_KV_CACHE, QUANT_MODE, IS_QK_INT8};            \
-    unsigned char* ptr = KERN_NAME;                                                                     \
-    std::pair<unsigned char*, const char*> p = std::make_pair(ptr, STRINGIFY(KERN_NAME));              \
-    fa_asm_kern_registry[fa_id] = p;                                                                    \
+  {                                                                                                               \
+    auto           fa_id = FlashAttenAsmID{IS_CAUSAL, 0, DTYPE, HEADDIM_QK, IS_KV_CACHE, QUANT_MODE, IS_QK_INT8}; \
+    unsigned char* ptr   = KERN_NAME;                                                                             \
+    std::pair<unsigned char*, const char*> p = std::make_pair(ptr, STRINGIFY(KERN_NAME));                         \
+    fa_asm_kern_registry[fa_id]              = p;                                                                 \
   }
 
 struct FlashAttenAsmID {
@@ -66,121 +66,74 @@ namespace {
 
 using ASMPair = std::pair<unsigned char*, const char*>;
 static std::unordered_map<FlashAttenAsmID, ASMPair> fa_asm_kern_registry;
-static std::once_flag fa_asm_kern_registry_init_flag;
+static std::once_flag                               fa_asm_kern_registry_init_flag;
 
 inline void init_fa_asm_kern_registry() {
   std::call_once(fa_asm_kern_registry_init_flag, []() {
-    REGISTER_SAGE_FA_ASM_KERNEL(
-      0, 2, 0, 0, 0, 0, e4m3tce_flash_atten_quant_mode_0_512_256x128x128
-    )
+    REGISTER_SAGE_FA_ASM_KERNEL(0, 2, 0, 0, 0, 0, e4m3tce_flash_atten_quant_mode_0_512_256x128x128)
+
+    REGISTER_SAGE_FA_ASM_KERNEL(0, 2, 0, 0, 1, 0, e4m3tce_flash_atten_quant_mode_1_512_256x128x128)
+
+    REGISTER_SAGE_FA_ASM_KERNEL(0, 2, 0, 0, 2, 0, e4m3tce_flash_atten_quant_mode_2_512_256x128x128)
+
+    REGISTER_SAGE_FA_ASM_KERNEL(0, 2, 0, 0, 6, 0, e4m3tce_flash_atten_quant_mode_6_512_256x128x128)
+
+    REGISTER_SAGE_FA_ASM_KERNEL(0, 2, 0, 0, 7, 0, e4m3tce_flash_atten_quant_mode_7_512_256x128x128)
+
+    REGISTER_SAGE_FA_ASM_KERNEL(1, 2, 0, 0, 0, 0, e4m3tce_flash_atten_quant_mode_0_512_256x128x128_causal_persistence)
+
+    REGISTER_SAGE_FA_ASM_KERNEL(1, 2, 0, 0, 1, 0, e4m3tce_flash_atten_quant_mode_1_512_256x128x128_causal_persistence)
+
+    REGISTER_SAGE_FA_ASM_KERNEL(1, 2, 0, 0, 2, 0, e4m3tce_flash_atten_quant_mode_2_512_256x128x128_causal_persistence)
+
+    REGISTER_SAGE_FA_ASM_KERNEL(1, 2, 0, 0, 6, 0, e4m3tce_flash_atten_quant_mode_6_512_256x128x128_causal_persistence)
+
+    REGISTER_SAGE_FA_ASM_KERNEL(1, 2, 0, 0, 7, 0, e4m3tce_flash_atten_quant_mode_7_512_256x128x128_causal_persistence)
+
+    REGISTER_SAGE_FA_ASM_KERNEL(0, 2, 0, 1, 0, 0, e4m3tce_flash_atten_quant_mode_0_512_256x128x128_kvcache)
+
+    REGISTER_SAGE_FA_ASM_KERNEL(0, 2, 0, 1, 1, 0, e4m3tce_flash_atten_quant_mode_1_512_256x128x128_kvcache)
+
+    REGISTER_SAGE_FA_ASM_KERNEL(0, 2, 0, 1, 2, 0, e4m3tce_flash_atten_quant_mode_2_512_256x128x128_kvcache)
+
+    REGISTER_SAGE_FA_ASM_KERNEL(0, 2, 0, 1, 6, 0, e4m3tce_flash_atten_quant_mode_6_512_256x128x128_kvcache)
 
     REGISTER_SAGE_FA_ASM_KERNEL(
-      0, 2, 0, 0, 1, 0, e4m3tce_flash_atten_quant_mode_1_512_256x128x128
-    )
+        1, 2, 0, 1, 0, 0, e4m3tce_flash_atten_quant_mode_0_512_256x128x128_kvcache_causal_persistence)
 
     REGISTER_SAGE_FA_ASM_KERNEL(
-      0, 2, 0, 0, 2, 0, e4m3tce_flash_atten_quant_mode_2_512_256x128x128
-    )
+        1, 2, 0, 1, 1, 0, e4m3tce_flash_atten_quant_mode_1_512_256x128x128_kvcache_causal_persistence)
 
     REGISTER_SAGE_FA_ASM_KERNEL(
-      0, 2, 0, 0, 6, 0, e4m3tce_flash_atten_quant_mode_6_512_256x128x128
-    )
+        1, 2, 0, 1, 2, 0, e4m3tce_flash_atten_quant_mode_2_512_256x128x128_kvcache_causal_persistence)
 
     REGISTER_SAGE_FA_ASM_KERNEL(
-      0, 2, 0, 0, 7, 0, e4m3tce_flash_atten_quant_mode_7_512_256x128x128
-    )
+        1, 2, 0, 1, 6, 0, e4m3tce_flash_atten_quant_mode_6_512_256x128x128_kvcache_causal_persistence)
+
+    REGISTER_SAGE_FA_ASM_KERNEL(0, 2, 0, 0, 0, 1, e4m3tce_flash_atten_qk_int8_quant_mode_0_512_256x128x128)
+
+    REGISTER_SAGE_FA_ASM_KERNEL(0, 2, 0, 0, 1, 1, e4m3tce_flash_atten_qk_int8_quant_mode_1_512_256x128x128)
+
+    REGISTER_SAGE_FA_ASM_KERNEL(0, 2, 0, 0, 2, 1, e4m3tce_flash_atten_qk_int8_quant_mode_2_512_256x128x128)
+
+    REGISTER_SAGE_FA_ASM_KERNEL(0, 2, 0, 0, 6, 1, e4m3tce_flash_atten_qk_int8_quant_mode_6_512_256x128x128)
+
+    REGISTER_SAGE_FA_ASM_KERNEL(0, 2, 0, 0, 7, 1, e4m3tce_flash_atten_qk_int8_quant_mode_7_512_256x128x128)
 
     REGISTER_SAGE_FA_ASM_KERNEL(
-      1, 2, 0, 0, 0, 0, e4m3tce_flash_atten_quant_mode_0_512_256x128x128_causal_persistence
-    )
+        1, 2, 0, 0, 0, 1, e4m3tce_flash_atten_qk_int8_quant_mode_0_512_256x128x128_causal_persistence)
 
     REGISTER_SAGE_FA_ASM_KERNEL(
-      1, 2, 0, 0, 1, 0, e4m3tce_flash_atten_quant_mode_1_512_256x128x128_causal_persistence
-    )
+        1, 2, 0, 0, 1, 1, e4m3tce_flash_atten_qk_int8_quant_mode_1_512_256x128x128_causal_persistence)
 
     REGISTER_SAGE_FA_ASM_KERNEL(
-      1, 2, 0, 0, 2, 0, e4m3tce_flash_atten_quant_mode_2_512_256x128x128_causal_persistence
-    )
+        1, 2, 0, 0, 2, 1, e4m3tce_flash_atten_qk_int8_quant_mode_2_512_256x128x128_causal_persistence)
 
     REGISTER_SAGE_FA_ASM_KERNEL(
-      1, 2, 0, 0, 6, 0, e4m3tce_flash_atten_quant_mode_6_512_256x128x128_causal_persistence
-    )
+        1, 2, 0, 0, 6, 1, e4m3tce_flash_atten_qk_int8_quant_mode_6_512_256x128x128_causal_persistence)
 
     REGISTER_SAGE_FA_ASM_KERNEL(
-      1, 2, 0, 0, 7, 0, e4m3tce_flash_atten_quant_mode_7_512_256x128x128_causal_persistence
-    )
-
-    REGISTER_SAGE_FA_ASM_KERNEL(
-      0, 2, 0, 1, 0, 0, e4m3tce_flash_atten_quant_mode_0_512_256x128x128_kvcache
-    )
-
-    REGISTER_SAGE_FA_ASM_KERNEL(
-      0, 2, 0, 1, 1, 0, e4m3tce_flash_atten_quant_mode_1_512_256x128x128_kvcache
-    )
-
-    REGISTER_SAGE_FA_ASM_KERNEL(
-      0, 2, 0, 1, 2, 0, e4m3tce_flash_atten_quant_mode_2_512_256x128x128_kvcache
-    )
-
-    REGISTER_SAGE_FA_ASM_KERNEL(
-      0, 2, 0, 1, 6, 0, e4m3tce_flash_atten_quant_mode_6_512_256x128x128_kvcache
-    )
-
-    REGISTER_SAGE_FA_ASM_KERNEL(
-      1, 2, 0, 1, 0, 0, e4m3tce_flash_atten_quant_mode_0_512_256x128x128_kvcache_causal_persistence
-    )
-
-    REGISTER_SAGE_FA_ASM_KERNEL(
-      1, 2, 0, 1, 1, 0, e4m3tce_flash_atten_quant_mode_1_512_256x128x128_kvcache_causal_persistence
-    )
-
-    REGISTER_SAGE_FA_ASM_KERNEL(
-      1, 2, 0, 1, 2, 0, e4m3tce_flash_atten_quant_mode_2_512_256x128x128_kvcache_causal_persistence
-    )
-
-    REGISTER_SAGE_FA_ASM_KERNEL(
-      1, 2, 0, 1, 6, 0, e4m3tce_flash_atten_quant_mode_6_512_256x128x128_kvcache_causal_persistence
-    )
-
-    REGISTER_SAGE_FA_ASM_KERNEL(
-      0, 2, 0, 0, 0, 1, e4m3tce_flash_atten_qk_int8_quant_mode_0_512_256x128x128
-    )
-
-    REGISTER_SAGE_FA_ASM_KERNEL(
-      0, 2, 0, 0, 1, 1, e4m3tce_flash_atten_qk_int8_quant_mode_1_512_256x128x128
-    )
-
-    REGISTER_SAGE_FA_ASM_KERNEL(
-      0, 2, 0, 0, 2, 1, e4m3tce_flash_atten_qk_int8_quant_mode_2_512_256x128x128
-    )
-
-    REGISTER_SAGE_FA_ASM_KERNEL(
-      0, 2, 0, 0, 6, 1, e4m3tce_flash_atten_qk_int8_quant_mode_6_512_256x128x128
-    )
-
-    REGISTER_SAGE_FA_ASM_KERNEL(
-      0, 2, 0, 0, 7, 1, e4m3tce_flash_atten_qk_int8_quant_mode_7_512_256x128x128
-    )
-
-    REGISTER_SAGE_FA_ASM_KERNEL(
-      1, 2, 0, 0, 0, 1, e4m3tce_flash_atten_qk_int8_quant_mode_0_512_256x128x128_causal_persistence
-    )
-
-    REGISTER_SAGE_FA_ASM_KERNEL(
-      1, 2, 0, 0, 1, 1, e4m3tce_flash_atten_qk_int8_quant_mode_1_512_256x128x128_causal_persistence
-    )
-
-    REGISTER_SAGE_FA_ASM_KERNEL(
-      1, 2, 0, 0, 2, 1, e4m3tce_flash_atten_qk_int8_quant_mode_2_512_256x128x128_causal_persistence
-    )
-
-    REGISTER_SAGE_FA_ASM_KERNEL(
-      1, 2, 0, 0, 6, 1, e4m3tce_flash_atten_qk_int8_quant_mode_6_512_256x128x128_causal_persistence
-    )
-
-    REGISTER_SAGE_FA_ASM_KERNEL(
-      1, 2, 0, 0, 7, 1, e4m3tce_flash_atten_qk_int8_quant_mode_7_512_256x128x128_causal_persistence
-    )
+        1, 2, 0, 0, 7, 1, e4m3tce_flash_atten_qk_int8_quant_mode_7_512_256x128x128_causal_persistence)
   });
 }
 

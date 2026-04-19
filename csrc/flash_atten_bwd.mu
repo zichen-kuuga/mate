@@ -1,5 +1,5 @@
-#include <musa.h>
 #include <mudnn_xmma.h>
+#include <musa.h>
 #include <musa_runtime.h>
 
 #include <initializer_list>
@@ -7,31 +7,30 @@
 #include "mudnn_utils.hpp"
 #include "op_utils.hpp"
 
-void dnn_mha_varlen_bwd(
-    ffi::TensorView              dout,
-    ffi::TensorView              q,
-    ffi::TensorView              k,
-    ffi::TensorView              v,
-    ffi::TensorView              out,
-    ffi::TensorView              softmax_lse,
-    ffi::Optional<ffi::TensorView> dq_opt,
-    ffi::Optional<ffi::TensorView> dk_opt,
-    ffi::Optional<ffi::TensorView> dv_opt,
-    ffi::TensorView              cu_seqlens_q,
-    ffi::TensorView              cu_seqlens_k,
-    ffi::Optional<ffi::TensorView> alibi_slopes,
-    int64_t                      max_seqlen_q,
-    int64_t                      max_seqlen_k,
-    double                       p_dropout,
-    double                       softmax_scale,
-    bool                         zero_tensors,
-    bool                         is_causal,
-    int64_t                      window_size_left,
-    int64_t                      window_size_right,
-    double                       softcap,
-    bool                         deterministic,
-    ffi::Optional<ffi::TensorView> gen,
-    ffi::Optional<ffi::TensorView> rng_state) {
+void dnn_mha_varlen_bwd(ffi::TensorView                dout,
+                        ffi::TensorView                q,
+                        ffi::TensorView                k,
+                        ffi::TensorView                v,
+                        ffi::TensorView                out,
+                        ffi::TensorView                softmax_lse,
+                        ffi::Optional<ffi::TensorView> dq_opt,
+                        ffi::Optional<ffi::TensorView> dk_opt,
+                        ffi::Optional<ffi::TensorView> dv_opt,
+                        ffi::TensorView                cu_seqlens_q,
+                        ffi::TensorView                cu_seqlens_k,
+                        ffi::Optional<ffi::TensorView> alibi_slopes,
+                        int64_t                        max_seqlen_q,
+                        int64_t                        max_seqlen_k,
+                        double                         p_dropout,
+                        double                         softmax_scale,
+                        bool                           zero_tensors,
+                        bool                           is_causal,
+                        int64_t                        window_size_left,
+                        int64_t                        window_size_right,
+                        double                         softcap,
+                        bool                           deterministic,
+                        ffi::Optional<ffi::TensorView> gen,
+                        ffi::Optional<ffi::TensorView> rng_state) {
   (void)alibi_slopes;
   (void)deterministic;
   (void)gen;
@@ -138,7 +137,7 @@ void dnn_mha_varlen_bwd(
   }
 
   ffi::MUSADeviceGuard device_guard(q.device().device_id);
-  musa::dnn::Handle handle;
+  musa::dnn::Handle    handle;
   MATE_MUDNN_STATUS_CHECK(handle.SetStream(get_stream(q.device())));
 
   musa::dnn::ScaledDotProductAttention op;
@@ -152,28 +151,33 @@ void dnn_mha_varlen_bwd(
   op.SetScale(softmax_scale);
   op.SetComputeMode(static_cast<musa::dnn::ScaledDotProductAttention::ComputeMode>(0));
 
-  musa::dnn::Tensor q_dnn =
-      make_mudnn_tensor(q.data_ptr(), q.dtype(), {total_q, num_heads, head_size}, {q.stride(0), q.stride(1), q.stride(2)});
-  musa::dnn::Tensor k_dnn =
-      make_mudnn_tensor(k.data_ptr(), k.dtype(), {total_k, num_heads_k, head_size}, {k.stride(0), k.stride(1), k.stride(2)});
-  musa::dnn::Tensor v_dnn =
-      make_mudnn_tensor(v.data_ptr(), v.dtype(), {total_k, num_heads_k, head_size_v}, {v.stride(0), v.stride(1), v.stride(2)});
+  musa::dnn::Tensor q_dnn = make_mudnn_tensor(
+      q.data_ptr(), q.dtype(), {total_q, num_heads, head_size}, {q.stride(0), q.stride(1), q.stride(2)});
+  musa::dnn::Tensor k_dnn = make_mudnn_tensor(
+      k.data_ptr(), k.dtype(), {total_k, num_heads_k, head_size}, {k.stride(0), k.stride(1), k.stride(2)});
+  musa::dnn::Tensor v_dnn = make_mudnn_tensor(
+      v.data_ptr(), v.dtype(), {total_k, num_heads_k, head_size_v}, {v.stride(0), v.stride(1), v.stride(2)});
   musa::dnn::Tensor out_dnn = make_mudnn_tensor(
       out.data_ptr(), out.dtype(), {total_q, num_heads, head_size_v}, {out.stride(0), out.stride(1), out.stride(2)});
-  musa::dnn::Tensor dout_dnn = make_mudnn_tensor(
-      dout.data_ptr(), dout.dtype(), {total_q, num_heads, head_size_v}, {dout.stride(0), dout.stride(1), dout.stride(2)});
-  musa::dnn::Tensor lse_dnn = make_mudnn_tensor(softmax_lse.data_ptr(),
-                                                dl_float32,
-                                                {batch_size, num_heads, max_seqlen_q, 1},
-                                                {softmax_lse.stride(0), softmax_lse.stride(1), softmax_lse.stride(2), 1});
+  musa::dnn::Tensor dout_dnn = make_mudnn_tensor(dout.data_ptr(),
+                                                 dout.dtype(),
+                                                 {total_q, num_heads, head_size_v},
+                                                 {dout.stride(0), dout.stride(1), dout.stride(2)});
+  musa::dnn::Tensor lse_dnn =
+      make_mudnn_tensor(softmax_lse.data_ptr(),
+                        dl_float32,
+                        {batch_size, num_heads, max_seqlen_q, 1},
+                        {softmax_lse.stride(0), softmax_lse.stride(1), softmax_lse.stride(2), 1});
   musa::dnn::Tensor dq_dnn = make_mudnn_tensor(
       dq.data_ptr(), dq.dtype(), {total_q, num_heads, head_size}, {dq.stride(0), dq.stride(1), dq.stride(2)});
   musa::dnn::Tensor dk_dnn = make_mudnn_tensor(
       dk.data_ptr(), dk.dtype(), {total_k, num_heads_k, head_size}, {dk.stride(0), dk.stride(1), dk.stride(2)});
   musa::dnn::Tensor dv_dnn = make_mudnn_tensor(
       dv.data_ptr(), dv.dtype(), {total_k, num_heads_k, head_size_v}, {dv.stride(0), dv.stride(1), dv.stride(2)});
-  musa::dnn::Tensor cu_seqlens_q_dnn = make_mudnn_tensor(cu_seqlens_q.data_ptr(), dl_int32, {cu_seqlens_q.size(0)}, {1});
-  musa::dnn::Tensor cu_seqlens_k_dnn = make_mudnn_tensor(cu_seqlens_k.data_ptr(), dl_int32, {cu_seqlens_k.size(0)}, {1});
+  musa::dnn::Tensor cu_seqlens_q_dnn =
+      make_mudnn_tensor(cu_seqlens_q.data_ptr(), dl_int32, {cu_seqlens_q.size(0)}, {1});
+  musa::dnn::Tensor cu_seqlens_k_dnn =
+      make_mudnn_tensor(cu_seqlens_k.data_ptr(), dl_int32, {cu_seqlens_k.size(0)}, {1});
   musa::dnn::Tensor empty_dropout_mask;
   musa::dnn::Tensor empty_mask;
 

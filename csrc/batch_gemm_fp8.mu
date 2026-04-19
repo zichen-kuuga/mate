@@ -1,7 +1,7 @@
+#include <mudnn_xmma.h>
 #include <musa.h>
 #include <musa_bf16.h>
 #include <musa_fp16.h>
-#include <mudnn_xmma.h>
 #include <musa_runtime.h>
 
 #include <string>
@@ -43,7 +43,7 @@ struct BatchMatMulScaledParam {
 namespace {
 
 namespace gemm_common = mate::gemm::common;
-namespace gemm_mudnn = mate::gemm::mudnn;
+namespace gemm_mudnn  = mate::gemm::mudnn;
 
 MatMulScalingMode get_scaling_mode_bmm_fp8(const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk) {
   const int scale_granularity_m = static_cast<int>(std::get<0>(scale_granularity_mnk));
@@ -62,19 +62,25 @@ MatMulScalingMode get_scaling_mode_bmm_fp8(const std::tuple<int64_t, int64_t, in
   TVM_FFI_THROW(ValueError) << "bmm_fp8 got unsupported scale_granularity_mnk";
 }
 
-void run_bmm_mudnn_lt(const BatchMatMulScaledParam& param,
-                      musa::dnn::Handle& handle,
+void run_bmm_mudnn_lt(const BatchMatMulScaledParam&   param,
+                      musa::dnn::Handle&              handle,
                       const musa::dnn::MatMulLtParam& lt_param) {
   const int64_t a_dim0 = param.major_a == TensorMajor::K ? param.m : param.k;
   const int64_t a_dim1 = param.major_a == TensorMajor::K ? param.k : param.m;
   const int64_t b_dim0 = param.major_b == TensorMajor::K ? param.n : param.k;
   const int64_t b_dim1 = param.major_b == TensorMajor::K ? param.k : param.n;
-  auto a = make_mudnn_tensor(
-      param.p_a, param.type_a, {param.nr_batch, a_dim0, a_dim1}, {param.stride_a[0], param.stride_a[1], param.stride_a[2]});
-  auto b = make_mudnn_tensor(
-      param.p_b, param.type_b, {param.nr_batch, b_dim0, b_dim1}, {param.stride_b[0], param.stride_b[1], param.stride_b[2]});
-  auto d = make_mudnn_tensor(
-      param.p_d, param.type_d, {param.nr_batch, param.m, param.n}, {param.stride_d[0], param.stride_d[1], param.stride_d[2]});
+  auto          a      = make_mudnn_tensor(param.p_a,
+                             param.type_a,
+                                           {param.nr_batch, a_dim0, a_dim1},
+                                           {param.stride_a[0], param.stride_a[1], param.stride_a[2]});
+  auto          b      = make_mudnn_tensor(param.p_b,
+                             param.type_b,
+                                           {param.nr_batch, b_dim0, b_dim1},
+                                           {param.stride_b[0], param.stride_b[1], param.stride_b[2]});
+  auto          d      = make_mudnn_tensor(param.p_d,
+                             param.type_d,
+                                           {param.nr_batch, param.m, param.n},
+                                           {param.stride_d[0], param.stride_d[1], param.stride_d[2]});
   gemm_mudnn::run_mudnn_lt_matmul(handle, d, a, b, param.major_a, param.major_b, lt_param);
 }
 
@@ -101,9 +107,9 @@ void bmm_fp16_run(const BatchMatMulScaledParam& param, musa::dnn::Handle& handle
 }
 
 void dispatch_bmm_backend(const BatchMatMulScaledParam& param,
-                          const std::string& backend,
-                          musaStream_t stream,
-                          bool is_fp8) {
+                          const std::string&            backend,
+                          musaStream_t                  stream,
+                          bool                          is_fp8) {
   gemm_mudnn::validate_mudnn_backend(backend, is_fp8 ? "bmm_fp8" : "bmm_fp16");
   musa::dnn::Handle handle;
   gemm_mudnn::init_mudnn_handle(handle, stream);
@@ -116,13 +122,13 @@ void dispatch_bmm_backend(const BatchMatMulScaledParam& param,
 
 }  // namespace
 
-void bmm_fp8(ffi::TensorView a,
-             ffi::TensorView b,
-             ffi::TensorView scale_a,
-             ffi::TensorView scale_b,
-             ffi::TensorView d,
+void bmm_fp8(ffi::TensorView                              a,
+             ffi::TensorView                              b,
+             ffi::TensorView                              scale_a,
+             ffi::TensorView                              scale_b,
+             ffi::TensorView                              d,
              const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk,
-             const std::string& backend) {
+             const std::string&                           backend) {
   check_mp31(a.device(), "bmm_fp8");
   CHECK_MUSA(a);
   CHECK_MUSA(b);

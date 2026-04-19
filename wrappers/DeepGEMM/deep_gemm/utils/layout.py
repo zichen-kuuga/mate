@@ -1,5 +1,12 @@
 import torch
 
+__all__ = [
+    "get_mk_alignment_for_contiguous_layout",
+    "get_col_major_tma_aligned_tensor",
+    "get_mn_major_tma_aligned_tensor",
+]
+
+
 def get_mk_alignment_for_contiguous_layout() -> int:
     """Return the M-axis alignment requirement for contiguous grouped GEMM.
 

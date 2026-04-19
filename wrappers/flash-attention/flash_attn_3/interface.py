@@ -1,7 +1,11 @@
 from typing import List, Optional, Tuple, Union
 
-import mate
 import torch
+from mate.mha_interface import (
+    flash_attn_varlen_func as mate_flash_attn_varlen_func,
+    flash_attn_with_kvcache as mate_flash_attn_with_kvcache,
+    get_scheduler_metadata as mate_get_scheduler_metadata,
+)
 
 
 def _resolve_sink(
@@ -60,7 +64,7 @@ def flash_attn_func(
         return_softmax_lse=return_softmax_lse,
     )
 
-    return mate.mha_interface.flash_attn_varlen_func(
+    return mate_flash_attn_varlen_func(
         q=q,
         k=k,
         v=v,
@@ -134,7 +138,7 @@ def flash_attn_varlen_func(
     )
     resolved_qv = _resolve_qv(qv=qv, q_v=q_v)
 
-    return mate.mha_interface.flash_attn_varlen_func(
+    return mate_flash_attn_varlen_func(
         q=q,
         k=k,
         v=v,
@@ -207,7 +211,7 @@ def flash_attn_with_kvcache(
 ):
     resolved_sink = _resolve_sink(sinks=sinks, s_aux=s_aux)
 
-    return mate.mha_interface.flash_attn_with_kvcache(
+    return mate_flash_attn_with_kvcache(
         q=q,
         k_cache=k_cache,
         v_cache=v_cache,
@@ -268,7 +272,7 @@ def get_scheduler_metadata(
     pack_gqa=None,
     sm_margin=0,
 ):
-    return mate.mha_interface.get_scheduler_metadata(
+    return mate_get_scheduler_metadata(
         batch_size=batch_size,
         max_seqlen_q=max_seqlen_q,
         max_seqlen_k=max_seqlen_k,

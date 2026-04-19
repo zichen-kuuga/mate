@@ -85,8 +85,12 @@ def moe_fused_gate(
     dynamic_index_map_valid = _contiguous_or_none(dynamic_index_map_valid)
     random_index = _contiguous_or_none(random_index)
 
-    output = torch.empty((input.shape[0], topk), dtype=torch.float32, device=input.device)
-    indices = torch.empty((input.shape[0], topk), dtype=torch.int32, device=input.device)
+    output = torch.empty(
+        (input.shape[0], topk), dtype=torch.float32, device=input.device
+    )
+    indices = torch.empty(
+        (input.shape[0], topk), dtype=torch.int32, device=input.device
+    )
 
     _get_module().run(
         output,

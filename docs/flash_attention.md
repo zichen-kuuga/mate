@@ -8,10 +8,11 @@ This document is a quick reference for the current FlashAttention-3-compatible *
 | --- | --- | --- |
 | Q Mode | ✅ Supported | `Normal`, `Ragged`, `Padded` |
 | KV Mode | ✅ Supported | `Normal`, `Ragged`, `Padded`, `Paged` |
-| Mask Mode | ✅ Partially supported | `None`, `Causal`, `Local`; `Local + attention_chunk` is not supported |
+| Append New KV | ✅ Supported | `flash_attn_with_kvcache` appends via `k` / `v`; packed new KV is supported via `cu_seqlens_k_new` |
+| Mask Mode | ⚠️ Partially supported | `None`, `Causal`, `Local`; `Local + attention_chunk` is not supported |
 | Score Mode | ✅ Supported | Standard softmax and `softcap` |
 | Page Size | ✅ Supported | `1`, `16`, `64`, and arbitrary page sizes |
-| Dtype | ✅ Partially supported | `bf16`, `fp16`; standard FMHA `fp8` is not supported |
+| Dtype | ⚠️ Partially supported | `bf16`, `fp16`; standard FMHA `fp8` is not supported |
 | HeadDim | ✅ Supported | Any `headdim <= 512` |
 | Optimization | ✅ Supported | `SplitKV`, `PackGQA`, `SchedulerMetadata` |
 | Output | ✅ Supported | `out`, `softmax_lse` |
@@ -27,7 +28,6 @@ This document is a quick reference for the current FlashAttention-3-compatible *
 
 | Feature | Status | Notes |
 | --- | --- | --- |
-| Append New KV | ❌ Not supported | `Normal`, `Ragged` |
 | RoPE Input | ❌ Not supported | `Interleaved`, `Non-interleaved` |
 | Cache Index Options | ❌ Not supported | `cache_batch_idx`, `cache_leftpad` |
 | Chunked Attention | ❌ Not supported | `attention_chunk > 0` |

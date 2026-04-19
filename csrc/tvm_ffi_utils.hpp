@@ -1,13 +1,13 @@
 #pragma once
-#include <initializer_list>
-
 #include <tvm/ffi/container/tensor.h>
 #include <tvm/ffi/dtype.h>
 #include <tvm/ffi/error.h>
 #include <tvm/ffi/extra/c_env_api.h>
-#include <tvm/ffi/extra/stl.h>
 #include <tvm/ffi/extra/musa/device_guard.h>
+#include <tvm/ffi/extra/stl.h>
 #include <tvm/ffi/function.h>
+
+#include <initializer_list>
 
 #include "dlpack/dlpack.h"
 #include "dtype_utils.hpp"
@@ -89,16 +89,16 @@ struct StridedTensorView {
   DLTensor        prototype;
   ffi::TensorView view;
 
-  static DLTensor make_prototype(ffi::TensorView         base,
-                                 ffi::ShapeView          shape,
-                                 ffi::ShapeView          strides,
+  static DLTensor make_prototype(ffi::TensorView           base,
+                                 ffi::ShapeView            shape,
+                                 ffi::ShapeView            strides,
                                  std::optional<DLDataType> dtype_override,
                                  std::optional<int64_t>    byte_offset) {
     TVMFFIAny any{};
     ffi::TypeTraits<ffi::TensorView>::CopyToAnyView(base, &any);
-    auto prototype = *static_cast<DLTensor*>(any.v_ptr);
-    prototype.shape = const_cast<int64_t*>(shape.data());
-    prototype.ndim = static_cast<int>(shape.size());
+    auto prototype    = *static_cast<DLTensor*>(any.v_ptr);
+    prototype.shape   = const_cast<int64_t*>(shape.data());
+    prototype.ndim    = static_cast<int>(shape.size());
     prototype.strides = const_cast<int64_t*>(strides.data());
     TVM_FFI_ICHECK_EQ(shape.size(), strides.size());
     if (dtype_override.has_value()) {
@@ -108,15 +108,15 @@ struct StridedTensorView {
     const int64_t byte_offset_i64 = byte_offset.value_or(0);
     TVM_FFI_ICHECK_GE(byte_offset_i64, 0);
     if (byte_offset_i64 != 0) {
-      prototype.data = reinterpret_cast<void*>(reinterpret_cast<char*>(prototype.data) + byte_offset_i64);
+      prototype.data        = reinterpret_cast<void*>(reinterpret_cast<char*>(prototype.data) + byte_offset_i64);
       prototype.byte_offset = 0;
     }
     return prototype;
   }
 
-  StridedTensorView(ffi::TensorView                base,
-                    ffi::Shape                     shape_,
-                    ffi::Shape                     strides_,
+  StridedTensorView(ffi::TensorView        base,
+                    ffi::Shape             shape_,
+                    ffi::Shape             strides_,
                     ffi::Optional<int64_t> element_offset = ffi::Optional<int64_t>())  // NOLINT(*)
       : shape(std::move(shape_)),
         strides(std::move(strides_)),
@@ -130,10 +130,10 @@ struct StridedTensorView {
         view(&prototype) {
   }
 
-  StridedTensorView(ffi::TensorView                base,
-                    ffi::Shape                     shape_,
-                    ffi::Shape                     strides_,
-                    DLDataType                     dtype_override,
+  StridedTensorView(ffi::TensorView        base,
+                    ffi::Shape             shape_,
+                    ffi::Shape             strides_,
+                    DLDataType             dtype_override,
                     ffi::Optional<int64_t> byte_offset = ffi::Optional<int64_t>())  // NOLINT(*)
       : shape(std::move(shape_)),
         strides(std::move(strides_)),
@@ -145,5 +145,7 @@ struct StridedTensorView {
         view(&prototype) {
   }
 
-  operator ffi::TensorView() const { return view; }  // NOLINT(*)
+  operator ffi::TensorView() const {
+    return view;
+  }  // NOLINT(*)
 };

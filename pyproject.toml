@@ -59,9 +59,6 @@ ignore = [
     "F821",
 ]
 
-[tool.pytest.ini_options]
-pythonpath = ["wrappers/sage-attention"]
-
 [tool.setuptools.packages.find]
 where=["."]
 include=["mate*"]

@@ -5,14 +5,8 @@
 Tests for MATE's dense low-level SageAttention API.
 """
 
-import os
-import sys
-
 import pytest
 import torch
-
-_ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, _ROOT_DIR)
 
 import mate
 from mate.testing import quantize_sage_attention_tensor
@@ -38,7 +32,9 @@ _REFERENCE_COMBINATIONS: list[tuple[str, tuple[int, int, int, int]]] = [
     for qk_quant_dtype in _QK_QUANT_DTYPES
     for quant_recipe in _SUPPORTED_RECIPES
 ]
-_COMPILE_PARITY_CASES: list[tuple[str, tuple[int, int, int, int], torch.dtype, bool]] = [
+_COMPILE_PARITY_CASES: list[
+    tuple[str, tuple[int, int, int, int], torch.dtype, bool]
+] = [
     ("q", (-1, -1, -1, -1), torch.int8, False),
     ("q", (128, 128, -1, 128), torch.int8, False),
     ("k", (-1, -1, -1, -1), torch.int8, True),
@@ -73,8 +69,7 @@ def relative_l1_distance(x: torch.Tensor, y: torch.Tensor) -> float:
     x_flat = x.reshape(-1).to(torch.float32)
     y_flat = y.reshape(-1).to(torch.float32)
     return (
-        (x_flat - y_flat).abs().sum()
-        / (x_flat.abs().sum() + y_flat.abs().sum() + 1e-8)
+        (x_flat - y_flat).abs().sum() / (x_flat.abs().sum() + y_flat.abs().sum() + 1e-8)
     ).item()
 
 
@@ -243,12 +238,14 @@ def test_supported_recipe_dtype_combinations_smoke(
     q, k, v = _make_inputs(shape)
     batch, seqlen_q, _, num_q_heads, _, _, headdim_v = shape
 
-    q_quant, k_quant, v_quant, q_scale, k_scale, v_scale, *_ = _build_prequantized_inputs(
-        q,
-        k,
-        v,
-        quant_recipe=quant_recipe,
-        qk_quant_dtype=qk_quant_dtype,
+    q_quant, k_quant, v_quant, q_scale, k_scale, v_scale, *_ = (
+        _build_prequantized_inputs(
+            q,
+            k,
+            v,
+            quant_recipe=quant_recipe,
+            qk_quant_dtype=qk_quant_dtype,
+        )
     )
 
     out, lse = mate.sage_attn_quantized(

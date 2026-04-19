@@ -4,10 +4,10 @@
 #include <mutlass/mutlass.h>
 
 #include <mute/tensor.hpp>
-#include "mate/attention/fmha/utils.hpp"
 #include <mutlass/gemm/collective/collective_builder.hpp>
 
 #include "../../common/mma_mp31_sqmma.hpp"
+#include "mate/attention/fmha/utils.hpp"
 
 namespace mate::deep_gemm {
 
@@ -472,9 +472,8 @@ struct Mp31Fp8PagedMqaLogits {
       const auto& base_v_offset   = lane_idx / 8;
 
       while (scheduler.fetch_next_task(next_q_idx, next_kv_idx, next_num_kv)) {
-        Tensor accum = partition_fragment_C(TiledMma{}, take<0, 2>(TileShape{}));
-        Tensor accum_mn =
-            make_tensor(accum.data(), mate::attention::fmha::layout_acc_mn(tiled_mma, accum.layout()));
+        Tensor accum    = partition_fragment_C(TiledMma{}, take<0, 2>(TileShape{}));
+        Tensor accum_mn = make_tensor(accum.data(), mate::attention::fmha::layout_acc_mn(tiled_mma, accum.layout()));
 
         clear(accum);
 

@@ -4,13 +4,13 @@
 
 ## Overview
 
-This wrapper is intended for projects that already target the FlashMLA Python API and want to run dense MLA decode on MUSA through MATE with smaller integration changes.
+This wrapper is intended for projects that already target the FlashMLA Python API and want to run MLA dense/sparse decode and sparse prefill on MUSA through MATE with smaller integration changes.
 
 - Package name: `flash_mla`
 - Import path: `flash_mla`
 - Runtime backend: MATE MLA operators on MUSA
 
-The package currently exposes the minimal FlashMLA-compatible decode surface:
+The package currently exposes the minimal FlashMLA-compatible surface:
 
 - `FlashMLASchedMeta`
 - `get_mla_metadata`
@@ -27,7 +27,7 @@ Before using this wrapper, make sure the following are already available:
 
 ## Build
 
-Build a wheel from the `wrappers/flash_mla` directory:
+Build a wheel from the `wrappers/FlashMLA` directory:
 
 ```bash
 python -m build --wheel
@@ -75,17 +75,13 @@ from flash_mla import (
 ## Behavior
 
 - `get_mla_metadata(...)` follows the current upstream FlashMLA Python interface and returns `(FlashMLASchedMeta(), None)`.
-- The real scheduler tensors are initialized lazily on the first dense `flash_mla_with_kvcache(...)` call and cached inside `FlashMLASchedMeta`.
+- The real scheduler tensors are initialized lazily on the first `flash_mla_with_kvcache(...)` call and cached inside `FlashMLASchedMeta`.
 - Reusing the same `FlashMLASchedMeta` requires the same decode configuration across calls.
-- `flash_mla_with_kvcache(...)` is the decode & dense prefill entry. The wrapper validates `FlashMLASchedMeta`, lazily materializes the real scheduler with `mate.flashmla.get_mla_metadata(...)`, and then forwards to `mate.flashmla.flash_mla_with_kvcache(...)`.
-- `flash_mla_sparse_fwd(...)` is the sparse MLA forward/prefill entry.
+- `flash_mla_with_kvcache(...)` is the dense/sparse decode entry. The wrapper validates `FlashMLASchedMeta`, lazily materializes the real scheduler with `mate.flashmla.get_mla_metadata(...)`, and then forwards to `mate.flashmla.flash_mla_with_kvcache(...)`.
+- `flash_mla_sparse_fwd(...)` is the sparse MLA prefill entry.
 
-## Current Limitations
-
-- Supported: Dense prefill, Dense non-FP8 MLA decode, Sparse MLA decode and sparse MLA prefill.
-- Not Suppoeted: Dense FP8 MLA decode.
 
 ## Notes
 
 - This wrapper keeps the official FlashMLA import surface, but execution is provided by MATE on MUSA.
-- For the authoritative dense MLA operator behavior, refer to `mate.flashmla`.
+- For the authoritative MLA operator behavior, refer to `mate.flashmla`.

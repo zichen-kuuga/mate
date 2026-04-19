@@ -47,10 +47,8 @@ _KVCACHE_ASM_RECIPES = {
 }
 
 
-
 def _format_supported_quant_recipes(recipes: set[QuantRecipe]) -> str:
     return ", ".join(str(item) for item in sorted(recipes))
-
 
 
 def _resolve_supported_asm_quant_mode(

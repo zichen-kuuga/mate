@@ -1,7 +1,7 @@
 from functools import lru_cache
 import functools
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional, Sequence
+from typing import Mapping, Optional, Sequence
 
 import torch
 
@@ -25,9 +25,7 @@ def _fmha_fwd_combine_encode(config: Mapping[str, object]) -> str:
     else:
         raise ValueError(f"Unsupported element type: {config['element']}")
 
-    name_list.append(
-        f"{config['tile_m']}x{config['tile_n']}x{config['max_splits']}"
-    )
+    name_list.append(f"{config['tile_m']}x{config['tile_n']}x{config['max_splits']}")
     if config["has_cu_seqlens_q"]:
         mode = "ragged_q"
         name_list.append(mode)

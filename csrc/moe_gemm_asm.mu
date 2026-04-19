@@ -5,9 +5,9 @@
 #include <mutlass/fast_math.h>
 
 #include <iostream>
-#include <mutex>
 #include <mute/algorithm/tuple_algorithms.hpp>
 #include <mute/arch/copy_mp31_desc.hpp>
+#include <mutex>
 #include <optional>
 #include <tuple>
 #include <unordered_map>
@@ -15,8 +15,8 @@
 
 #include "asm_common.hpp"
 #include "gemm_common_utils.hpp"
-#include "mudnn_utils.hpp"
 #include "mubin/mp31/mp31_moe_gemm_8bit_registry.hpp"
+#include "mudnn_utils.hpp"
 #include "op_utils.hpp"
 
 namespace mate::moe_gemm {
@@ -107,26 +107,24 @@ struct MoeGemmMubinDispatcher {
 
     int blk_per_mp = 1;
 
-    float estimate(const int nr_groups, const int m,
-                   const int n, const int k, const int nr_mp) const {
+    float estimate(const int nr_groups, const int m, const int n, const int k, const int nr_mp) const {
       if (base_score == 0.f) return base_score;
-      int average_group_m = m / nr_groups;
-      int upper_aver_group_m = (double)average_group_m * 1.04;
-      int lower_aver_group_m = (double)average_group_m * 0.96;
-      int deviate_group_m_nr = nr_groups / 3;  // assume that 1/3 of group has lower m and 1/3 has more m.
+      int average_group_m         = m / nr_groups;
+      int upper_aver_group_m      = (double)average_group_m * 1.04;
+      int lower_aver_group_m      = (double)average_group_m * 0.96;
+      int deviate_group_m_nr      = nr_groups / 3;  // assume that 1/3 of group has lower m and 1/3 has more m.
       int lower_aver_group_m_tile = mutlass::ceil_div(lower_aver_group_m, tile_m);
       int upper_aver_group_m_tile = mutlass::ceil_div(upper_aver_group_m, tile_m);
-      int aver_group_m_tile = mutlass::ceil_div(upper_aver_group_m, tile_m);
-      int m_tile = lower_aver_group_m_tile * deviate_group_m_nr +
-          upper_aver_group_m_tile * deviate_group_m_nr +
-          aver_group_m_tile * (nr_groups - deviate_group_m_nr * 2);
-      int n_tile = mutlass::ceil_div(n, tile_n);
-      int wave = mutlass::ceil_div(m_tile * n_tile, nr_mp);
-      float wave_ratio = (float)m * n / ((float)tile_m * tile_n * wave * nr_mp);
+      int aver_group_m_tile       = mutlass::ceil_div(upper_aver_group_m, tile_m);
+      int m_tile = lower_aver_group_m_tile * deviate_group_m_nr + upper_aver_group_m_tile * deviate_group_m_nr +
+                   aver_group_m_tile * (nr_groups - deviate_group_m_nr * 2);
+      int   n_tile       = mutlass::ceil_div(n, tile_n);
+      int   wave         = mutlass::ceil_div(m_tile * n_tile, nr_mp);
+      float wave_ratio   = (float)m * n / ((float)tile_m * tile_n * wave * nr_mp);
       float normal_score = base_score * wave_ratio;
       return normal_score;
-      //TODO: consider splitk
-  }
+      // TODO: consider splitk
+    }
 
   };  // struct Block
 
@@ -143,25 +141,25 @@ struct MoeGemmMubinDispatcher {
 
   };  // struct Config
 
-  void get_block_tile(const std::vector<Block> &block_map, Config &config, const MoeGemmArgs& args){
-    float best_score = -1.0;
+  void get_block_tile(const std::vector<Block>& block_map, Config& config, const MoeGemmArgs& args) {
+    float        best_score = -1.0;
     const Block* best_block = nullptr;
-    for (auto &block: block_map){
+    for (auto& block : block_map) {
       float rst = block.estimate(args.num_expert, args.m, args.n, args.k, args.total_mp_count);
-      if (rst > best_score){
+      if (rst > best_score) {
         best_score = rst;
         best_block = &block;
       }
     }
-    if (best_block == nullptr){
+    if (best_block == nullptr) {
       throw std::runtime_error("No block to find!");
     }
-    config.block.tile_m = best_block->tile_m;
-    config.block.tile_n = best_block->tile_n;
+    config.block.tile_m     = best_block->tile_m;
+    config.block.tile_n     = best_block->tile_n;
     config.block.num_thread = best_block->num_thread;
-    config.block.tile_k = best_block->tile_k;
+    config.block.tile_k     = best_block->tile_k;
     config.block.blk_per_mp = best_block->blk_per_mp;
-    //now use static kernel tile
+    // now use static kernel tile
   }
 
   Config get_kernel_config(const MoeGemmArgs& args) {
@@ -229,15 +227,14 @@ struct MoeGemmMubinDispatcher {
         config.block.tile_m     = 128;
         config.block.num_thread = 256;
       }
-    } else if constexpr (mode == MoeGemmMode::KContig){
-      config.block.tile_m = 256;
-      config.block.tile_n = 256;
+    } else if constexpr (mode == MoeGemmMode::KContig) {
+      config.block.tile_m     = 256;
+      config.block.tile_n     = 256;
       config.block.num_thread = 512;
-      config.block.tile_k = 128;
-    } else if constexpr (mode == MoeGemmMode::RaggedPSumLayout){
+      config.block.tile_k     = 128;
+    } else if constexpr (mode == MoeGemmMode::RaggedPSumLayout) {
       get_block_tile(group_mode_to_block_map[MoeGemmMode::RaggedPSumLayout], config, args);
-    }
-      else{
+    } else {
       throw std::runtime_error("MoeGemmMubinDispatcher mode not supported!");
     }
 
@@ -258,7 +255,7 @@ struct MoeGemmMubinDispatcher {
     id.tile_k_byte = moe_gemm_asm_tile_k_to_id.at(config.block.tile_k);
 
     id.b_tmenc = b_tmenc_mode;
-    id.a_fsl = is_fp8_dtype(args.type_a) && static_cast<int>(args.major_scale_a == TensorMajor::MN);
+    id.a_fsl   = is_fp8_dtype(args.type_a) && static_cast<int>(args.major_scale_a == TensorMajor::MN);
 
     // checking if we have this kernel
     auto res = kernel_map.find(id);
@@ -339,9 +336,9 @@ class MoeGemmAsmKernel {
     mute::RobustReg robust_input_a_scale1{};
     mute::RobustReg robust_input_b_scale1{};
     mute::RobustReg robust_input_d_scale{};
-    float rcp_scale_o{1.0f};
-    void*    k_part_buffer{};
-    int32_t* k_part_flag{};
+    float           rcp_scale_o{1.0f};
+    void*           k_part_buffer{};
+    int32_t*        k_part_flag{};
 
     mute::RobustReg robust_group_idx{};
     mute::RobustReg robust_group_scale_idx{};
@@ -349,8 +346,6 @@ class MoeGemmAsmKernel {
     int32_t* group_scale_a_robust_vec{};
     int32_t* group_scale_b_robust_vec{};
     int32_t* sync_out_flag_ptr{};
-
-    
 
     int32_t mask_blky_per_group{};
 
@@ -460,34 +455,34 @@ class MoeGemmAsmKernel {
 
     Params params;
 
-    constexpr int batch = 1;
-    int batch_b = mode == MoeGemmMode::KContig ? 1 : args.num_expert;
+    constexpr int batch   = 1;
+    int           batch_b = mode == MoeGemmMode::KContig ? 1 : args.num_expert;
 
     size_t tme_a_dim0, tme_a_dim1, tme_a_dim2, tme_a_stride0, tme_a_stride1;
     size_t tme_b_dim0, tme_b_dim1, tme_b_dim2, tme_b_stride0, tme_b_stride1;
-    if (args.major_a == TensorMajor::MN){
-      tme_a_dim0 = args.m;
-      tme_a_dim1 = args.k;
-      tme_a_dim2 = batch;
+    if (args.major_a == TensorMajor::MN) {
+      tme_a_dim0    = args.m;
+      tme_a_dim1    = args.k;
+      tme_a_dim2    = batch;
       tme_a_stride0 = args.stride_k_a;
       tme_a_stride1 = args.stride_batch_a;
-    } else{
-      tme_a_dim0 = args.k;
-      tme_a_dim1 = args.m;
-      tme_a_dim2 = batch;
+    } else {
+      tme_a_dim0    = args.k;
+      tme_a_dim1    = args.m;
+      tme_a_dim2    = batch;
       tme_a_stride0 = args.stride_m_a;
       tme_a_stride1 = args.stride_batch_a;
     }
-    if (args.major_b == TensorMajor::MN){
-      tme_b_dim0 = args.n;
-      tme_b_dim1 = args.k;
-      tme_b_dim2 = batch_b;
+    if (args.major_b == TensorMajor::MN) {
+      tme_b_dim0    = args.n;
+      tme_b_dim1    = args.k;
+      tme_b_dim2    = batch_b;
       tme_b_stride0 = args.stride_k_b;
       tme_b_stride1 = args.stride_batch_b;
-    } else{
-      tme_b_dim0 = args.k;
-      tme_b_dim1 = args.n;
-      tme_b_dim2 = batch_b;
+    } else {
+      tme_b_dim0    = args.k;
+      tme_b_dim1    = args.n;
+      tme_b_dim2    = batch_b;
       tme_b_stride0 = args.stride_n_b;
       tme_b_stride1 = args.stride_batch_b;
     }
@@ -515,11 +510,11 @@ class MoeGemmAsmKernel {
       grid_x         = mutlass::ceil_div(args.n, config.block.tile_n);
       grid_y         = gridy_in_group * args.num_expert;
       grid_z         = 1;
-    } else if constexpr (mode == MoeGemmMode::KContig){
-      grid_x         = mutlass::ceil_div(args.n, config.block.tile_n);
-      grid_y         = mutlass::ceil_div(args.m, config.block.tile_m);
-      grid_z         = mutlass::ceil_div(args.k, config.block.tile_k / dl_dtype_size(args.type_a));
-    } else if constexpr (mode == MoeGemmMode::RaggedPSumLayout){
+    } else if constexpr (mode == MoeGemmMode::KContig) {
+      grid_x = mutlass::ceil_div(args.n, config.block.tile_n);
+      grid_y = mutlass::ceil_div(args.m, config.block.tile_m);
+      grid_z = mutlass::ceil_div(args.k, config.block.tile_k / dl_dtype_size(args.type_a));
+    } else if constexpr (mode == MoeGemmMode::RaggedPSumLayout) {
       grid_x         = mutlass::ceil_div(args.n, config.block.tile_n);
       grid_y         = mutlass::ceil_div(args.m, config.block.tile_m) + args.num_expert - 1;
       grid_z         = 1;
@@ -562,12 +557,13 @@ class MoeGemmAsmKernel {
       params.robust_group_idx    = mute::make_robust_desc(static_cast<int*>(args.p_m_indices), args.num_expert).reg;
       params.sync_out_flag_ptr   = static_cast<int32_t*>(args.p_signal);
       params.mask_blky_per_group = gridy_in_group;
-    } else if constexpr (mode == MoeGemmMode::KContig){
-      params.robust_group_idx    = mute::make_robust_desc(static_cast<int*>(args.p_m_indices), args.num_expert).reg;
-      params.beta = 1.0;
-      params.robust_input_z      = mute::make_robust_desc(static_cast<int*>(args.p_d), args.m * args.n * args.num_expert).reg;
-    } else if constexpr (mode == MoeGemmMode::RaggedPSumLayout){
-      params.robust_group_idx    = mute::make_robust_desc(static_cast<int*>(args.p_m_indices), args.num_expert).reg;
+    } else if constexpr (mode == MoeGemmMode::KContig) {
+      params.robust_group_idx = mute::make_robust_desc(static_cast<int*>(args.p_m_indices), args.num_expert).reg;
+      params.beta             = 1.0;
+      params.robust_input_z =
+          mute::make_robust_desc(static_cast<int*>(args.p_d), args.m * args.n * args.num_expert).reg;
+    } else if constexpr (mode == MoeGemmMode::RaggedPSumLayout) {
+      params.robust_group_idx = mute::make_robust_desc(static_cast<int*>(args.p_m_indices), args.num_expert).reg;
     } else {
       throw std::runtime_error("Get Unsupported MoeGemmMode!");
     }
@@ -637,7 +633,7 @@ class MoeGemmAsmKernel {
     params.fast_macro_tile_size_sft = fast_macro_tile_size.shift_right;
 
     if (args.major_a == TensorMajor::MN) {
-      params.tile_a_dim0 = config.block.tile_m / config.num_squad_m ;
+      params.tile_a_dim0 = config.block.tile_m / config.num_squad_m;
       params.tile_a_dim1 = config.block.tile_k / dl_dtype_size(args.type_a);
     } else {
       params.tile_a_dim0 = config.block.tile_k / dl_dtype_size(args.type_a);
@@ -685,158 +681,157 @@ class MoeGemmAsmKernel {
 
   void run() {
     void* kernel_params[] = {
-      // 1-2: 输出指针
-      &params.output_ptr,
-      &params.amax_ptr,
-      
-      // 3-5: Tensor描述符 (对象地址)
-      &params.a_desc,
-      &params.b_desc,
-      &params.c_desc,
-      
-      // 6-12: RobustReg输入参数 (对象地址)
-      &params.robust_input_bias,
-      &params.robust_input_z,
-      &params.robust_input_a_scale,
-      &params.robust_input_b_scale,
-      &params.robust_input_a_scale1,
-      &params.robust_input_b_scale1,
-      &params.robust_input_d_scale,
-      
-      // 13-15: 浮点参数与缓冲区指针
-      &params.rcp_scale_o,
-      &params.k_part_buffer,
-      &params.k_part_flag,
-      
-      // 16-17: Group索引RobustReg (对象地址)
-      &params.robust_group_idx,
-      &params.robust_group_scale_idx,
-      
-      // 18-20: Group缩放向量指针
-      &params.group_scale_a_robust_vec,
-      &params.group_scale_b_robust_vec,
-      &params.sync_out_flag_ptr,
-      
-      // 21-24: 基础掩码与缩放系数
-      &params.mask_blky_per_group,
-      &params.alpha,
-      &params.beta,
-      &params.gamma,
-      
-      // 25-27: 缩放模式
-      &params.scale_a_mode,
-      &params.scale_b_mode,
-      &params.scale_d_mode,
-      
-      // 28-31: 缩放维度
-      &params.scale_a_m,
-      &params.scale_a_k,
-      &params.scale_b_k,
-      &params.scale_b_n,
-      
-      // 32-33: 缩放步幅
-      &params.batch_stride_scale_a,
-      &params.batch_stride_scale_b,
-      
-      // 34-36: 量化与激活配置
-      &params.quant_tile,
-      &params.amax_mode,
-      &params.act_mode,
-      
-      // 37-40: 核心矩阵维度
-      &params.m,
-      &params.n,
-      &params.k,
-      &params.num_expert,
-      
-      // 41-42: leading dimension
-      &params.ldd,
-      &params.ldc,
-      
-      // 43-46: 输出转置快速计算参数
-      &params.out_trans_stride,
-      &params.fast_out_trans_ori,
-      &params.fast_out_trans_mul,
-      &params.fast_out_trans_sft,
-      
-      // 47-49: Tile与掩码配置
-      &params.total_tile,
-      &params.mask_m_max,
-      &params.macro_bidx_max,
-      
-      // 50-51: Batch步幅 (int64)
-      &params.batch_stride_d,
-      &params.batch_stride_c,
-      
-      // 52-55: K-partition相关
-      &params.k_part,
-      &params.k_part_block,
-      &params.ldkpart,
-      &params.kpart_batch_stride_c,
-      
-      // 56-58: XY-Tile快速计算
-      &params.fast_xytile_ori,
-      &params.fast_xytile_mul,
-      &params.fast_xytile_sft,
-      
-      // 59-61: Batch快速计算
-      &params.fast_batch_ori,
-      &params.fast_batch_mul,
-      &params.fast_batch_sft,
-      
-      // 62-64: NR Block Group快速计算
-      &params.fast_nr_block_group_ori,
-      &params.fast_nr_block_group_mul,
-      &params.fast_nr_block_group_sft,
-      
-      // 65-67: Grid X快速计算
-      &params.fast_gridx_ori,
-      &params.fast_gridx_mul,
-      &params.fast_gridx_sft,
-      
-      // 68-71: 集群与Swizzle配置
-      &params.cluster_dimx,
-      &params.macro_bid_max,
-      &params.switch_swizzle,
-      &params.max_tile_y,
-      
-      // 72-74: Macro Tile X快速计算
-      &params.fast_macro_tile_x_ori,
-      &params.fast_macro_tile_x_mul,
-      &params.fast_macro_tile_x_sft,
-      
-      // 75-77: Res Tile X快速计算
-      &params.fast_res_tile_x_ori,
-      &params.fast_res_tile_x_mul,
-      &params.fast_res_tile_x_sft,
-      
-      // 78-80: Macro Tile Size快速计算
-      &params.fast_macro_tile_size_ori,
-      &params.fast_macro_tile_size_mul,
-      &params.fast_macro_tile_size_sft,
-      
-      // 81-83: Tile A维度
-      &params.tile_a_dim0,
-      &params.tile_a_dim1,
-      &params.tile_a_dim2,
-      
-      // 84-86: Tile B维度
-      &params.tile_b_dim0,
-      &params.tile_b_dim1,
-      &params.tile_b_dim2,
-      
-      // 87-89: Tile C维度
-      &params.tile_c_dim0,
-      &params.tile_c_dim1,
-      &params.tile_c_dim2,
-      
-      // 90-92: Tile X1维度
-      &params.tile_x1_dim0,
-      &params.tile_x1_dim1,
-      &params.tile_x1_dim2,
-  };
-    MATE_MUSA_DRIVER_CHECK(muLaunchKernelEx(&launch_config, *config.asm_func, kernel_params, nullptr));
+        // 1-2: 输出指针
+        &params.output_ptr,
+        &params.amax_ptr,
 
+        // 3-5: Tensor描述符 (对象地址)
+        &params.a_desc,
+        &params.b_desc,
+        &params.c_desc,
+
+        // 6-12: RobustReg输入参数 (对象地址)
+        &params.robust_input_bias,
+        &params.robust_input_z,
+        &params.robust_input_a_scale,
+        &params.robust_input_b_scale,
+        &params.robust_input_a_scale1,
+        &params.robust_input_b_scale1,
+        &params.robust_input_d_scale,
+
+        // 13-15: 浮点参数与缓冲区指针
+        &params.rcp_scale_o,
+        &params.k_part_buffer,
+        &params.k_part_flag,
+
+        // 16-17: Group索引RobustReg (对象地址)
+        &params.robust_group_idx,
+        &params.robust_group_scale_idx,
+
+        // 18-20: Group缩放向量指针
+        &params.group_scale_a_robust_vec,
+        &params.group_scale_b_robust_vec,
+        &params.sync_out_flag_ptr,
+
+        // 21-24: 基础掩码与缩放系数
+        &params.mask_blky_per_group,
+        &params.alpha,
+        &params.beta,
+        &params.gamma,
+
+        // 25-27: 缩放模式
+        &params.scale_a_mode,
+        &params.scale_b_mode,
+        &params.scale_d_mode,
+
+        // 28-31: 缩放维度
+        &params.scale_a_m,
+        &params.scale_a_k,
+        &params.scale_b_k,
+        &params.scale_b_n,
+
+        // 32-33: 缩放步幅
+        &params.batch_stride_scale_a,
+        &params.batch_stride_scale_b,
+
+        // 34-36: 量化与激活配置
+        &params.quant_tile,
+        &params.amax_mode,
+        &params.act_mode,
+
+        // 37-40: 核心矩阵维度
+        &params.m,
+        &params.n,
+        &params.k,
+        &params.num_expert,
+
+        // 41-42: leading dimension
+        &params.ldd,
+        &params.ldc,
+
+        // 43-46: 输出转置快速计算参数
+        &params.out_trans_stride,
+        &params.fast_out_trans_ori,
+        &params.fast_out_trans_mul,
+        &params.fast_out_trans_sft,
+
+        // 47-49: Tile与掩码配置
+        &params.total_tile,
+        &params.mask_m_max,
+        &params.macro_bidx_max,
+
+        // 50-51: Batch步幅 (int64)
+        &params.batch_stride_d,
+        &params.batch_stride_c,
+
+        // 52-55: K-partition相关
+        &params.k_part,
+        &params.k_part_block,
+        &params.ldkpart,
+        &params.kpart_batch_stride_c,
+
+        // 56-58: XY-Tile快速计算
+        &params.fast_xytile_ori,
+        &params.fast_xytile_mul,
+        &params.fast_xytile_sft,
+
+        // 59-61: Batch快速计算
+        &params.fast_batch_ori,
+        &params.fast_batch_mul,
+        &params.fast_batch_sft,
+
+        // 62-64: NR Block Group快速计算
+        &params.fast_nr_block_group_ori,
+        &params.fast_nr_block_group_mul,
+        &params.fast_nr_block_group_sft,
+
+        // 65-67: Grid X快速计算
+        &params.fast_gridx_ori,
+        &params.fast_gridx_mul,
+        &params.fast_gridx_sft,
+
+        // 68-71: 集群与Swizzle配置
+        &params.cluster_dimx,
+        &params.macro_bid_max,
+        &params.switch_swizzle,
+        &params.max_tile_y,
+
+        // 72-74: Macro Tile X快速计算
+        &params.fast_macro_tile_x_ori,
+        &params.fast_macro_tile_x_mul,
+        &params.fast_macro_tile_x_sft,
+
+        // 75-77: Res Tile X快速计算
+        &params.fast_res_tile_x_ori,
+        &params.fast_res_tile_x_mul,
+        &params.fast_res_tile_x_sft,
+
+        // 78-80: Macro Tile Size快速计算
+        &params.fast_macro_tile_size_ori,
+        &params.fast_macro_tile_size_mul,
+        &params.fast_macro_tile_size_sft,
+
+        // 81-83: Tile A维度
+        &params.tile_a_dim0,
+        &params.tile_a_dim1,
+        &params.tile_a_dim2,
+
+        // 84-86: Tile B维度
+        &params.tile_b_dim0,
+        &params.tile_b_dim1,
+        &params.tile_b_dim2,
+
+        // 87-89: Tile C维度
+        &params.tile_c_dim0,
+        &params.tile_c_dim1,
+        &params.tile_c_dim2,
+
+        // 90-92: Tile X1维度
+        &params.tile_x1_dim0,
+        &params.tile_x1_dim1,
+        &params.tile_x1_dim2,
+    };
+    MATE_MUSA_DRIVER_CHECK(muLaunchKernelEx(&launch_config, *config.asm_func, kernel_params, nullptr));
   }
 
  protected:
@@ -867,9 +862,9 @@ size_t leading_unsqueezed_batch_stride(ffi::TensorView tensor) {
 template <typename Kernel>
 void run_moe_gemm_kernel(const mate::moe_gemm::MoeGemmArgs& args, DLDevice device) {
   ffi::MUSADeviceGuard device_guard(device.device_id);
-  musaStream_t stream = get_stream(device);
+  musaStream_t         stream         = get_stream(device);
   auto [param, config, launch_config] = Kernel::to_underlying_arguments(args, stream);
-  auto kernel = Kernel(param, config, launch_config);
+  auto kernel                         = Kernel(param, config, launch_config);
   kernel.run();
 }
 
@@ -877,10 +872,10 @@ void run_moe_gemm_kernel(const mate::moe_gemm::MoeGemmArgs& args, DLDevice devic
 
 void ragged_moe_gemm_8bit(const std::tuple<ffi::TensorView, ffi::TensorView>& input_a,
                           const std::tuple<ffi::TensorView, ffi::TensorView>& input_b,
-                          ffi::TensorView ragged_tokens_info,
-                          const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk,
-                          ffi::TensorView out,
-                          int64_t alignment_m) {
+                          ffi::TensorView                                     ragged_tokens_info,
+                          const std::tuple<int64_t, int64_t, int64_t>&        scale_granularity_mnk,
+                          ffi::TensorView                                     out,
+                          int64_t                                             alignment_m) {
   const auto& [a, scale_a] = input_a;
   const auto& [b, scale_b] = input_b;
 
@@ -953,10 +948,10 @@ void ragged_moe_gemm_8bit(const std::tuple<ffi::TensorView, ffi::TensorView>& in
   args.stride_m_out     = out.stride(0);
   args.stride_batch_out = leading_unsqueezed_batch_stride(out);
 
-  args.major_a = TensorMajor::K;
-  args.major_b = TensorMajor::K;
-  args.quant_mode_a = TensorQuantMode::GROUP;
-  args.quant_mode_b = TensorQuantMode::BLOCK;
+  args.major_a       = TensorMajor::K;
+  args.major_b       = TensorMajor::K;
+  args.quant_mode_a  = TensorQuantMode::GROUP;
+  args.quant_mode_b  = TensorQuantMode::BLOCK;
   args.major_scale_a = TensorMajor::K;
   args.major_scale_b = TensorMajor::K;
 
@@ -982,11 +977,11 @@ void ragged_moe_gemm_8bit(const std::tuple<ffi::TensorView, ffi::TensorView>& in
 std::optional<std::tuple<int64_t, int64_t>> masked_moe_gemm_8bit(
     const std::tuple<ffi::TensorView, ffi::TensorView>& input_a,
     const std::tuple<ffi::TensorView, ffi::TensorView>& input_b,
-    ffi::TensorView masked_tokens_info,
-    const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk,
-    ffi::TensorView out,
-    int64_t expect_tokens,
-    std::optional<ffi::TensorView> signal) {
+    ffi::TensorView                                     masked_tokens_info,
+    const std::tuple<int64_t, int64_t, int64_t>&        scale_granularity_mnk,
+    ffi::TensorView                                     out,
+    int64_t                                             expect_tokens,
+    std::optional<ffi::TensorView>                      signal) {
   const auto& [a, scale_a] = input_a;
   const auto& [b, scale_b] = input_b;
 
@@ -1069,10 +1064,10 @@ std::optional<std::tuple<int64_t, int64_t>> masked_moe_gemm_8bit(
   args.stride_m_out     = out.stride(1);
   args.stride_batch_out = leading_unsqueezed_batch_stride(out);
 
-  args.major_a = TensorMajor::K;
-  args.major_b = TensorMajor::K;
-  args.quant_mode_a = TensorQuantMode::GROUP;
-  args.quant_mode_b = TensorQuantMode::BLOCK;
+  args.major_a       = TensorMajor::K;
+  args.major_b       = TensorMajor::K;
+  args.quant_mode_a  = TensorQuantMode::GROUP;
+  args.quant_mode_b  = TensorQuantMode::BLOCK;
   args.major_scale_a = scale_a.stride(-1) != 1 ? TensorMajor::MN : TensorMajor::K;
   args.major_scale_b = TensorMajor::K;
 
@@ -1086,8 +1081,8 @@ std::optional<std::tuple<int64_t, int64_t>> masked_moe_gemm_8bit(
     TVM_FFI_ICHECK_EQ(signal.value().size(0), args.num_expert * mutlass::ceil_div(max_m, tile_signal));
   }
 
-  args.scale_a_m       = args.major_scale_a == TensorMajor::MN ? max_m : static_cast<int>(scale_a.size(0) * scale_a.size(1));
-  args.scale_a_k       = static_cast<int>(scale_a.size(2));
+  args.scale_a_m = args.major_scale_a == TensorMajor::MN ? max_m : static_cast<int>(scale_a.size(0) * scale_a.size(1));
+  args.scale_a_k = static_cast<int>(scale_a.size(2));
   args.scale_a_nr_elem = static_cast<int>(scale_a.numel());
   args.scale_b_n       = static_cast<int>(scale_b.size(1));
   args.scale_b_k       = static_cast<int>(scale_b.size(2));
@@ -1113,12 +1108,12 @@ std::optional<std::tuple<int64_t, int64_t>> masked_moe_gemm_8bit(
 
 void m_grouped_contig_gemm_8bit(const std::tuple<ffi::TensorView, ffi::TensorView>& input_a,
                                 const std::tuple<ffi::TensorView, ffi::TensorView>& input_b,
-                                ffi::TensorView group_m_idx,
-                                const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk,
-                                ffi::TensorView out,
-                                const std::string& major_mode_a,
-                                const std::string& major_mode_b,
-                                std::optional<int64_t> num_mp) {
+                                ffi::TensorView                                     group_m_idx,
+                                const std::tuple<int64_t, int64_t, int64_t>&        scale_granularity_mnk,
+                                ffi::TensorView                                     out,
+                                const std::string&                                  major_mode_a,
+                                const std::string&                                  major_mode_b,
+                                std::optional<int64_t>                              num_mp) {
   const auto& [a, scale_a] = input_a;
   const auto& [b, scale_b] = input_b;
 
@@ -1182,8 +1177,8 @@ void m_grouped_contig_gemm_8bit(const std::tuple<ffi::TensorView, ffi::TensorVie
   args.scale_a_m       = static_cast<int>(scale_a.size(0));
   args.scale_a_k       = static_cast<int>(scale_a.size(-1));
   args.scale_a_nr_elem = args.scale_a_m * args.scale_a_k;
-  args.scale_b_n       = major_mode_b[0] == 'K' ? static_cast<int>(scale_b.size(-2)) : static_cast<int>(scale_b.size(-1));
-  args.scale_b_k       = major_mode_b[0] == 'K' ? static_cast<int>(scale_b.size(-1)) : static_cast<int>(scale_b.size(-2));
+  args.scale_b_n = major_mode_b[0] == 'K' ? static_cast<int>(scale_b.size(-2)) : static_cast<int>(scale_b.size(-1));
+  args.scale_b_k = major_mode_b[0] == 'K' ? static_cast<int>(scale_b.size(-1)) : static_cast<int>(scale_b.size(-2));
   args.scale_b_nr_elem = args.scale_b_n * args.scale_b_k * args.num_expert;
 
   args.p_a         = a.data_ptr();
@@ -1200,10 +1195,10 @@ void m_grouped_contig_gemm_8bit(const std::tuple<ffi::TensorView, ffi::TensorVie
 
 void k_grouped_contig_gemm_8bit(const std::tuple<ffi::TensorView, ffi::TensorView>& input_a,
                                 const std::tuple<ffi::TensorView, ffi::TensorView>& input_b,
-                                ffi::TensorView group_k_idx,
-                                const std::tuple<int64_t, int64_t, int64_t>& scale_granularity_mnk,
-                                ffi::TensorView out,
-                                std::optional<int64_t> num_mp) {
+                                ffi::TensorView                                     group_k_idx,
+                                const std::tuple<int64_t, int64_t, int64_t>&        scale_granularity_mnk,
+                                ffi::TensorView                                     out,
+                                std::optional<int64_t>                              num_mp) {
   const auto& [a, scale_a] = input_a;
   const auto& [b, scale_b] = input_b;
 
@@ -1290,13 +1285,13 @@ void k_grouped_contig_gemm_8bit(const std::tuple<ffi::TensorView, ffi::TensorVie
   run_moe_gemm_kernel<Kernel>(args, a.device());
 }
 
-void ragged_moe_gemm_16bit(ffi::TensorView a,
-                           ffi::TensorView b,
-                           ffi::TensorView ragged_tokens_info,
-                           ffi::TensorView out,
-                           bool use_psum_layout,
+void ragged_moe_gemm_16bit(ffi::TensorView        a,
+                           ffi::TensorView        b,
+                           ffi::TensorView        ragged_tokens_info,
+                           ffi::TensorView        out,
+                           bool                   use_psum_layout,
                            std::optional<int64_t> expected_m_for_psum_layout,
-                           int64_t alignment_m) {
+                           int64_t                alignment_m) {
   check_mp31(a.device(), "ragged_moe_gemm_16bit");
   CHECK_MUSA(a);
   CHECK_MUSA(b);
@@ -1321,9 +1316,9 @@ void ragged_moe_gemm_16bit(ffi::TensorView a,
   TVM_FFI_ICHECK(dtype_equal(ragged_tokens_info.dtype(), dl_int32)) << "ragged_tokens_info must be int32";
 
   mate::moe_gemm::MoeGemmArgs args{};
-  args.type_a = a.dtype();
-  args.type_b = b.dtype();
-  args.type_d = out.dtype();
+  args.type_a     = a.dtype();
+  args.type_b     = b.dtype();
+  args.type_d     = out.dtype();
   args.m          = static_cast<int>(a.size(0));
   args.n          = static_cast<int>(b.size(1));
   args.k          = static_cast<int>(a.size(1));
@@ -1348,12 +1343,12 @@ void ragged_moe_gemm_16bit(ffi::TensorView a,
   args.alignment_m = static_cast<int>(alignment_m);
   TVM_FFI_ICHECK(args.alignment_m == 128 || args.alignment_m == 256) << "alignment_m must be 128 or 256";
 
-  args.major_a = TensorMajor::K;
-  args.major_b = TensorMajor::K;
-  args.quant_mode_a = TensorQuantMode::NO_QUANT;
-  args.quant_mode_b = TensorQuantMode::NO_QUANT;
-  args.major_scale_a = TensorMajor::K;
-  args.major_scale_b = TensorMajor::K;
+  args.major_a         = TensorMajor::K;
+  args.major_b         = TensorMajor::K;
+  args.quant_mode_a    = TensorQuantMode::NO_QUANT;
+  args.quant_mode_b    = TensorQuantMode::NO_QUANT;
+  args.major_scale_a   = TensorMajor::K;
+  args.major_scale_b   = TensorMajor::K;
   args.total_mp_count  = current_num_mps(a.device());
   args.target_mp_count = args.total_mp_count;
 
@@ -1379,11 +1374,11 @@ void ragged_moe_gemm_16bit(ffi::TensorView a,
   run_moe_gemm_kernel<Kernel>(args, a.device());
 }
 
-std::optional<std::tuple<int64_t, int64_t>> masked_moe_gemm_16bit(ffi::TensorView a,
-                                                                  ffi::TensorView b,
-                                                                  ffi::TensorView masked_tokens_info,
-                                                                  ffi::TensorView out,
-                                                                  int64_t expect_tokens,
+std::optional<std::tuple<int64_t, int64_t>> masked_moe_gemm_16bit(ffi::TensorView                a,
+                                                                  ffi::TensorView                b,
+                                                                  ffi::TensorView                masked_tokens_info,
+                                                                  ffi::TensorView                out,
+                                                                  int64_t                        expect_tokens,
                                                                   std::optional<ffi::TensorView> signal) {
   check_mp31(a.device(), "masked_moe_gemm_16bit");
   CHECK_MUSA(a);
@@ -1452,10 +1447,10 @@ std::optional<std::tuple<int64_t, int64_t>> masked_moe_gemm_16bit(ffi::TensorVie
   args.stride_m_out     = out.stride(1);
   args.stride_batch_out = leading_unsqueezed_batch_stride(out);
 
-  args.major_a = TensorMajor::K;
-  args.major_b = TensorMajor::K;
-  args.quant_mode_a = TensorQuantMode::NO_QUANT;
-  args.quant_mode_b = TensorQuantMode::NO_QUANT;
+  args.major_a       = TensorMajor::K;
+  args.major_b       = TensorMajor::K;
+  args.quant_mode_a  = TensorQuantMode::NO_QUANT;
+  args.quant_mode_b  = TensorQuantMode::NO_QUANT;
   args.major_scale_a = TensorMajor::K;
   args.major_scale_b = TensorMajor::K;
   args.scale_a_m = args.scale_a_k = args.scale_a_nr_elem = 0;
@@ -1479,12 +1474,12 @@ std::optional<std::tuple<int64_t, int64_t>> masked_moe_gemm_16bit(ffi::TensorVie
   return std::nullopt;
 }
 
-void m_grouped_contig_gemm_16bit(ffi::TensorView a,
-                                 ffi::TensorView b,
-                                 ffi::TensorView group_m_idx,
-                                 ffi::TensorView out,
-                                 const std::string& major_mode_a,
-                                 const std::string& major_mode_b,
+void m_grouped_contig_gemm_16bit(ffi::TensorView        a,
+                                 ffi::TensorView        b,
+                                 ffi::TensorView        group_m_idx,
+                                 ffi::TensorView        out,
+                                 const std::string&     major_mode_a,
+                                 const std::string&     major_mode_b,
                                  std::optional<int64_t> num_mp) {
   (void)major_mode_a;
   check_mp31(a.device(), "m_grouped_contig_gemm_16bit");
@@ -1501,9 +1496,9 @@ void m_grouped_contig_gemm_16bit(ffi::TensorView a,
   TVM_FFI_ICHECK(is_bf16_or_fp16_dtype(b.dtype())) << "b must be bf16 or fp16";
 
   mate::moe_gemm::MoeGemmArgs args{};
-  args.type_a = a.dtype();
-  args.type_b = b.dtype();
-  args.type_d = out.dtype();
+  args.type_a     = a.dtype();
+  args.type_b     = b.dtype();
+  args.type_d     = out.dtype();
   args.num_expert = static_cast<int>(group_m_idx.size(0));
   args.m          = static_cast<int>(a.size(0));
   args.n          = major_mode_b[0] == 'K' ? static_cast<int>(b.size(-2)) : static_cast<int>(b.size(-1));
@@ -1513,7 +1508,7 @@ void m_grouped_contig_gemm_16bit(ffi::TensorView a,
     return;
   }
 
-  args.quant_tile = 128;
+  args.quant_tile      = 128;
   args.alignment_m     = 0;
   args.expected_m      = 0;
   args.total_mp_count  = current_num_mps(a.device());
@@ -1550,10 +1545,10 @@ void m_grouped_contig_gemm_16bit(ffi::TensorView a,
   run_moe_gemm_kernel<Kernel>(args, a.device());
 }
 
-void k_grouped_contig_gemm_16bit(ffi::TensorView a,
-                                 ffi::TensorView b,
-                                 ffi::TensorView group_k_idx,
-                                 ffi::TensorView out,
+void k_grouped_contig_gemm_16bit(ffi::TensorView        a,
+                                 ffi::TensorView        b,
+                                 ffi::TensorView        group_k_idx,
+                                 ffi::TensorView        out,
                                  std::optional<int64_t> num_mp) {
   check_mp31(a.device(), "k_grouped_contig_gemm_16bit");
   CHECK_MUSA(a);
@@ -1573,9 +1568,9 @@ void k_grouped_contig_gemm_16bit(ffi::TensorView a,
   TVM_FFI_ICHECK(dtype_equal(out.dtype(), dl_float32)) << "out must be float32";
 
   mate::moe_gemm::MoeGemmArgs args{};
-  args.type_a = a.dtype();
-  args.type_b = b.dtype();
-  args.type_d = out.dtype();
+  args.type_a     = a.dtype();
+  args.type_b     = b.dtype();
+  args.type_d     = out.dtype();
   args.num_expert = static_cast<int>(group_k_idx.size(0));
   args.m          = static_cast<int>(a.size(1));
   args.n          = static_cast<int>(b.size(1));
@@ -1585,7 +1580,7 @@ void k_grouped_contig_gemm_16bit(ffi::TensorView a,
     return;
   }
 
-  args.quant_tile = 128;
+  args.quant_tile      = 128;
   args.alignment_m     = 0;
   args.expected_m      = 0;
   args.total_mp_count  = current_num_mps(a.device());

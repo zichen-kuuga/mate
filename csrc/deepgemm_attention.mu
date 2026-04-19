@@ -18,13 +18,13 @@ inline int32_t* optional_int32_data_ptr(ffi::Optional<ffi::TensorView> maybe_ten
   return maybe_tensor.has_value() ? static_cast<int32_t*>(maybe_tensor.value().data_ptr()) : nullptr;
 }
 
-void mpxx_clean_logits(ffi::TensorView              logits,
+void mpxx_clean_logits(ffi::TensorView                logits,
                        ffi::Optional<ffi::TensorView> cu_seq_len_k_start,
-                       ffi::TensorView              cu_seq_len_k_end,
-                       int64_t                      next_n,
-                       int64_t                      seq_len,
-                       int64_t                      seq_len_kv,
-                       uint64_t                     stride_kv) {
+                       ffi::TensorView                cu_seq_len_k_end,
+                       int64_t                        next_n,
+                       int64_t                        seq_len,
+                       int64_t                        seq_len_kv,
+                       uint64_t                       stride_kv) {
   constexpr int BLOCK_KV  = 8192;
   constexpr int NUM_WARPS = 8;
   constexpr int SMEM_SIZE = BLOCK_KV * sizeof(float);
@@ -55,14 +55,13 @@ void mpxx_clean_logits(ffi::TensorView              logits,
 
   auto launch = [&](auto NextNTag) {
     constexpr int kNextN = decltype(NextNTag)::value;
-    mate::deep_gemm::mpxx_clean_logits<kNextN, BLOCK_KV, NUM_WARPS>
-        <<<num_mps, NUM_WARPS * 32, SMEM_SIZE, stream>>>(static_cast<uint32_t>(seq_len),
-                                                         static_cast<uint32_t>(seq_len_kv),
-                                                         stride_kv,
-                                                         reinterpret_cast<uint32_t const*>(
-                                                             optional_int32_data_ptr(cu_seq_len_k_start)),
-                                                         static_cast<uint32_t*>(cu_seq_len_k_end.data_ptr()),
-                                                         static_cast<float*>(logits.data_ptr()));
+    mate::deep_gemm::mpxx_clean_logits<kNextN, BLOCK_KV, NUM_WARPS><<<num_mps, NUM_WARPS * 32, SMEM_SIZE, stream>>>(
+        static_cast<uint32_t>(seq_len),
+        static_cast<uint32_t>(seq_len_kv),
+        stride_kv,
+        reinterpret_cast<uint32_t const*>(optional_int32_data_ptr(cu_seq_len_k_start)),
+        static_cast<uint32_t*>(cu_seq_len_k_end.data_ptr()),
+        static_cast<float*>(logits.data_ptr()));
   };
 
   if (next_n == 1) {
@@ -230,8 +229,7 @@ ffi::Tensor fp8_paged_mqa_logits(ffi::TensorView q,
   TVM_FFI_ICHECK(num_heads == weights.size(1) && num_heads_kv == 1) << "Unsupported weights or kv head layout";
   TVM_FFI_ICHECK(head_dim_with_sf == head_dim + static_cast<int64_t>(sizeof(float)))
       << "fused_kv_cache last dim must be head_dim + 4";
-  TVM_FFI_ICHECK(schedule_meta_size >= 2 && meta_info_size == 2)
-      << "schedule_meta shape must be [num_mps + 1, 2]";
+  TVM_FFI_ICHECK(schedule_meta_size >= 2 && meta_info_size == 2) << "schedule_meta shape must be [num_mps + 1, 2]";
   TVM_FFI_ICHECK(next_n == 1 || next_n == 2 || next_n == 4) << "Unsupported next_n=" << next_n;
   TVM_FFI_ICHECK(block_kv == 64) << "Unsupported block_kv=" << block_kv;
   TVM_FFI_ICHECK(num_heads == 32 || num_heads == 64) << "Unsupported num_heads=" << num_heads;
@@ -242,8 +240,8 @@ ffi::Tensor fp8_paged_mqa_logits(ffi::TensorView q,
   TVM_FFI_ICHECK(fused_kv_cache.stride(2) == head_dim_with_sf);
   TVM_FFI_ICHECK(fused_kv_cache.stride(3) == 1);
 
-  constexpr int num_math_warp_groups = 4;
-  constexpr int BLOCK_KV             = 64;
+  constexpr int num_math_warp_groups    = 4;
+  constexpr int BLOCK_KV                = 64;
   const int64_t aligned_max_context_len = round_up(max_context_len, int64_t(num_math_warp_groups * block_kv));
 
   ffi::Tensor logits_pad =
@@ -254,11 +252,10 @@ ffi::Tensor fp8_paged_mqa_logits(ffi::TensorView q,
 
   using Element = mutlass::float_e4m3_t;
 
-  auto stride_q = make_stride(static_cast<int32_t>(q.stride(2)), _1{});
-  auto stride_k = make_stride(static_cast<int32_t>(head_dim), _1{}, static_cast<int32_t>(kv_cache_stride));
-  auto stride_sfk =
-      make_stride(_1{}, static_cast<int32_t>(kv_cache_stride / static_cast<int64_t>(sizeof(float))));
-  auto stride_w = make_stride(_1{}, static_cast<int32_t>(weights.size(1) * next_n));
+  auto stride_q   = make_stride(static_cast<int32_t>(q.stride(2)), _1{});
+  auto stride_k   = make_stride(static_cast<int32_t>(head_dim), _1{}, static_cast<int32_t>(kv_cache_stride));
+  auto stride_sfk = make_stride(_1{}, static_cast<int32_t>(kv_cache_stride / static_cast<int64_t>(sizeof(float))));
+  auto stride_w   = make_stride(_1{}, static_cast<int32_t>(weights.size(1) * next_n));
   auto stride_block_table = make_stride(static_cast<int32_t>(block_table.stride(0)), _1{});
   auto stride_logits      = make_stride(static_cast<int32_t>(logits.stride(0)), _1{});
 
@@ -373,7 +370,7 @@ ffi::Tensor fp8_paged_mqa_logits(ffi::TensorView q,
                         batch_size * next_n,
                         max_context_len,
                         static_cast<uint64_t>(aligned_max_context_len));
-      }
+    }
   }
 
   return logits;
@@ -435,7 +432,7 @@ ffi::Tensor fp8_mqa_logits(ffi::TensorView q,
   constexpr int kBlockKV = 128;
   constexpr int kBlockQ  = 2;
 
-  auto ceil_div = [](int64_t a, int64_t b) -> int64_t { return (a + b - 1) / b; };
+  auto       ceil_div          = [](int64_t a, int64_t b) -> int64_t { return (a + b - 1) / b; };
   const bool compressed_logits = (max_seq_len_k > 0);
   int32_t    max_seq_kv_param  = static_cast<int32_t>(seq_len_kv);
 

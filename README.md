@@ -13,8 +13,8 @@ MATE (**M**USA **A**I **T**ensor **E**ngine) is a centralized library for Genera
 - CLI documentation: [docs/mate_cli.md](docs/mate_cli.md)
 - FlashAttention-3 compatibility summary: [docs/flash_attention.md](docs/flash_attention.md)
 - FlashAttention-3 wrapper: [wrappers/flash-attention/README.md](wrappers/flash-attention/README.md)
-- SageAttention wrapper: [wrappers/sage-attention/README.md](wrappers/sage-attention/README.md)
-- FlashMLA wrapper: [wrappers/flash_mla/README.md](wrappers/flash_mla/README.md)
+- SageAttention wrapper: [wrappers/SageAttention/README.md](wrappers/SageAttention/README.md)
+- FlashMLA wrapper: [wrappers/FlashMLA/README.md](wrappers/FlashMLA/README.md)
 - DeepGEMM wrapper: [wrappers/DeepGEMM/README.md](wrappers/DeepGEMM/README.md)
 
 ## Requirements
@@ -33,12 +33,27 @@ cd mate
 python -m build --wheel --no-isolation
 ```
 
+For local development, install MATE in editable mode:
+
+```bash
+git clone https://github.com/MooreThreads/mate.git --recursive
+cd mate
+pip install --no-build-isolation -e . -v
+```
+
+If you forgot `--recursive` when cloning, initialize submodules before building or
+installing:
+
+```bash
+git submodule update --init --recursive
+```
+
 Pre-build AOT kernels before packaging the wheel:
 
 ```bash
 git clone https://github.com/MooreThreads/mate.git --recursive
 cd mate
-TVM_FFI_MUSA_ARCH_LIST=3.1 python -m mate.aot
+MATE_MUSA_ARCH_LIST=3.1 python -m mate.aot
 python -m build --wheel --no-isolation
 ```
 
@@ -89,8 +104,8 @@ MATE uses the packages under `wrappers/` as a compatibility layer for CUDA-orien
 | Wrapper | Package | Import Path | Purpose | Documentation |
 | --- | --- | --- | --- | --- |
 | `wrappers/flash-attention` | `flash_attn_3` | `flash_attn_interface` | FlashAttention-3-compatible APIs on top of MATE attention operators on MUSA | [wrapper README](wrappers/flash-attention/README.md), [compatibility summary](docs/flash_attention.md) |
-| `wrappers/sage-attention` | `sageattention` | `sageattention` | SageAttention-compatible dense quantized attention wrapper on top of MATE on MUSA | [wrapper README](wrappers/sage-attention/README.md) |
-| `wrappers/flash_mla` | `flash_mla` | `flash_mla` | FlashMLA-compatible MLA decode APIs on top of MATE MLA operators on MUSA | [wrapper README](wrappers/flash_mla/README.md) |
+| `wrappers/SageAttention` | `sageattention` | `sageattention` | SageAttention-compatible dense quantized attention wrapper on top of MATE on MUSA | [wrapper README](wrappers/SageAttention/README.md) |
+| `wrappers/FlashMLA` | `flash_mla` | `flash_mla` | FlashMLA-compatible MLA dense/sparse decode and sparse prefill APIs on top of MATE MLA operators on MUSA | [wrapper README](wrappers/FlashMLA/README.md) |
 | `wrappers/DeepGEMM` | `deep-gemm` | `deep_gemm` | DeepGEMM-compatible APIs on top of MATE GEMM operators on MUSA | [wrapper README](wrappers/DeepGEMM/README.md) |
 
 ## Build Documentation

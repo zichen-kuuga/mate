@@ -1,6 +1,7 @@
 #pragma once
 
 #include <mutlass/fast_math.h>
+#include <tvm/ffi/extra/musa/base.h>
 
 #include <cstdio>
 #include <mute/int_tuple.hpp>
@@ -8,24 +9,23 @@
 
 #include "musa.h"
 #include "musa_runtime.h"
-#include <tvm/ffi/extra/musa/base.h>
 
 #ifndef MATE_MUSA_DRIVER_CHECK
-#define MATE_MUSA_DRIVER_CHECK(error)                                                             \
-  do {                                                                                            \
-    MUresult __err = (error);                                                                     \
-    if (__err != MUSA_SUCCESS) {                                                                  \
-      const char* __err_name = "unknown";                                                         \
-      const char* __err_str = "unknown";                                                          \
-      if (muGetErrorName(__err, &__err_name) != MUSA_SUCCESS) {                                   \
-        __err_name = "unknown";                                                                   \
-      }                                                                                           \
-      if (muGetErrorString(__err, &__err_str) != MUSA_SUCCESS) {                                  \
-        __err_str = "unknown";                                                                    \
-      }                                                                                           \
-      TVM_FFI_THROW(RuntimeError) << "MUSA Driver Error: " << __err_name << " ("                  \
-                                  << static_cast<int>(__err) << "): " << __err_str;              \
-    }                                                                                             \
+#define MATE_MUSA_DRIVER_CHECK(error)                                                                       \
+  do {                                                                                                      \
+    MUresult __err = (error);                                                                               \
+    if (__err != MUSA_SUCCESS) {                                                                            \
+      const char* __err_name = "unknown";                                                                   \
+      const char* __err_str  = "unknown";                                                                   \
+      if (muGetErrorName(__err, &__err_name) != MUSA_SUCCESS) {                                             \
+        __err_name = "unknown";                                                                             \
+      }                                                                                                     \
+      if (muGetErrorString(__err, &__err_str) != MUSA_SUCCESS) {                                            \
+        __err_str = "unknown";                                                                              \
+      }                                                                                                     \
+      TVM_FFI_THROW(RuntimeError) << "MUSA Driver Error: " << __err_name << " (" << static_cast<int>(__err) \
+                                  << "): " << __err_str;                                                    \
+    }                                                                                                       \
   } while (0)
 #endif
 

@@ -28,7 +28,7 @@ dependencies = [
 [project.urls]
 Homepage = "https://github.com/MooreThreads/mate"
 Repository = "https://github.com/MooreThreads/mate"
-Documentation = "https://github.com/MooreThreads/mate/tree/main/wrappers/flash_mla"
+Documentation = "https://github.com/MooreThreads/mate/tree/main/wrappers/FlashMLA"
 
 [tool.setuptools.packages.find]
 where = ["."]

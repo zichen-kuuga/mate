@@ -49,7 +49,6 @@ def _get_sage_attention_kernel_sources() -> list:
     )
 
 
-
 def _get_sage_attention_prebuilt_objects() -> list:
     cached_dir = jit_env.MATE_JIT_DIR / "sage_attention"
     if not cached_dir.exists():
@@ -61,12 +60,13 @@ def _get_sage_attention_prebuilt_objects() -> list:
     )
 
 
-
 def gen_sage_attention_spec() -> JitSpec:
     kernel_sources = _get_sage_attention_kernel_sources()
     extra_ldflags = ["-lmusa"]
     if not kernel_sources:
-        extra_ldflags.extend(str(path) for path in _get_sage_attention_prebuilt_objects())
+        extra_ldflags.extend(
+            str(path) for path in _get_sage_attention_prebuilt_objects()
+        )
     return gen_jit_spec(
         "sage_attention",
         [jit_env.MATE_CSRC_DIR / "sage_attention_asm.mu", *kernel_sources],
@@ -79,7 +79,6 @@ def gen_sage_attention_spec() -> JitSpec:
             jit_env.MUTLASS_INCLUDE_DIR,
         ],
     )
-
 
 
 def gen_sage_attention_aot() -> list[JitSpec]:

@@ -18,7 +18,9 @@ def ragged_m_moe_gemm_16bit(
     input_b: torch.Tensor,
     ragged_tokens_info: torch.Tensor,
     out: torch.Tensor,
-    gemm_mode: Optional[Literal["per_token", "psum_expert", "per_expert"]] = "per_token",
+    gemm_mode: Optional[
+        Literal["per_token", "psum_expert", "per_expert"]
+    ] = "per_token",
     major_a_mode: Optional[Literal["M", "K"]] = "K",
     major_b_mode: Optional[Literal["N", "K"]] = "K",
     num_mp: Optional[int] = None,
@@ -48,10 +50,10 @@ def ragged_m_moe_gemm_16bit(
         Output tensor with shape ``(total_tokens, out_hidden_size)``.
     major_a_mode : Optional[str]
         Indicating major stride of A.
-        Default to `K`. 
+        Default to `K`.
     major_b_mode : Optional[str]
         Indicating major stride of B.
-        Default to `K`. 
+        Default to `K`.
     gemm_mode : Optional[str],
         Indicating different meaning of ragged_tokens_info.
     alignment_m : Optional[int]
@@ -59,7 +61,7 @@ def ragged_m_moe_gemm_16bit(
         Default is 128.
     num_mp : Optional[int]
         Suggest mp number.
-        If None, will be get from device info. 
+        If None, will be get from device info.
 
     Returns
     -------
@@ -90,10 +92,9 @@ def ragged_m_moe_gemm_16bit(
             major_a_mode,
             major_b_mode,
             num_mp,
-    )
+        )
     else:
         assert False, "Not supported gemm mode."
-
 
     return out
 
@@ -181,7 +182,9 @@ def ragged_m_moe_gemm_8bit(
     input_b: Tuple[torch.Tensor, torch.Tensor],
     ragged_tokens_info: torch.Tensor,
     out: torch.Tensor,
-    gemm_mode: Optional[Literal["per_token", "psum_expert", "per_expert"]] = "per_token",
+    gemm_mode: Optional[
+        Literal["per_token", "psum_expert", "per_expert"]
+    ] = "per_token",
     major_a_mode: Optional[Literal["M", "K"]] = "K",
     major_b_mode: Optional[Literal["N", "K"]] = "K",
     scale_granularity_mnk: Optional[Tuple[int, int, int]] = None,
@@ -218,10 +221,10 @@ def ragged_m_moe_gemm_8bit(
         Output tensor with shape ``(total_tokens, out_hidden_size)``.
     major_a_mode : Optional[str]
         Indicating major stride of A.
-        Default to `K`. 
+        Default to `K`.
     major_b_mode : Optional[str]
         Indicating major stride of B.
-        Default to `K`. 
+        Default to `K`.
     gemm_mode : Optional[str],
         Indicating different meaning of ragged_tokens_info.
     scale_granularity_mnk : Optional[Tuple[int, int, int]]
@@ -232,7 +235,7 @@ def ragged_m_moe_gemm_8bit(
         Default is 128.
     num_mp : Optional[int]
         Suggest mp number.
-        If None, will be get from device info. 
+        If None, will be get from device info.
 
     Returns
     -------
@@ -246,10 +249,15 @@ def ragged_m_moe_gemm_8bit(
 
     if alignment_m is None:
         alignment_m = 128
-    
+
     if gemm_mode == "per_token":
         _get_module().get_function("ragged_moe_gemm_8bit")(
-            input_a, input_b, ragged_tokens_info, scale_granularity_mnk, out, alignment_m
+            input_a,
+            input_b,
+            ragged_tokens_info,
+            scale_granularity_mnk,
+            out,
+            alignment_m,
         )
     elif gemm_mode == "per_expert":
         _get_module().get_function("m_grouped_contig_gemm_8bit")(
@@ -260,7 +268,7 @@ def ragged_m_moe_gemm_8bit(
             out,
             major_a_mode,
             major_b_mode,
-            num_mp
+            num_mp,
         )
     else:
         assert False, "Not supported gemm mode"
@@ -356,6 +364,7 @@ def masked_moe_gemm_8bit(
 
     return (out, signal, res[0], res[1]) if enable_overlap else out
 
+
 @mate_api
 def ragged_k_moe_gemm_8bit(
     input_a: Tuple[torch.Tensor, torch.Tensor],
@@ -402,7 +411,7 @@ def ragged_k_moe_gemm_8bit(
         Kgroupgemm only support 1D1D scale, should be ``(1, 1, 128)``.
     num_mp : Optional[int]
         Suggest mp number.
-        If None, will be get from device info. 
+        If None, will be get from device info.
 
     Returns
     -------
@@ -413,15 +422,18 @@ def ragged_k_moe_gemm_8bit(
     if scale_granularity_mnk is None:
         scale_granularity_mnk = (1, 1, 128)
     else:
-        assert scale_granularity_mnk == (1, 1, 128), "k_grouped_contig_gemm_8bit only support 1D1D gemm"
+        assert scale_granularity_mnk == (1, 1, 128), (
+            "k_grouped_contig_gemm_8bit only support 1D1D gemm"
+        )
 
     if major_a_mode is None:
         major_a_mode = "M"
     if major_b_mode is None:
         major_b_mode = "N"
 
-    assert major_a_mode=='M' and major_b_mode=="N", "k_grouped_contig_gemm_8bit only support TN layout"
-
+    assert major_a_mode == "M" and major_b_mode == "N", (
+        "k_grouped_contig_gemm_8bit only support TN layout"
+    )
 
     _get_module().get_function("k_grouped_contig_gemm_8bit")(
         input_a,
@@ -433,6 +445,8 @@ def ragged_k_moe_gemm_8bit(
     )
 
     return out
+
+
 @mate_api
 def ragged_k_moe_gemm_16bit(
     input_a: Tuple[torch.Tensor, torch.Tensor],
@@ -471,7 +485,7 @@ def ragged_k_moe_gemm_16bit(
         Major mode of B, defult to `N`.
     num_mp : Optional[int]
         Suggest mp number.
-        If None, will be get from device info. 
+        If None, will be get from device info.
 
     Returns
     -------
@@ -485,8 +499,9 @@ def ragged_k_moe_gemm_16bit(
     if major_b_mode is None:
         major_b_mode = "N"
 
-    assert major_a_mode=='M' and major_b_mode=="N", "k_grouped_contig_gemm_8bit only support TN layout"
-
+    assert major_a_mode == "M" and major_b_mode == "N", (
+        "k_grouped_contig_gemm_8bit only support TN layout"
+    )
 
     _get_module().get_function("k_grouped_contig_gemm_16bit")(
         input_a,
@@ -497,6 +512,7 @@ def ragged_k_moe_gemm_16bit(
     )
 
     return out
+
 
 @mate_api
 def bmm_fp8(
@@ -549,7 +565,9 @@ def bmm_fp8(
     Tensor
         Result tensor with shape ``(batch, m, n)`` in the specified output data type.
     """
-    backend = resolve_backend(backend, supported=("mudnn",), allow_auto=True, default="auto")
+    backend = resolve_backend(
+        backend, supported=("mudnn",), allow_auto=True, default="auto"
+    )
 
     if scale_granularity_mnk is None:
         scale_granularity_mnk = (-1, -1, -1)
@@ -564,7 +582,9 @@ def bmm_fp8(
 
         out = torch.empty((batch, m, n), dtype=out_dtype, device=a.device)
 
-    _get_module().get_function("bmm_fp8")(a, b, a_scale, b_scale, out, scale_granularity_mnk, backend)
+    _get_module().get_function("bmm_fp8")(
+        a, b, a_scale, b_scale, out, scale_granularity_mnk, backend
+    )
     return out
 
 
@@ -576,7 +596,9 @@ def bmm_fp16(
     out: Optional[torch.Tensor] = None,
     backend: str = "auto",
 ):
-    backend = resolve_backend(backend, supported=("mudnn",), allow_auto=True, default="auto")
+    backend = resolve_backend(
+        backend, supported=("mudnn",), allow_auto=True, default="auto"
+    )
     if out is None:
         batch = a.size(0)
         m = a.size(1)
@@ -645,7 +667,9 @@ def gemm_fp8_nt_groupwise(
     Tensor
         Result tensor with shape ``(m, n)`` in the specified output data type (bf16).
     """
-    backend = resolve_backend(backend, supported=("mudnn",), allow_auto=True, default="auto")
+    backend = resolve_backend(
+        backend, supported=("mudnn",), allow_auto=True, default="auto"
+    )
 
     if scale_major_mode is None:
         scale_major_mode = "K"

@@ -5,7 +5,11 @@ from typing import Optional, Tuple
 
 import torch
 
-import mate
+from mate.flashmla import (
+    flash_mla_sparse_fwd as mate_flash_mla_sparse_fwd,
+    flash_mla_with_kvcache as mate_flash_mla_with_kvcache,
+    get_mla_metadata as mate_get_mla_metadata,
+)
 
 
 @dataclass
@@ -165,7 +169,7 @@ def flash_mla_with_kvcache(
 
     if sched_meta.tile_scheduler_metadata is None or sched_meta.num_splits is None:
         num_q_tokens_per_head_k = q.shape[1] * q.shape[2] // k_cache.shape[2]
-        new_tile_scheduler_metadata, new_num_splits = mate.flashmla.get_mla_metadata(
+        new_tile_scheduler_metadata, new_num_splits = mate_get_mla_metadata(
             cache_seqlens=cache_seqlens,
             num_q_tokens_per_head_k=num_q_tokens_per_head_k,
             num_heads_k=k_cache.shape[2],
@@ -177,7 +181,7 @@ def flash_mla_with_kvcache(
         sched_meta.tile_scheduler_metadata = new_tile_scheduler_metadata
         sched_meta.num_splits = new_num_splits
 
-    return mate.flashmla.flash_mla_with_kvcache(
+    return mate_flash_mla_with_kvcache(
         q=q,
         k_cache=k_cache,
         block_table=block_table,
@@ -201,7 +205,7 @@ def flash_mla_sparse_fwd(
     attn_sink: Optional[torch.Tensor] = None,
     topk_length: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    return mate.flashmla.flash_mla_sparse_fwd(
+    return mate_flash_mla_sparse_fwd(
         q=q,
         kv=kv,
         indices=indices,

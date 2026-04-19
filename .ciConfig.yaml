@@ -18,11 +18,9 @@ builds:
         exports: |
           PATH=/usr/local/musa/bin:$PATH
           LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:/usr/local/musa/lib:/usr/local/musa/lib/stubs:$LD_LIBRARY_PATH
-          TORCH_MUSA_ARCH_LIST=31
-          TVM_FFI_MUSA_ARCH_LIST=3.1
-          TVM_FFI_SHOW_VERBOSE_BUILD=1
+          MATE_MUSA_ARCH_LIST=3.1
           MAX_JOBS=16
-        compileCmd: "python -m build --wheel --no-isolation"
+        compileCmd: "python -m mate.aot && python -m build --wheel --no-isolation"
         packageName: "mate.tar.gz"
         containerImage: "sh-harbor.mthreads.com/qa/ubuntu-22-04-mudnn-test-image:v2"
         cluster: "shfarm"
@@ -50,8 +48,7 @@ tests:
         exports: |
           PATH=/usr/local/musa/bin:$PATH
           LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:/usr/local/musa/lib:/usr/local/musa/lib/stubs:$LD_LIBRARY_PATH
-          TORCH_MUSA_ARCH_LIST=31
-          TVM_FFI_MUSA_ARCH_LIST=3.1
+          MATE_MUSA_ARCH_LIST=3.1
         runCmd: "python -m pytest -v ."
         containerImage: "sh-harbor.mthreads.com/qa/ubuntu-22-04-mudnn-test-image:v2"
         cluster: "cdfarm"

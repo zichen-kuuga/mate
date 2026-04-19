@@ -104,7 +104,7 @@ def generate_ninja_build_for_op(
     cflags = _flatten_flags(["-std=c++17", "-fPIC", "-O2"], extra_cflags)
     cuda_cflags = _flatten_flags(
         ["-fPIC", "-std=c++17", "-O2"],
-        tvm_ffi_ext._get_musa_target(),
+        jit_env.MATE_MUSA_TARGET_FLAGS,
         extra_cuda_cflags,
     )
     ldflags = _flatten_flags(

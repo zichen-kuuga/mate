@@ -1,8 +1,5 @@
 from importlib import import_module
 
-from . import jit as jit
-from mate.api_logging import mate_api
-
 
 def _load_version() -> str:
     try:
@@ -29,6 +26,7 @@ _LAZY_SUBMODULES = {
     "gdn_decode",
     "gdn_prefill",
     "gemm",
+    "jit",
     "mha_interface",
     "sage_attention_interface",
     "testing",
@@ -43,6 +41,7 @@ _LAZY_ATTR_MODULES = {
     "flash_mla_with_kvcache": "flashmla",
     "gated_delta_rule_decode": "gdn_decode",
     "gdn_prefill": "gdn_prefill",
+    "mate_api": "api_logging",
     "moe_fused_gate": "moe_fused_gate",
     "sage_attn_quantized": "sage_attention_interface",
     "sage_attn_quantized_with_kvcache": "sage_attention_interface",
