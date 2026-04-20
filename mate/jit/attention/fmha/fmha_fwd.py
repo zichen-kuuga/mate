@@ -484,10 +484,6 @@ def _fmha_fwd(
     assert not ((k_new is None) ^ (v_new is None)), (
         "k_new and v_new must be provided together"
     )
-    if k_new is None:
-        assert cu_seqlens_k_new is None, (
-            "cu_seqlens_k_new must be None when k_new is None"
-        )
 
     # Canonicalize tensor layout before deriving runtime metadata.
     q, k, v = [maybe_contiguous(t) for t in (q, k, v)]
