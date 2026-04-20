@@ -23,19 +23,23 @@ def _fmha_get_metadata_encode(config: Mapping[str, object]) -> str:
     num_warps = config["num_warps"]
     name_list.append(f"{head_ratio}x{num_warps}")
 
-    if config["has_cu_seqlens_q"]:
-        mode_q = "ragged_q"
-        name_list.append(mode_q)
-    elif config["has_seqused_q"]:
+    if config["has_seqused_q"]:
         mode_q = "padded_q"
         name_list.append(mode_q)
+    elif config["has_cu_seqlens_q"]:
+        mode_q = "ragged_q"
+        name_list.append(mode_q)
 
-    if config["has_cu_seqlens_k"]:
-        mode_k = "ragged_k"
-        name_list.append(mode_k)
-    elif config["has_seqused_k"]:
+    if config["has_seqused_k"]:
         mode_k = "padded_k"
         name_list.append(mode_k)
+    elif config["has_cu_seqlens_k"]:
+        mode_k = "ragged_k"
+        name_list.append(mode_k)
+    
+    if config["has_cu_seqlens_k_new"]:
+        mode_k_new = "ragged_knew"
+        name_list.append(mode_k_new)
 
     if config["is_causal"]:
         mode_causal = "causal"
