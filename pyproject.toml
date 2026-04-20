@@ -66,7 +66,7 @@ include=["mate*"]
 [tool.setuptools.package-data]
 "mate" = ["_build_meta.py"]
 "mate.data" = ["csrc/**", "include/**", "aot/**"]
-"mate.data.mutlass" = ["include/**"]
+"mate.data.mutlass" = ["include/**", "experimental/**", "tools/**"]
 
 [project.optional-dependencies]
 # Full functionality including safetensors support
@@ -79,7 +79,6 @@ cli = ["safetensors>=0.4.0"]
 dev = [
     "safetensors>=0.4.0",
     "pytest>=7.0.0",
-    "triton",
 ]
 
 [project.urls]
