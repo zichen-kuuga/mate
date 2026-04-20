@@ -12,6 +12,7 @@
 #include "tvm/ffi/container/tensor.h"
 #include "tvm/ffi/error.h"
 #include "tvm/ffi/extra/c_env_api.h"
+#include "tvm/ffi/extra/musa/device_guard.h"
 
 inline const char* mudnn_status_to_string(musa::dnn::Status status) {
   switch (status) {
@@ -137,25 +138,31 @@ inline void fill_mudnn_tensor(musa::dnn::Handle& handle, musa::dnn::Tensor& tens
   MATE_MUDNN_STATUS_CHECK(fill.Run(handle, tensor));
 }
 
-inline void fill_mudnn_tensor(musaStream_t                   stream,
+inline void fill_mudnn_tensor(DLDevice                       device,
+                              musaStream_t                   stream,
                               void*                          ptr,
                               DLDataType                     dtype,
                               std::initializer_list<int64_t> shape,
                               std::initializer_list<int64_t> stride,
                               double                         value) {
-  musa::dnn::Handle handle;
+  TVM_FFI_ICHECK_EQ(device.device_type, kDLExtDev) << "fill_mudnn_tensor expects a MUSA device";
+  tvm::ffi::MUSADeviceGuard device_guard(device.device_id);
+  musa::dnn::Handle         handle(device.device_id);
   MATE_MUDNN_STATUS_CHECK(handle.SetStream(stream));
   auto tensor = make_mudnn_tensor(ptr, dtype, shape, stride);
   fill_mudnn_tensor(handle, tensor, dtype, value);
 }
 
-inline void fill_mudnn_tensor(musaStream_t        stream,
+inline void fill_mudnn_tensor(DLDevice            device,
+                              musaStream_t        stream,
                               void*               ptr,
                               DLDataType          dtype,
                               tvm::ffi::ShapeView shape,
                               tvm::ffi::ShapeView stride,
                               double              value) {
-  musa::dnn::Handle handle;
+  TVM_FFI_ICHECK_EQ(device.device_type, kDLExtDev) << "fill_mudnn_tensor expects a MUSA device";
+  tvm::ffi::MUSADeviceGuard device_guard(device.device_id);
+  musa::dnn::Handle         handle(device.device_id);
   MATE_MUDNN_STATUS_CHECK(handle.SetStream(stream));
   auto tensor = make_mudnn_tensor(ptr, dtype, shape, stride);
   fill_mudnn_tensor(handle, tensor, dtype, value);

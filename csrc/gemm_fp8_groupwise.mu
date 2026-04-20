@@ -107,9 +107,12 @@ void gemm_fp8_mudnn_run(const MatMulFP8ScaledParam& param, musa::dnn::Handle& ha
   gemm_mudnn::run_mudnn_lt_matmul(handle, d, a, b, param.major_a, param.major_b, lt_param);
 }
 
-void dispatch_backend(const MatMulFP8ScaledParam& param, const std::string& backend, musaStream_t stream) {
+void dispatch_backend(const MatMulFP8ScaledParam& param,
+                      const std::string&          backend,
+                      int                         device_id,
+                      musaStream_t                stream) {
   gemm_mudnn::validate_mudnn_backend(backend, "gemm_fp8_nt_groupwise");
-  musa::dnn::Handle handle;
+  musa::dnn::Handle handle(device_id);
   gemm_mudnn::init_mudnn_handle(handle, stream);
   gemm_fp8_mudnn_run(param, handle);
 }
@@ -268,7 +271,7 @@ void gemm_fp8_nt_groupwise(ffi::TensorView                              a,
   param.p_d       = d.data_ptr();
 
   ffi::MUSADeviceGuard device_guard(a.device().device_id);
-  dispatch_backend(param, backend, get_stream(a.device()));
+  dispatch_backend(param, backend, a.device().device_id, get_stream(a.device()));
 }
 
 TVM_FFI_DLL_EXPORT_TYPED_FUNC(gemm_fp8_nt_groupwise, gemm_fp8_nt_groupwise);

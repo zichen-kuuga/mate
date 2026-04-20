@@ -106,12 +106,10 @@ void bmm_fp16_run(const BatchMatMulScaledParam& param, musa::dnn::Handle& handle
   run_bmm_mudnn_lt(param, handle, lt_param);
 }
 
-void dispatch_bmm_backend(const BatchMatMulScaledParam& param,
-                          const std::string&            backend,
-                          musaStream_t                  stream,
-                          bool                          is_fp8) {
+void dispatch_bmm_backend(
+    const BatchMatMulScaledParam& param, const std::string& backend, int device_id, musaStream_t stream, bool is_fp8) {
   gemm_mudnn::validate_mudnn_backend(backend, is_fp8 ? "bmm_fp8" : "bmm_fp16");
-  musa::dnn::Handle handle;
+  musa::dnn::Handle handle(device_id);
   gemm_mudnn::init_mudnn_handle(handle, stream);
   if (is_fp8) {
     bmm_fp8_run(param, handle);
@@ -211,7 +209,7 @@ void bmm_fp8(ffi::TensorView                              a,
   param.p_d       = d.data_ptr();
 
   ffi::MUSADeviceGuard device_guard(a.device().device_id);
-  dispatch_bmm_backend(param, backend, get_stream(a.device()), true);
+  dispatch_bmm_backend(param, backend, a.device().device_id, get_stream(a.device()), true);
 }
 
 void bmm_fp16(ffi::TensorView a, ffi::TensorView b, ffi::TensorView d, const std::string& backend) {
@@ -269,7 +267,7 @@ void bmm_fp16(ffi::TensorView a, ffi::TensorView b, ffi::TensorView d, const std
   param.p_d = d.data_ptr();
 
   ffi::MUSADeviceGuard device_guard(a.device().device_id);
-  dispatch_bmm_backend(param, backend, get_stream(a.device()), false);
+  dispatch_bmm_backend(param, backend, a.device().device_id, get_stream(a.device()), false);
 }
 
 TVM_FFI_DLL_EXPORT_TYPED_FUNC(bmm_fp8, bmm_fp8);

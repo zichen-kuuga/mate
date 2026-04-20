@@ -131,13 +131,13 @@ void dnn_mha_varlen_bwd(ffi::TensorView                dout,
   expect_shape(cu_seqlens_k, {batch_size + 1}, "cu_seqlens_k");
 
   if (zero_tensors) {
-    fill_mudnn_tensor(get_stream(dq.device()), dq.data_ptr(), dq.dtype(), dq.shape(), dq.strides(), 0.0);
-    fill_mudnn_tensor(get_stream(dk.device()), dk.data_ptr(), dk.dtype(), dk.shape(), dk.strides(), 0.0);
-    fill_mudnn_tensor(get_stream(dv.device()), dv.data_ptr(), dv.dtype(), dv.shape(), dv.strides(), 0.0);
+    fill_mudnn_tensor(dq.device(), get_stream(dq.device()), dq.data_ptr(), dq.dtype(), dq.shape(), dq.strides(), 0.0);
+    fill_mudnn_tensor(dk.device(), get_stream(dk.device()), dk.data_ptr(), dk.dtype(), dk.shape(), dk.strides(), 0.0);
+    fill_mudnn_tensor(dv.device(), get_stream(dv.device()), dv.data_ptr(), dv.dtype(), dv.shape(), dv.strides(), 0.0);
   }
 
   ffi::MUSADeviceGuard device_guard(q.device().device_id);
-  musa::dnn::Handle    handle;
+  musa::dnn::Handle    handle(q.device().device_id);
   MATE_MUDNN_STATUS_CHECK(handle.SetStream(get_stream(q.device())));
 
   musa::dnn::ScaledDotProductAttention op;
