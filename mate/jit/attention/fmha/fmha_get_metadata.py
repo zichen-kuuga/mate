@@ -36,7 +36,7 @@ def _fmha_get_metadata_encode(config: Mapping[str, object]) -> str:
     elif config["has_cu_seqlens_k"]:
         mode_k = "ragged_k"
         name_list.append(mode_k)
-    
+
     if config["has_cu_seqlens_k_new"]:
         mode_k_new = "ragged_knew"
         name_list.append(mode_k_new)
