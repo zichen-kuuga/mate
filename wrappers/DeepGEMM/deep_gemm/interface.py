@@ -1,17 +1,19 @@
 import torch
-from typing import Tuple, Optional
+from typing import Optional, Tuple
+
 from mate.deep_gemm import (
     fp8_mqa_logits as mate_fp8_mqa_logits,
     fp8_paged_mqa_logits as mate_fp8_paged_mqa_logits,
     get_paged_mqa_logits_metadata as mate_get_paged_mqa_logits_metadata,
+    tf32_hc_prenorm_gemm as mate_tf32_hc_prenorm_gemm,
 )
 from mate.gemm import (
-    ragged_m_moe_gemm_16bit,
-    masked_moe_gemm_16bit,
-    ragged_m_moe_gemm_8bit,
-    masked_moe_gemm_8bit,
     gemm_fp8_nt_groupwise,
+    masked_moe_gemm_16bit,
+    masked_moe_gemm_8bit,
     ragged_k_moe_gemm_8bit,
+    ragged_m_moe_gemm_16bit,
+    ragged_m_moe_gemm_8bit,
 )
 
 
@@ -141,6 +143,16 @@ def fp8_gemm_nt(
     return gemm_fp8_nt_groupwise(
         a[0], b[0], a[1], b[1], scale_granularity_mnk=recipe, out=d
     )
+
+
+def tf32_hc_prenorm_gemm(
+    a: torch.Tensor,
+    b: torch.Tensor,
+    d: torch.Tensor,
+    sqr_sum: torch.Tensor,
+    num_splits: Optional[int] = None,
+):
+    return mate_tf32_hc_prenorm_gemm(a, b, d, sqr_sum, num_splits=num_splits)
 
 
 def get_paged_mqa_logits_metadata(

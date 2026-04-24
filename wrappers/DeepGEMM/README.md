@@ -10,7 +10,7 @@ This wrapper is intended for projects that already target DeepGEMM-style Python 
 - Import path: `deep_gemm`
 - Runtime backend: MATE GEMM and logits operators on MUSA
 
-The package currently covers grouped GEMM, dense FP8 GEMM, and MQA-logits-related helper APIs.
+The package currently covers grouped GEMM, dense FP8 GEMM, HyperConnection prenorm GEMM, and MQA-logits-related helper APIs.
 
 ## Requirements
 
@@ -74,6 +74,7 @@ from deep_gemm import (
     m_grouped_fp8_gemm_nt_contiguous,
     m_grouped_fp8_gemm_nt_masked,
     fp8_gemm_nt,
+    tf32_hc_prenorm_gemm,
     get_paged_mqa_logits_metadata,
     fp8_paged_mqa_logits,
     fp8_mqa_logits,
@@ -93,6 +94,10 @@ Grouped GEMM:
 Dense FP8 GEMM:
 
 - `fp8_gemm_nt`
+
+HyperConnection prenorm GEMM:
+
+- `tf32_hc_prenorm_gemm`
 
 MQA logits helpers:
 

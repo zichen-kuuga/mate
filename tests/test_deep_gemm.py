@@ -9,24 +9,9 @@ from mate.testing.utils import (
     group_quantize_fp8,
     group_dequantize_fp8,
     check_gemm_sbo_signal,
+    calc_diff,
+    count_bytes,
 )
-
-
-def calc_diff(x: torch.Tensor, y: torch.Tensor):
-    x, y = x.double(), y.double()
-    denominator = (x * x + y * y).sum()
-    sim = 2 * (x * y).sum() / denominator
-    return 1 - sim
-
-
-def count_bytes(*tensors):
-    total = 0
-    for t in tensors:
-        if isinstance(t, (tuple, list)):
-            total += count_bytes(*t)
-        elif t is not None:
-            total += t.numel() * t.element_size()
-    return total
 
 
 def kv_cache_cast_to_fp8(x: torch.Tensor) -> torch.Tensor:
