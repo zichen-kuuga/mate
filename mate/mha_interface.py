@@ -7,6 +7,7 @@ from .jit.flash_attention_ops import get_flash_attention_ops_module
 from .jit.mla_ops import get_mla_ops_module
 from .jit.attention.fmha import _fmha_get_metadata as jit_fmha_get_metadata  # noqa: F401
 from .jit.attention.fmha import _fmha_fwd as jit_fmha_fwd  # noqa: F401
+from .execution_context import raise_complete_if_dry_run
 
 
 @functools.cache
@@ -414,6 +415,9 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
             )
 
         elif select_backend == "mubin":
+            # In dry run, don't run mubin kernels
+            raise_complete_if_dry_run()
+
             is_varlen = cu_seqlens_q is not None and cu_seqlens_k is not None
 
             window_size_left, window_size_right = window_size

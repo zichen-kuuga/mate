@@ -24,6 +24,7 @@ from ...utils import (
     EXPORT_FUNC,
 )
 from ...configs import KernelConfigGraph, ParamSpec, domain_by_case
+from ....execution_context import raise_complete_if_dry_run
 
 
 kern_fwd = get_fmha_template("fwd_kern.j2")
@@ -770,6 +771,9 @@ def _fmha_fwd(
 
     dispatch_name, mod = _fmha_fwd_module(constexpr_dict)
     fmha_fwd_impl = mod.get_function(dispatch_name)
+
+    # Short-circuit kernel call in fake mode.
+    raise_complete_if_dry_run()
 
     accums, num_splits = fmha_fwd_impl(
         q,

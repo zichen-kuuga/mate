@@ -15,6 +15,7 @@ from .fmha_utils import (
     fmha_extra_include_paths,
     get_fmha_template,
 )
+from ....execution_context import raise_complete_if_dry_run
 
 
 def _fmha_get_metadata_encode(config: Mapping[str, object]) -> str:
@@ -340,6 +341,10 @@ def _fmha_get_metadata(
 
     dispatch_name, mod = _fmha_metadata_module(constexpr_dict)
     fmha_metadata_impl = mod.get_function(dispatch_name)
+
+    # Exit in dry run
+    raise_complete_if_dry_run()
+
     fmha_metadata_impl(
         batch_size,
         num_heads_q,

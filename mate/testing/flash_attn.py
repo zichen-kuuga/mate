@@ -6,6 +6,7 @@ import torch.nn.functional as F
 from einops import rearrange, repeat
 from typing import Optional, Tuple
 from .utils import ceil_div
+from ..execution_context import is_fake_mode
 
 
 def _get_seqlen(batch_idx, seqused, cu_seqlens, seqlen):
@@ -359,8 +360,13 @@ def unpad_input(hidden_states, attention_mask, unused_mask=None):
     )
     seqlens_in_batch = all_masks.sum(dim=-1, dtype=torch.int32)
     used_seqlens_in_batch = attention_mask.sum(dim=-1, dtype=torch.int32)
-    indices = torch.nonzero(all_masks.flatten(), as_tuple=False).flatten()
-    max_seqlen_in_batch = seqlens_in_batch.max().item()
+    if not is_fake_mode():
+        indices = torch.nonzero(all_masks.flatten(), as_tuple=False).flatten()
+        max_seqlen_in_batch = seqlens_in_batch.max().item()
+    else:
+        batch_size, seqlen = attention_mask.shape
+        indices = torch.arange(batch_size * seqlen, device=hidden_states.device)
+        max_seqlen_in_batch = seqlen
     cu_seqlens = F.pad(torch.cumsum(seqlens_in_batch, dim=0, dtype=torch.int32), (1, 0))
     return (
         IndexFirstAxis.apply(rearrange(hidden_states, "b s ... -> (b s) ..."), indices),
@@ -858,6 +864,7 @@ def make_cp_rank_local_paged_kvcache(
     cp_rank: int,
     cp_world_size: int,
     device: str,
+    is_fake_mode: bool = False,
 ):
     """Simulate framework-side KV cache preparation for CP + paged KV attention.
 
@@ -911,10 +918,13 @@ def make_cp_rank_local_paged_kvcache(
 
     # Step 2: compute rank-local seqlen per batch item
     local_seqlens = []
-    for b in range(batch_size):
-        sk = cache_seqlens[b].item()
-        local_len = len(range(cp_rank, sk, cp_world_size))
-        local_seqlens.append(local_len)
+    if is_fake_mode:
+        local_seqlens = [0 for _ in range(batch_size)]
+    else:
+        for b in range(batch_size):
+            sk = cache_seqlens[b].item()
+            local_len = len(range(cp_rank, sk, cp_world_size))
+            local_seqlens.append(local_len)
 
     max_local_seqlen = max(local_seqlens) if local_seqlens else 0
     max_local_pages = (
@@ -948,6 +958,8 @@ def make_cp_rank_local_paged_kvcache(
     page_cursor = 0
 
     for b in range(batch_size):
+        if is_fake_mode:
+            break
         sk = cache_seqlens[b].item()
         local_indices = torch.arange(cp_rank, sk, cp_world_size, device=device)
         local_len = local_indices.shape[0]

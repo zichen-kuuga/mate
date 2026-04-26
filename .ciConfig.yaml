@@ -20,12 +20,15 @@ builds:
           LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:/usr/local/musa/lib:/usr/local/musa/lib/stubs:$LD_LIBRARY_PATH
           MATE_MUSA_ARCH_LIST=3.1
           MAX_JOBS=16
-        compileCmd: "python -m mate.aot && python -m build --wheel --no-isolation"
+        # No AOT for now.
+        # compileCmd: "python -m mate.aot && python -m build --wheel --no-isolation"
+        compileCmd: "python -m build --wheel --no-isolation"
         packageName: "mate.tar.gz"
         containerImage: "sh-harbor.mthreads.com/qa/ubuntu-22-04-mudnn-test-image:v2"
         cluster: "shfarm"
         podNodeSelector: "In=mt=buildserver;In=mtswqa=computebuild"
         podResources: "requests=cpu=40;limits=cpu=40;requests=memory=80Gi;limits=memory=80Gi;"
+        # podResources: "requests=cpu=10;limits=cpu=10;requests=memory=10Gi;limits=memory=10Gi;"
 
 tests:
   - job: "test.mate_cts"
@@ -49,8 +52,15 @@ tests:
           PATH=/usr/local/musa/bin:$PATH
           LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:/usr/local/musa/lib:/usr/local/musa/lib/stubs:$LD_LIBRARY_PATH
           MATE_MUSA_ARCH_LIST=3.1
-        runCmd: "python -m pytest -v ."
+        # runCmd: "python -m pytest -v ."
+        runCmd: "MATE_DRY_RUN=1 python -m pytest -n auto -v test_fmha.py --max-worker-restart 0 && unset MATE_DRY_RUN && python -m pytest -v ."
         containerImage: "sh-harbor.mthreads.com/qa/ubuntu-22-04-mudnn-test-image:v2"
         cluster: "cdfarm"
         podNodeSelector: "In=GPU_CHIP=ph1"
-        podResources: "requests=ephemeral-storage=50Gi;limits=ephemeral-storage=50Gi;requests=cpu=24;limits=cpu=24;requests=memory=80Gi;limits=memory=80Gi;requests=mthreads.com/gpu=1;limits=mthreads.com/gpu=1;"
+        podResources: "requests=ephemeral-storage=50Gi;limits=ephemeral-storage=50Gi;requests=cpu=64;limits=cpu=64;requests=memory=1000Gi;limits=memory=1000Gi;requests=mthreads.com/gpu=1;limits=mthreads.com/gpu=1;"
+
+notification:
+  dingtalk:
+    # 群机器人 Webhook 地址，构建结束后自动发送通知到钉钉群
+    # 获取方式：钉钉群 -> 群设置 -> 机器人 -> 添加机器人 -> 复制 Webhook URL
+    webhook_url: "https://oapi.dingtalk.com/robot/send?access_token=175a19c4f80cd14230bb49a0116602c4b061c60d9f5c36de9133b6127fa72d19"
