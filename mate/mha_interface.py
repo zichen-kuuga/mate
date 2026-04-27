@@ -31,8 +31,11 @@ def _check_valid_asm_input(
     page_table,
     seqused_q,
     seqused_k,
+    qv,
     window_size,
     learnable_sink,
+    attention_chunk,
+    softcap,
     cp_world_size=1,
 ):
     enable_mubin = True
@@ -69,7 +72,10 @@ def _check_valid_asm_input(
     enable_mubin &= window_size_left is None or window_size_left < 0
     enable_mubin &= window_size_right is None or window_size_right <= 0
 
+    enable_mubin &= qv is None
+    enable_mubin &= softcap == 0.0
     enable_mubin &= learnable_sink is None
+    enable_mubin &= attention_chunk == 0
 
     enable_mubin &= cp_world_size == 1
 
@@ -356,8 +362,11 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
                 page_table=page_table,
                 seqused_q=seqused_q,
                 seqused_k=seqused_k,
+                qv=qv,
                 window_size=window_size,
                 learnable_sink=learnable_sink,
+                attention_chunk=attention_chunk,
+                softcap=softcap,
                 cp_world_size=cp_world_size,
             )
 
@@ -427,7 +436,13 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
             assert window_size_left is None or window_size_left < 0
             assert window_size_right is None or window_size_right < 0
 
+            assert qv is None
             assert learnable_sink is None
+            assert softcap == 0.0
+            assert attention_chunk == 0
+
+            assert q.dtype in [torch.float16, torch.bfloat16]
+            assert q.dtype == k.dtype and q.dtype == v.dtype
 
             assert page_table is None
 
