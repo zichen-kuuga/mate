@@ -524,6 +524,7 @@ def bmm_fp8(
     out: Optional[torch.Tensor] = None,
     backend: str = "auto",
     scale_granularity_mnk: Optional[Tuple[int, int, int]] = None,
+    output_scale: Optional[torch.Tensor] = None,
 ):
     """
     Perform batched matrix multiplication with FP8 quantized tensors.
@@ -624,6 +625,7 @@ def gemm_fp8_nt_groupwise(
     out: Optional[torch.Tensor] = None,
     out_dtype: Optional[torch.dtype] = None,
     backend: str = "auto",
+    output_scale: Optional[torch.Tensor] = None,
 ):
     """
     Perform groupwise FP8 GEMM operation with scaling.
@@ -661,15 +663,24 @@ def gemm_fp8_nt_groupwise(
         If None, defaults to torch.bfloat16.
     backend : str
         Backend to use for the operation. Currently only supports "mudnn".
+    output_scale: Optional[torch.Tensor]
+        If out_dtype is fp8_e4m3, there should be quant scale for output.
+        If None, will no output will not quant.
+        Defual is None.
 
     Returns
     -------
     Tensor
         Result tensor with shape ``(m, n)`` in the specified output data type (bf16).
     """
-    backend = resolve_backend(
-        backend, supported=("mudnn",), allow_auto=True, default="auto"
-    )
+
+    if output_scale is None:
+        backend = resolve_backend(
+            backend, supported=("mudnn",), allow_auto=True, default="auto"
+        )
+    else:
+        # do not use mudnn
+        pass
 
     if scale_major_mode is None:
         scale_major_mode = "K"
@@ -684,27 +695,50 @@ def gemm_fp8_nt_groupwise(
     if scale_granularity_mnk is None:
         scale_granularity_mnk = (1, 128, 128)
 
+    major_a_mode = "K"
+    major_b_mode = "K"
+
     if out is None:
         m = a.size(0)
         n = b.size(0)
 
         if out_dtype is None:
-            out_dtype = torch.bfloat16
+            if output_scale is not None:
+                out_dtype = torch.float8_e4m3fn
+            else:
+                out_dtype = torch.bfloat16
 
-        if out_dtype not in [torch.bfloat16]:
-            raise ValueError("Only bf16 and fp16 are supported for out_type!")
+        if out_dtype not in [torch.float8_e4m3fn, torch.bfloat16, torch.half]:
+            raise ValueError("Only f16 or float8_e4m3fn are supported for out_type!")
 
         out = torch.empty((m, n), dtype=out_dtype, device=a.device)
 
-    _get_module().get_function("gemm_fp8_nt_groupwise")(
-        a,
-        b,
-        a_scale,
-        b_scale,
-        scale_major_mode,
-        mma_sm,
-        scale_granularity_mnk,
-        out,
-        backend,
-    )
+    if output_scale is not None:
+        assert out_dtype == torch.float8_e4m3fn, "fp8_ouput only support e4m3 now"
+
+        _get_module().get_function("groupwise_gemm_8bit_fp8output")(
+            (a, a_scale),
+            (b, b_scale),
+            scale_granularity_mnk,
+            out,
+            output_scale,
+            major_a_mode,
+            major_b_mode,
+            None,
+        )
+    else:
+        assert out_dtype in [torch.bfloat16, torch.half], (
+            "Only f16 are supported for out_type!"
+        )
+        _get_module().get_function("gemm_fp8_nt_groupwise")(
+            a,
+            b,
+            a_scale,
+            b_scale,
+            scale_major_mode,
+            mma_sm,
+            scale_granularity_mnk,
+            out,
+            backend,
+        )
     return out

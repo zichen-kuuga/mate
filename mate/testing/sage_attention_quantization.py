@@ -58,15 +58,6 @@ def _get_quant_bounds(quant_dtype: torch.dtype) -> tuple[float, float]:
     return float(info.max), float(info.min)
 
 
-def _pack_v_scale_pairs(scale: torch.Tensor) -> torch.Tensor:
-    current = scale.squeeze(-1)
-    if current.shape[1] == 1:
-        nxt = current
-    else:
-        nxt = torch.cat([current[:, 1:], current[:, -1:]], dim=1)
-    return torch.stack([current, nxt], dim=-1)
-
-
 def _quantize_full_tensor(
     x: torch.Tensor,
     *,
@@ -334,7 +325,7 @@ def _quantize_v(
                     return_dequant=False,
                 ),
             )
-            return q_bhnd.transpose(1, 2).contiguous(), _pack_v_scale_pairs(scale)
+            return q_bhnd.transpose(1, 2).contiguous(), scale
         q_bhnd, scale, dequant_bhnd = cast(
             QuantizedTriple,
             _quantize_sequence_groups(
@@ -346,7 +337,7 @@ def _quantize_v(
         )
         return (
             q_bhnd.transpose(1, 2).contiguous(),
-            _pack_v_scale_pairs(scale),
+            scale,
             dequant_bhnd.transpose(1, 2).contiguous(),
         )
 

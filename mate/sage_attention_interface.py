@@ -19,6 +19,16 @@ from mate.jit.utils import maybe_contiguous
 
 
 QuantRecipe = Tuple[int, int, int, int]
+SageAttentionQuantizedOutput = Union[
+    torch.Tensor,
+    Tuple[torch.Tensor, torch.Tensor],
+    Tuple[torch.Tensor, torch.Tensor, torch.Tensor],
+]
+SageAttentionQuantizedKVCacheOutput = Union[
+    torch.Tensor,
+    Tuple[torch.Tensor, torch.Tensor],
+    Tuple[torch.Tensor, torch.Tensor, torch.Tensor],
+]
 _DEFAULT_DENSE_RECIPE: QuantRecipe = (128, 128, -1, 1)
 
 
@@ -83,8 +93,9 @@ def sage_attn_quantized(
     causal: bool = False,
     quant_recipe: Optional[QuantRecipe] = None,
     return_lse: bool = False,
+    fp8_output: bool = False,
     backend: str = "mubin",
-) -> Union[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]:
+) -> SageAttentionQuantizedOutput:
     r"""
     Low-level pre-quantized dense SageAttention forward pass.
 
@@ -122,7 +133,7 @@ def sage_attn_quantized(
     v_scale : Optional[Tensor]
         Value scale tensor matching the backend layout for ``v`` and
         ``quant_recipe``. For block-V quantization ``(128, 128, -1, 128)`` the
-        expected shape is ``(batch, ceil_div(seqlen_kv, 128), num_kv_heads, 2)``;
+        expected shape is ``(batch, ceil_div(seqlen_kv, 128), num_kv_heads, 1)``;
         the unit-block recipe ``(1, 1, -1, 1)`` expects
         ``(batch, seqlen_kv, num_kv_heads, head_dim_v)``; other dense
         non-tensor recipes expect ``(batch, 1, num_kv_heads, head_dim_v)``.
@@ -177,10 +188,14 @@ def sage_attn_quantized(
     headdim_v = v.shape[-1]
 
     module = _get_module()
+    out_dtype = v.dtype if fp8_output else torch.bfloat16
     out = torch.empty(
-        (batch, seqlen_q, nheads, headdim_v),
-        dtype=torch.bfloat16,
-        device=q.device,
+        (batch, seqlen_q, nheads, headdim_v), dtype=out_dtype, device=q.device
+    )
+    out_scale = (
+        torch.empty((batch, seqlen_q, nheads, 1), dtype=torch.float32, device=q.device)
+        if fp8_output
+        else None
     )
     lse = torch.empty(
         (batch, nheads, seqlen_q),
@@ -190,6 +205,7 @@ def sage_attn_quantized(
 
     module.sage_attn_quantized_asm(
         out,
+        maybe_contiguous(out_scale),
         lse,
         maybe_contiguous(q),
         maybe_contiguous(k),
@@ -202,6 +218,10 @@ def sage_attn_quantized(
         quant_mode,
     )
 
+    if fp8_output and return_lse:
+        return out, out_scale, lse
+    if fp8_output:
+        return out, out_scale
     return (out, lse) if return_lse else out
 
 
@@ -219,8 +239,9 @@ def sage_attn_quantized_with_kvcache(
     causal: bool = False,
     quant_recipe: Optional[QuantRecipe] = None,
     return_lse: bool = False,
+    fp8_output: bool = False,
     backend: str = "mubin",
-) -> Union[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]:
+) -> SageAttentionQuantizedKVCacheOutput:
     r"""
     Low-level pre-quantized SageAttention forward pass with paged KV cache.
 
@@ -317,10 +338,14 @@ def sage_attn_quantized_with_kvcache(
     headdim_v = v_cache.shape[-1]
 
     module = _get_module()
+    out_dtype = v_cache.dtype if fp8_output else torch.bfloat16
     out = torch.empty(
-        (batch, seqlen_q, nheads, headdim_v),
-        dtype=torch.bfloat16,
-        device=q.device,
+        (batch, seqlen_q, nheads, headdim_v), dtype=out_dtype, device=q.device
+    )
+    out_scale = (
+        torch.empty((batch, seqlen_q, nheads, 1), dtype=torch.float32, device=q.device)
+        if fp8_output
+        else None
     )
     lse = torch.empty(
         (batch, nheads, seqlen_q),
@@ -330,6 +355,7 @@ def sage_attn_quantized_with_kvcache(
 
     module.sage_attn_quantized_with_kvcache_asm(
         out,
+        maybe_contiguous(out_scale),
         lse,
         maybe_contiguous(q),
         maybe_contiguous(k_cache),
@@ -344,6 +370,10 @@ def sage_attn_quantized_with_kvcache(
         quant_mode,
     )
 
+    if fp8_output and return_lse:
+        return out, out_scale, lse
+    if fp8_output:
+        return out, out_scale
     return (out, lse) if return_lse else out
 
 
