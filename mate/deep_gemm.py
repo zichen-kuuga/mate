@@ -11,7 +11,10 @@ from mate.gemm import (
     gemm_fp8_nt_groupwise,
     ragged_k_moe_gemm_8bit,
 )
-from mate.jit.deep_gemm_attention import get_deep_gemm_attention_module
+from mate.jit.deep_gemm_attention import (
+    get_deep_gemm_attention_module,
+    get_metadata_module,
+)
 from mate.jit.gemm.deep_gemm.hyperconnection import get_hyperconnection_module
 from mate.jit.runtime import ffi_to_torch
 
@@ -210,7 +213,8 @@ def get_paged_mqa_logits_metadata(
     schedule_meta = torch.empty(
         (num_mps + 1, 2), device=context_lens.device, dtype=torch.int32
     )
-    _get_module().get_function("get_paged_mqa_logits_metadata")(
+    batch_size = context_lens.shape[0]
+    get_metadata_module(batch_size).get_function("get_paged_mqa_logits_metadata")(
         context_lens, block_kv, schedule_meta
     )
     return schedule_meta
