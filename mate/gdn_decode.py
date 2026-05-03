@@ -14,6 +14,7 @@ from mate.gdn_kernels.tilelang import gdn_decode as gdn_decode_tilelang
 
 _SUPPORTED_QKV_DTYPES = (torch.float16, torch.bfloat16)
 _SUPPORTED_OUTPUT_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
+_SUPPORTED_DT_BIAS_DTYPES = (torch.float32, torch.bfloat16)
 
 
 def _check_same_device(reference: torch.Tensor, **tensors: torch.Tensor) -> None:
@@ -80,10 +81,11 @@ def _validate_common_decode_inputs(
             f"Expected a/b to have the same dtype as q, got "
             f"q={q.dtype}, a={a.dtype}, b={b.dtype}."
         )
-    if A_log.dtype != torch.float32 or dt_bias.dtype != torch.float32:
+    if A_log.dtype != torch.float32:
+        raise ValueError(f"A_log must be float32, got A_log={A_log.dtype}.")
+    if dt_bias.dtype not in _SUPPORTED_DT_BIAS_DTYPES:
         raise ValueError(
-            f"A_log and dt_bias must both be float32, got "
-            f"A_log={A_log.dtype}, dt_bias={dt_bias.dtype}."
+            f"dt_bias must be float32 or bfloat16, got dt_bias={dt_bias.dtype}."
         )
 
     _check_same_device(
@@ -214,7 +216,7 @@ def gated_delta_rule_decode(
         a (torch.Tensor):
             Input-dependent decay of shape ``[B, T, HV]``.
         dt_bias (torch.Tensor):
-            Decay bias of shape ``[HV]``. Must be float32.
+            Decay bias of shape ``[HV]``. Must be float32 or bfloat16.
         b (torch.Tensor):
             Update gate of shape ``[B, T, HV]``.
         state_layout (str):
