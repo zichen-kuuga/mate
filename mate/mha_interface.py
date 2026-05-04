@@ -1020,6 +1020,8 @@ def get_scheduler_metadata(
     pack_gqa=None,  # Can be tuned for speed
     mp_margin=0,  # Can be tuned if some MPs are used for communication):
 ):
+    if window_size is None:
+        window_size = (-1, -1)
     seqused_q = maybe_contiguous(seqused_q)
     seqused_k = maybe_contiguous(seqused_k)
     if headdim_v is None:
@@ -1037,7 +1039,10 @@ def get_scheduler_metadata(
         cu_seqlens_k=cu_seqlens_k,
         seqused_q=seqused_q,
         seqused_k=seqused_k,
-        causal=causal,
+        is_causal=causal,
+        window_size_left=window_size[0],
+        window_size_right=window_size[1],
+        attention_chunk=attention_chunk,
         num_splits=num_splits,
         packgqa=pack_gqa,
         mp_margin=mp_margin,

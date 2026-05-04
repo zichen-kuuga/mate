@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 from contextlib import nullcontext
-from functools import wraps
+from functools import wraps, lru_cache
 from typing import Any, Callable
 
 import torch
@@ -35,6 +35,7 @@ def empty_if_dry_run(
     return wrapper
 
 
+@lru_cache()
 def is_dry_run_enabled() -> bool:
     return os.environ.get(MATE_DRY_RUN_ENV, "0") == "1"
 

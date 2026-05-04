@@ -15,6 +15,7 @@ from .fmha_utils import (
     ceil_div,
     fmha_extra_include_paths,
     get_fmha_template,
+    _resolve_mask,
 )
 from .fmha_combine import _fmha_fwd_combine
 from ...utils import (
@@ -24,43 +25,10 @@ from ...utils import (
     EXPORT_FUNC,
 )
 from ...configs import KernelConfigGraph, ParamSpec, domain_by_case
-from ....execution_context import raise_complete_if_dry_run
+from ....execution_context import raise_complete_if_dry_run, is_fake_mode
 
 
 kern_fwd = get_fmha_template("fwd_kern.j2")
-
-
-def _resolve_mask(
-    seqlen_q,
-    seqlen_k,
-    is_causal,
-    window_size_left,
-    window_size_right,
-    attention_chunk=0,
-):
-    if window_size_left is None or window_size_left >= seqlen_k - 1:
-        window_size_left = -1
-    if window_size_right is None or window_size_right >= seqlen_q - 1:
-        window_size_right = -1
-
-    if is_causal:
-        window_size_right = 0
-
-    is_causal = window_size_left < 0 and window_size_right == 0 and attention_chunk == 0
-    is_local = (
-        window_size_left >= 0 or window_size_right >= 0 or attention_chunk >= 1
-    ) and not is_causal
-
-    # chunk
-    if window_size_left < 0:
-        window_size_left = seqlen_k - 1
-    if window_size_right < 0:
-        window_size_right = seqlen_q - 1
-    if attention_chunk > 0:
-        window_size_left = min(window_size_left, attention_chunk - 1)
-        window_size_right = min(window_size_right, attention_chunk - 1)
-
-    return is_causal, is_local, window_size_left, window_size_right
 
 
 def _fmha_fwd_encode(config: Mapping[str, object]) -> str:
@@ -235,6 +203,28 @@ mode_mask = [
         default=False,
         meaningful_if=lambda cfg: bool(cfg["is_local"]),
         depends_on=("is_local",),
+    ),
+]
+mode_rope = [
+    ParamSpec(  # No RoPE in AOT.
+        name="is_rotary",
+        domain=[
+            False,
+        ],
+    ),
+    ParamSpec(  # No RoPE in AOT.
+        name="is_rotary_interleaved",
+        domain=[False, True],
+        default=False,
+        meaningful_if=lambda cfg: bool(cfg["is_rotary"]),
+        depends_on=("is_rotary",),
+    ),
+    ParamSpec(  # No RoPE in AOT.
+        name="has_seqlens_rotary",
+        domain=[False, True],
+        default=False,
+        meaningful_if=lambda cfg: bool(cfg["is_rotary"]),
+        depends_on=("is_rotary",),
     ),
 ]
 score_mode = [
@@ -479,7 +469,6 @@ def _fmha_fwd(
 ):
     # Feature gates.
     assert leftpad_k is None, "leftpad_k parameter is not supported yet"
-    assert rotary_cos is None, "rotary_cos parameter is not supported yet"
     assert q_v is None, "qv parameter is not supported yet"
     assert attention_chunk == 0, "attention_chunk parameter is not supported yet"
     assert not ((k_new is None) ^ (v_new is None)), (
@@ -536,6 +525,8 @@ def _fmha_fwd(
             learnable_sink,
             k_new,
             v_new,
+            rotary_cos,
+            rotary_sin,
             kv_batch_idx,
         )
     ), "inputs must be on MUSA device"
@@ -630,9 +621,40 @@ def _fmha_fwd(
             assert cu_seqlens_k_new.shape == (batch_size + 1,), (
                 "cu_seqlens_k_new must have shape (batch_size + 1,)"
             )
-            assert cu_seqlens_k_new[-1].item() == total_k_new, (
-                "cu_seqlens_k_new[-1] must equal total_k_new"
+            if not is_fake_mode():
+                assert cu_seqlens_k_new[-1].item() == total_k_new, (
+                    "cu_seqlens_k_new[-1] must equal total_k_new"
+                )
+
+    # RoPE
+    if rotary_cos is not None:
+        assert k_new is not None, (
+            "If rotary cos/sin are provided, new key / value to be appended to KV cache must also be provided"
+        )
+        assert rotary_sin is not None, (
+            "If rotary cos is provided, rotary sin must also be provided"
+        )
+        rotary_dim = rotary_cos.shape[1] * 2
+        assert rotary_dim <= head_dim, "rotary_dim must be <= headdim"
+        assert rotary_dim % 16 == 0, (
+            "Only rotary dimensions divisible by 16 are currently supported"
+        )
+
+        seqlen_ro = rotary_cos.shape[0]
+        if page_table is not None:
+            assert seqlen_ro >= seqlen_k, (
+                "cos/sin seqlen must be at least the seqlen of KV cache"
             )
+        assert rotary_cos.dtype == rotary_sin.dtype == q.dtype, (
+            "rotary_cos must have the same dtype as query"
+        )
+        assert rotary_cos.shape == rotary_sin.shape == (seqlen_ro, rotary_dim // 2)
+
+        if seqlens_rotary is not None:
+            assert seqlens_rotary.dtype == torch.int32, (
+                "seqlens_rotary must have dtype torch.int32"
+            )
+            assert seqlens_rotary.shape == (batch_size,)
 
     assert num_head % num_head_kv == 0, "num_head must be divisible by num_head_kv"
 
@@ -766,6 +788,9 @@ def _fmha_fwd(
         "is_even_headdim": headdim_v_rounded == head_dim_v,
         "has_metadata": scheduler_metadata is not None,
         "enable_cp": cp_world_size > 1,
+        "is_rotary": rotary_cos is not None,
+        "is_rotary_interleaved": is_rotary_interleaved and rotary_cos is not None,
+        "has_seqlens_rotary": seqlens_rotary is not None,
     }
     # print(f"tile_m: {tile_m}, tile_n: {tile_n}")
 
@@ -804,7 +829,7 @@ def _fmha_fwd(
         window_size_right,
         attention_chunk,
         softcap,
-        is_rotary_interleaved,
+        # is_rotary_interleaved,  # Not used
         mp_margin,
         num_splits,
         num_splits_dynamic,

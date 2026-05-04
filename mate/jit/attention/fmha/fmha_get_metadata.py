@@ -14,6 +14,7 @@ from .fmha_utils import (
     _get_fwd_kernel_config as _get_metadata_kernel_config,
     fmha_extra_include_paths,
     get_fmha_template,
+    _resolve_mask,
 )
 from ....execution_context import raise_complete_if_dry_run
 
@@ -149,7 +150,7 @@ mode_k = [
 mode_mask = [
     ParamSpec(
         name="mode_mask",
-        domain=["none", "causal"],
+        domain=["none", "causal", "local"],
         default="none",
         export=False,
     ),
@@ -157,6 +158,13 @@ mode_mask = [
         name="is_causal",
         default=False,
         compute=lambda cfg: cfg["mode_mask"] == "causal",
+        depends_on=("mode_mask",),
+        sweep=False,
+    ),
+    ParamSpec(
+        name="is_local",
+        default=False,
+        compute=lambda cfg: cfg["mode_mask"] == "local",
         depends_on=("mode_mask",),
         sweep=False,
     ),
@@ -247,7 +255,10 @@ def _fmha_get_metadata(
     cu_seqlens_k_new: Optional[torch.Tensor] = None,
     seqused_q: Optional[torch.Tensor] = None,
     seqused_k: Optional[torch.Tensor] = None,
-    causal: bool = False,
+    is_causal: bool = False,
+    window_size_left: int = -1,
+    window_size_right: int = -1,
+    attention_chunk: int = 0,
     num_splits: int = 1,
     packgqa: Optional[bool] = None,
     mp_margin: int = 0,
@@ -293,6 +304,14 @@ def _fmha_get_metadata(
     assert num_heads_q % num_heads_kv == 0, (
         "num_heads_q must be divisible by num_heads_kv"
     )
+    is_causal, is_local, window_size_left, window_size_right = _resolve_mask(
+        seqlen_q=max_seqlen_q,
+        seqlen_k=max_seqlen_k,
+        is_causal=is_causal,
+        window_size_left=window_size_left,
+        window_size_right=window_size_right,
+        attention_chunk=attention_chunk,
+    )
 
     qhead_per_kvhead = num_heads_q // num_heads_kv
 
@@ -332,7 +351,8 @@ def _fmha_get_metadata(
         "has_seqused_k": seqused_k is not None,
         "has_cu_seqlens_k_new": cu_seqlens_k_new is not None,
         "has_leftpad_k": False,
-        "is_causal": causal,
+        "is_causal": is_causal,
+        "is_local": is_local,
         "is_packgqa": packgqa,
         "head_ratio": qhead_per_kvhead,
         "sort": True,
@@ -359,6 +379,8 @@ def _fmha_get_metadata(
         seqused_q,
         seqused_k,
         cu_seqlens_k_new,
+        window_size_left,
+        window_size_right,
         num_splits_dynamic,
         batch_table,
         num_m_blocks,
