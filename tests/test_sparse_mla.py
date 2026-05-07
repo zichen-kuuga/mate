@@ -3,11 +3,11 @@ import time  # noqa: F401
 import math  # noqa: F401
 import torch
 import pytest
-import tilelang.testing
 from typing import Optional, Tuple  # noqa: F401
 import random
 import enum
 from typing import List
+from mate.testing import supported_musa_compute_capability
 # torch.random.manual_seed(42)
 
 
@@ -441,7 +441,7 @@ def ref_sparse_mla_fwd_interface(q, kv, indices, sm_scale=None, is_casual=True):
     return o.to(torch.bfloat16), score
 
 
-@tilelang.testing.requires_musa_compute_version_ge(3, 1)
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize("batch", [1, 2, 4, 8])
 @pytest.mark.parametrize("sq", [1, 2, 3, 8])
 @pytest.mark.parametrize("skv", [65536, 1024])
@@ -564,7 +564,7 @@ def test_dsa_decode(batch, sq, skv, heads, hkv, dqk, dv, topk, dtype, sm_scale):
     assert is_out_correct
 
 
-@tilelang.testing.requires_musa_compute_version_ge(3, 1)
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize("sq", [128, 256, 255])
 @pytest.mark.parametrize("skv", [65536, 32768, 1024])
 @pytest.mark.parametrize(

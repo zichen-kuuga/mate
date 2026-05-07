@@ -4,8 +4,10 @@ import pytest
 
 import mate
 import mate.gemm
+from mate.testing import supported_musa_compute_capability
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize("batch", [1, 8])
 @pytest.mark.parametrize("m", [128, 2048])
 @pytest.mark.parametrize("n", [128, 2048])

@@ -27,6 +27,13 @@ MATE (**M**USA **A**I **T**ensor **E**ngine) is a centralized library for Genera
 
 ## Build From Source
 
+MATE depends on the MUSA-enabled PyTorch/TorchMUSA stack. Always build and
+install in an environment where the correct `torch` and `torch_musa` packages
+are already installed. Use `--no-build-isolation` / `--no-isolation` so pip does
+not create an isolated build environment and pull an incompatible official
+PyTorch package from PyPI. For reinstall flows, also use `--no-deps` so pip does
+not try to reinstall `torch` from package metadata.
+
 ```bash
 git clone https://github.com/MooreThreads/mate.git --recursive
 cd mate
@@ -38,7 +45,20 @@ For local development, install MATE in editable mode:
 ```bash
 git clone https://github.com/MooreThreads/mate.git --recursive
 cd mate
-pip install --no-build-isolation -e . -v
+pip install --no-build-isolation --no-deps -e . -v
+```
+
+For a non-editable source install from the local checkout:
+
+```bash
+pip install --no-build-isolation --no-deps . -v
+```
+
+When reinstalling from source, keep the same flags:
+
+```bash
+pip install --force-reinstall --no-build-isolation --no-deps . -v
+pip install --force-reinstall --no-build-isolation --no-deps -e . -v
 ```
 
 If you forgot `--recursive` when cloning, initialize submodules before building or
@@ -61,6 +81,32 @@ Customize AOT coverage by operator family when needed:
 
 ```bash
 python -m mate.aot --attention-aot-level 0 --add-gemm true --add-moe false
+```
+
+Install a locally built wheel with `--no-deps`, especially when using
+`--force-reinstall`, to avoid replacing the MUSA PyTorch stack with the official
+PyPI `torch` package:
+
+```bash
+python -m pip install --no-deps dist/mate-*.whl
+python -m pip install --force-reinstall --no-deps dist/mate-*.whl
+```
+
+If you need optional CLI dependencies, install them explicitly after preserving
+the existing MUSA PyTorch stack:
+
+```bash
+pip install safetensors
+```
+
+Avoid these forms in an existing MUSA environment unless you explicitly want pip
+to resolve and possibly replace dependencies:
+
+```bash
+pip install -e .
+pip install --force-reinstall -e .
+pip install dist/mate-*.whl
+pip install --force-reinstall dist/mate-*.whl
 ```
 
 ## Repository Layout

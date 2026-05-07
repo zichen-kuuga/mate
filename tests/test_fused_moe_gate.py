@@ -2,6 +2,7 @@ import pytest
 import torch
 from mate.moe_fused_gate import moe_fused_gate
 from typing import Optional
+from mate.testing import supported_musa_compute_capability
 
 
 def biased_grouped_topk_impl(
@@ -69,6 +70,7 @@ def biased_grouped_topk_impl(
     return topk_weights, topk_ids
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize(
     "seq_length",
     list(range(1, 10))
@@ -191,6 +193,7 @@ def test_moe_fused_gate_combined(
     )
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize("seq_length", [1, 64, 2904])
 @pytest.mark.parametrize(
     "params",
@@ -256,6 +259,7 @@ def test_moe_fused_gate_small_scores_large_bias(seq_length, params):
     )
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize(
     "seq_length",
     [16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768],

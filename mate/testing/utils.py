@@ -8,12 +8,9 @@ import os
 import sys
 import functools
 
+from mate.utils import ceil_div
 
 from typing import Optional, Literal
-
-
-def ceil_div(x: int, y: int) -> int:
-    return (x + y - 1) // y
 
 
 def align(x: int, y: int) -> int:

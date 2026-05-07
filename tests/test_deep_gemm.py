@@ -2,16 +2,17 @@ import torch
 import mate
 import pytest
 import random
+from mate.utils import ceil_div
 from mate.testing.utils import (
     align,
     bench_kineto,
-    ceil_div,
     group_quantize_fp8,
     group_dequantize_fp8,
     check_gemm_sbo_signal,
     calc_diff,
     count_bytes,
 )
+from mate.testing import supported_musa_compute_capability
 
 
 def kv_cache_cast_to_fp8(x: torch.Tensor) -> torch.Tensor:
@@ -109,6 +110,7 @@ def ref_fp8_paged_mqa_logits(
     return logits
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize("batch_size, next_n", [(64, 1), (64, 4), (64, 2), (128, 1)])
 @pytest.mark.parametrize("avg_kv", [8192, 32768])
 @pytest.mark.parametrize("is_context_lens_2d", [False, True])
@@ -265,6 +267,7 @@ def get_deepgemm_group_gemm_contig_cases():
     ]
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize("ms_per_group", get_deepgemm_group_gemm_contig_cases())
 @pytest.mark.parametrize("n", [4096])
 @pytest.mark.parametrize("k", [2048])
@@ -324,6 +327,7 @@ def test_m_grouped_fp8_gemm_nt_contiguous(
     torch.testing.assert_close(d.to(torch.float), ref_d, rtol=5e-3, atol=5e-3)
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize("ms_per_group", get_deepgemm_group_gemm_contig_cases())
 @pytest.mark.parametrize("n", [4096])
 @pytest.mark.parametrize("k", [2048])
@@ -368,6 +372,7 @@ def get_m_grouped_gemm_nt_masked_cases():
     ]
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize("ms_per_group", get_m_grouped_gemm_nt_masked_cases())
 @pytest.mark.parametrize("n", [4096])
 @pytest.mark.parametrize("k", [4096])
@@ -554,6 +559,7 @@ def ref_fp8_mqa_logits(
     return logits, cost
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize("seq_q", [2048, 4096])
 @pytest.mark.parametrize("compressed_logits", [True, False])
 @pytest.mark.parametrize(
@@ -705,6 +711,7 @@ def test_mqa_logits(seq_q, seq_kv, compressed_logits, disable_cp):
         )
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize("ms_per_group", get_m_grouped_gemm_nt_masked_cases())
 @pytest.mark.parametrize("n", [4096])
 @pytest.mark.parametrize("k", [4096])

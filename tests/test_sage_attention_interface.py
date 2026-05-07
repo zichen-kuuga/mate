@@ -7,15 +7,15 @@ Tests for MATE's dense low-level SageAttention API.
 
 import pytest
 import torch
+import torch.nn.functional as F
 
 import mate
 from mate.testing import quantize_sage_attention_tensor
+from mate.testing import supported_musa_compute_capability
 from mate.testing.flash_attn import attention_ref
-import torch.nn.functional as F
 
 _SUPPORTED_RECIPES = [
     (-1, -1, -1, -1),
-    # (1, 1, -1, 1),
     (128, 128, -1, 1),
     (128, 16, -1, 1),
     (128, 128, -1, 128),
@@ -181,6 +181,7 @@ def _make_inputs(shape: ShapeSpec) -> tuple[torch.Tensor, torch.Tensor, torch.Te
     return q, k, v
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize(
     ("qk_quant_dtype", "quant_recipe"),
     _REFERENCE_COMBINATIONS,
@@ -239,6 +240,7 @@ def test_all_recipe_dtype_combinations_match_reference(
     assert F.cosine_similarity(lse.flatten(), lse_ref.flatten(), dim=0) > 0.999
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize("shape", _SMOKE_SHAPES, ids=_shape_id)
 @pytest.mark.parametrize("qk_quant_dtype", _QK_QUANT_DTYPES)
 @pytest.mark.parametrize("quant_recipe", _SUPPORTED_RECIPES)
@@ -281,6 +283,7 @@ def test_supported_recipe_dtype_combinations_smoke(
     assert torch.isfinite(lse).all().item()
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize("qk_quant_dtype", _QK_QUANT_DTYPES)
 @pytest.mark.parametrize("quant_recipe", _SUPPORTED_RECIPES)
 def test_fp8_output_matches_per_channel_golden(
@@ -352,6 +355,7 @@ def test_fp8_output_matches_per_channel_golden(
     # )
 
 
+@supported_musa_compute_capability([31])
 def test_fp8_output_with_lse_returns_expected_tuple():
     _manual_seed(910)
 
@@ -384,6 +388,7 @@ def test_fp8_output_with_lse_returns_expected_tuple():
     assert out_scale.shape[-1] == 1
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize(
     ("operand", "quant_recipe", "quant_dtype", "smooth_k"),
     _COMPILE_PARITY_CASES,

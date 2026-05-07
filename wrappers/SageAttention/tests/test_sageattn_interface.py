@@ -21,7 +21,6 @@ from mate.testing.flash_attn import attention_ref
 
 _SUPPORTED_RECIPES = [
     (-1, -1, -1, -1),
-    # (1, 1, -1, 1),
     (128, 128, -1, 1),
     (128, 16, -1, 1),
     (128, 128, -1, 128),

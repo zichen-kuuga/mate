@@ -2,6 +2,7 @@ from functools import lru_cache
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from ... import env as jit_env
+from ....utils import ceil_div
 
 
 @lru_cache
@@ -37,10 +38,6 @@ def fmha_extra_include_paths():
         jit_env.MATE_CSRC_DIR,
         jit_env.MUTLASS_INCLUDE_DIR,
     ]
-
-
-def ceil_div(x, y):
-    return (x + y - 1) // y
 
 
 def _resolve_mask(

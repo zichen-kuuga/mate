@@ -40,6 +40,7 @@ from mate.execution_context import (
     is_dry_run_enabled,
     MateDryRunComplete,
 )
+from mate.testing import supported_musa_compute_capability
 from torch.testing import assert_close as cmp  # noqa: F401
 
 # from mate.jit.fmha import _fmha_fwd as jit_fmha_fwd  # noqa: F401
@@ -48,6 +49,7 @@ torch.set_printoptions(sci_mode=False, precision=4)
 USE_FAKE_MODE = is_dry_run_enabled()
 
 
+@supported_musa_compute_capability([31])
 @maybe_fake_tensor_mode(fake=USE_FAKE_MODE)
 @pytest.mark.parametrize("dtype", [torch.bfloat16])
 @pytest.mark.parametrize("num_splits", [0, 5])  # neg value disable split
@@ -279,6 +281,7 @@ def test_metadata(
 # ==============================================================================
 
 
+@supported_musa_compute_capability([31])
 @maybe_fake_tensor_mode(fake=USE_FAKE_MODE)
 @pytest.mark.parametrize("dtype", [torch.bfloat16])
 @pytest.mark.parametrize("num_splits", [-1, 0, 5])
@@ -462,6 +465,7 @@ def test_varlen_func_bshd(
     torch.testing.assert_close(out, out_ref, atol=atol, rtol=rtol)
 
 
+@supported_musa_compute_capability([31])
 @maybe_fake_tensor_mode(fake=USE_FAKE_MODE)
 @pytest.mark.parametrize("dtype", [torch.bfloat16])
 @pytest.mark.parametrize("cp_world_size", [1, 2, 4])
@@ -781,6 +785,7 @@ def test_varlen_func_ragged_qkv(
     torch.testing.assert_close(out_pad, out_ref, atol=atol, rtol=rtol)
 
 
+@supported_musa_compute_capability([31])
 @maybe_fake_tensor_mode(fake=USE_FAKE_MODE)
 @pytest.mark.parametrize("dtype", [torch.bfloat16])
 @pytest.mark.parametrize("softcap", [0.0, 50.0])
@@ -991,6 +996,7 @@ def test_varlen_func_ragged_qkv_advance(
 # ==============================================================================
 
 
+@supported_musa_compute_capability([31])
 @maybe_fake_tensor_mode(fake=USE_FAKE_MODE)
 @pytest.mark.parametrize("dtype", [torch.bfloat16])
 @pytest.mark.parametrize("cp_world_size", [1, 2, 4])
@@ -1327,6 +1333,7 @@ def test_paged_attn(
     torch.testing.assert_close(out_pad, out_ref, atol=atol, rtol=rtol)
 
 
+@supported_musa_compute_capability([31])
 @maybe_fake_tensor_mode(fake=USE_FAKE_MODE)
 @pytest.mark.parametrize("dtype", [torch.bfloat16])
 @pytest.mark.parametrize("num_splits", [0, 5])  # neg value disable split
@@ -1580,6 +1587,7 @@ def test_paged_attn_advance(
     torch.testing.assert_close(out_pad, out_ref, atol=atol, rtol=rtol)
 
 
+@supported_musa_compute_capability([31])
 @maybe_fake_tensor_mode(fake=USE_FAKE_MODE)
 @pytest.mark.parametrize("seqlen_q", [1, 3])
 @pytest.mark.parametrize("headdim_v", [128, 256])
@@ -1722,6 +1730,7 @@ def test_combine(
     torch.testing.assert_close(out, ref_out.to(out.dtype), atol=atol, rtol=rtol)
 
 
+@supported_musa_compute_capability([31])
 @maybe_fake_tensor_mode(fake=USE_FAKE_MODE)
 @pytest.mark.parametrize("dtype", [torch.bfloat16])
 # @pytest.mark.parametrize("num_splits", [-1, 0, 5])

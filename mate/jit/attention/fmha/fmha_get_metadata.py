@@ -46,6 +46,9 @@ def _fmha_get_metadata_encode(config: Mapping[str, object]) -> str:
     if config["is_causal"]:
         mode_causal = "causal"
         name_list.append(mode_causal)
+    elif config["is_local"]:
+        mode_local = "local"
+        name_list.append(mode_local)
     if config["is_packgqa"]:
         mode_packgqa = "packgqa"
         name_list.append(mode_packgqa)

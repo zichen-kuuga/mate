@@ -85,6 +85,10 @@ ENV_VARS = {
     "MATE_WORKSPACE_BASE": "Base directory for the MATE cache workspace",
     "MATE_DISABLE_JIT": "Disable runtime JIT and require matching AOT modules",
     "MATE_JIT_VERBOSE": "Show verbose ninja output for runtime JIT builds",
+    "MATE_EXTRA_CFLAGS": "Extra host compiler flags for JIT builds",
+    "MATE_EXTRA_MUSAFLAGS": "Extra mcc flags for JIT builds",
+    "MATE_EXTRA_LDFLAGS": "Extra linker flags for JIT builds",
+    "MATE_MCC": "Override the mcc compiler path used by JIT builds",
 }
 
 
@@ -198,10 +202,58 @@ def _get_musa_arch_status():
     }
 
 
+def _get_jit_status_info(register_modules: bool = False):
+    try:
+        from mate.jit import env as jit_env
+        from mate.jit import jit_spec_registry
+
+        registration_error = None
+        if register_modules and not jit_spec_registry.get_all_statuses():
+            try:
+                from mate.aot import register_default_modules
+
+                register_default_modules()
+            except Exception as exc:
+                registration_error = str(exc)
+
+        return {
+            "available": True,
+            "error": registration_error,
+            "cache_dir": str(jit_env.MATE_CACHE_DIR),
+            "workspace_dir": str(jit_env.MATE_WORKSPACE_DIR),
+            "jit_dir": str(jit_env.MATE_JIT_DIR),
+            "gen_src_dir": str(jit_env.MATE_GEN_SRC_DIR),
+            "aot_dir": str(jit_env.MATE_AOT_DIR),
+            "disable_jit": jit_env.disable_jit_enabled(),
+            "jit_verbose": os.environ.get("MATE_JIT_VERBOSE", "0") == "1",
+            "stats": jit_spec_registry.get_stats(),
+        }
+    except Exception as exc:
+        return {
+            "available": False,
+            "error": str(exc),
+            "cache_dir": None,
+            "workspace_dir": None,
+            "jit_dir": None,
+            "gen_src_dir": None,
+            "aot_dir": None,
+            "disable_jit": os.environ.get("MATE_DISABLE_JIT", "0") == "1",
+            "jit_verbose": os.environ.get("MATE_JIT_VERBOSE", "0") == "1",
+            "stats": {
+                "total": 0,
+                "compiled": 0,
+                "aot": 0,
+                "jit_compiled": 0,
+                "not_compiled": 0,
+            },
+        }
+
+
 def get_system_info():
     """Gather system information."""
     tvm_ffi_status = _get_tvm_ffi_status()
     musa_arch_status = _get_musa_arch_status()
+    jit_status = _get_jit_status_info(register_modules=True)
     info = {
         "mate_version": __version__,
         "git_version": __git_version__,
@@ -217,6 +269,16 @@ def get_system_info():
         "musa_arch_available": musa_arch_status["musa_arch_available"],
         "musa_arch_status": musa_arch_status["musa_arch_status"],
         "musa_arch_error": musa_arch_status["musa_arch_error"],
+        "jit_available": jit_status["available"],
+        "jit_error": jit_status["error"],
+        "jit_cache_dir": jit_status["cache_dir"],
+        "jit_workspace_dir": jit_status["workspace_dir"],
+        "jit_dir": jit_status["jit_dir"],
+        "jit_gen_src_dir": jit_status["gen_src_dir"],
+        "aot_dir": jit_status["aot_dir"],
+        "disable_jit": jit_status["disable_jit"],
+        "jit_verbose": jit_status["jit_verbose"],
+        "jit_stats": jit_status["stats"],
     }
 
     # PyTorch info
@@ -256,6 +318,67 @@ def print_kv(
     """Print a key-value pair."""
     click.secho(f"{key}:", fg=key_color, nl=False)
     click.secho(f" {value}", fg=value_color)
+
+
+def _ensure_modules_registered(announce: bool = True):
+    try:
+        from mate.aot import register_default_modules
+        from mate.jit import jit_spec_registry
+
+        statuses = jit_spec_registry.get_all_statuses()
+        if not statuses:
+            if announce:
+                click.secho(
+                    "No modules found. Registering default modules...", fg="yellow"
+                )
+            count = register_default_modules()
+            if announce:
+                click.secho(f"Registered {count} modules", fg="green")
+            statuses = jit_spec_registry.get_all_statuses()
+        return statuses
+    except Exception as exc:
+        click.secho(f"Unable to register JIT modules: {exc}", fg="red")
+        if "MATE_MUSA_ARCH_LIST" not in os.environ:
+            click.secho(
+                "Set MATE_MUSA_ARCH_LIST explicitly for offline diagnostics, "
+                "for example: MATE_MUSA_ARCH_LIST=3.1",
+                fg="yellow",
+            )
+        return []
+
+
+def _status_color(status: str) -> str:
+    if status == "AOT":
+        return "green"
+    if status == "JIT Compiled":
+        return "cyan"
+    return "red"
+
+
+def _print_status_summary(statuses):
+    from mate.jit import jit_spec_registry
+
+    stats = jit_spec_registry.get_stats()
+    print_kv("Total modules", str(stats["total"]))
+    print_kv("Compiled", str(stats["compiled"]), value_color="green")
+    print_kv("AOT", str(stats["aot"]), value_color="green")
+    print_kv("JIT compiled", str(stats["jit_compiled"]), value_color="cyan")
+    print_kv("Not compiled", str(stats["not_compiled"]), value_color="red")
+
+
+def _status_as_dict(status):
+    return {
+        "name": status.name,
+        "status": status.status,
+        "library_path": str(status.library_path) if status.library_path else None,
+        "aot_path": str(status.aot_path),
+        "jit_library_path": str(status.jit_library_path),
+        "build_dir": str(status.build_dir),
+        "ninja_path": str(status.ninja_path),
+        "sources": [str(source) for source in status.sources],
+        "num_sources": status.num_sources,
+        "num_generated_sources": status.num_generated_sources,
+    }
 
 
 @click.group(invoke_without_command=True)
@@ -330,6 +453,29 @@ def show_config(output_json: bool):
         click.secho("Reason: ", fg="magenta", nl=False)
         click.secho(info["musa_arch_error"], fg="yellow", bold=True)
 
+    # JIT/AOT Info
+    print_header("JIT/AOT Status")
+    if info["jit_available"]:
+        print_kv("Cache directory", info["jit_cache_dir"] or "N/A")
+        print_kv("Workspace directory", info["jit_workspace_dir"] or "N/A")
+        print_kv("Cached ops directory", info["jit_dir"] or "N/A")
+        print_kv("Generated source directory", info["jit_gen_src_dir"] or "N/A")
+        print_kv("AOT directory", info["aot_dir"] or "N/A")
+        print_kv("MATE_DISABLE_JIT", str(info["disable_jit"]))
+        print_kv("MATE_JIT_VERBOSE", str(info["jit_verbose"]))
+        stats = info["jit_stats"]
+        print_kv("Registered modules", str(stats["total"]))
+        print_kv("Compiled modules", str(stats["compiled"]), value_color="green")
+        print_kv("AOT modules", str(stats["aot"]), value_color="green")
+        print_kv("JIT compiled modules", str(stats["jit_compiled"]), value_color="cyan")
+        print_kv("Not compiled modules", str(stats["not_compiled"]), value_color="red")
+        if info["jit_error"]:
+            click.secho("JIT registration warning: ", fg="magenta", nl=False)
+            click.secho(info["jit_error"], fg="yellow", bold=True)
+    else:
+        click.secho("JIT unavailable: ", fg="magenta", nl=False)
+        click.secho(info["jit_error"], fg="yellow", bold=True)
+
     # TVM-FFI Info
     print_header("TVM-FFI")
     version_color = "cyan" if info["tvm_ffi_musa_enabled"] else "red"
@@ -400,6 +546,95 @@ def env_cmd():
         click.secho(f"{var:<{max_key_len}} ", fg="cyan", nl=False)
         click.secho(f"{display_value:<53} ", fg=value_color, nl=False)
         click.secho(description, fg="white")
+
+
+@cli.command("module-status")
+@click.option("--detailed", is_flag=True, help="Show source and path details")
+def module_status_cmd(detailed: bool):
+    """Show registered JIT/AOT module status without compiling."""
+    statuses = _ensure_modules_registered()
+    if not statuses:
+        return
+
+    statuses = sorted(statuses, key=lambda status: status.name)
+    print_header("Module Status")
+    _print_status_summary(statuses)
+    click.echo()
+
+    for status in statuses:
+        click.secho(f"{status.name:<72} ", fg="white", nl=False)
+        click.secho(status.status, fg=_status_color(status.status))
+        if detailed:
+            if status.library_path:
+                print_kv("  Library", str(status.library_path), key_color="white")
+            print_kv("  AOT path", str(status.aot_path), key_color="white")
+            print_kv("  JIT path", str(status.jit_library_path), key_color="white")
+            print_kv("  Ninja", str(status.ninja_path), key_color="white")
+            print_kv("  Sources", str(status.num_sources), key_color="white")
+            print_kv(
+                "  Generated sources",
+                str(status.num_generated_sources),
+                key_color="white",
+            )
+
+
+@cli.command("list-modules")
+@click.argument("module_name", required=False)
+def list_modules_cmd(module_name: str | None):
+    """List registered JIT/AOT modules or inspect one module."""
+    statuses = _ensure_modules_registered(announce=module_name is None)
+    if not statuses:
+        return
+
+    if module_name:
+        match = next(
+            (status for status in statuses if status.name == module_name), None
+        )
+        if match is None:
+            click.secho(f"Module '{module_name}' not found.", fg="red")
+            return
+        click.echo(json.dumps(_status_as_dict(match), indent=2))
+        return
+
+    for status in sorted(statuses, key=lambda item: item.name):
+        click.secho(f"{status.name:<72} ", fg="white", nl=False)
+        click.secho(status.status, fg=_status_color(status.status))
+
+
+@cli.command("export-compile-commands")
+@click.argument("path", required=False, default="compile_commands.json")
+def export_compile_commands_cmd(path: str):
+    """Export JIT module compile commands for IDEs and tooling."""
+    statuses = _ensure_modules_registered()
+    if not statuses:
+        return
+
+    from mate.jit import jit_spec_registry
+
+    compile_commands = []
+    for spec in jit_spec_registry.get_all_specs().values():
+        compile_commands.extend(spec.get_compile_commands())
+
+    output_path = Path(path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(output_path, "w") as f:
+        json.dump(compile_commands, f, indent=2)
+    click.secho(
+        f"Exported {len(compile_commands)} compile commands to {output_path}",
+        fg="green",
+    )
+
+
+@cli.command("clear-cache")
+def clear_cache_cmd():
+    """Clear the runtime JIT cache directory, leaving AOT libraries untouched."""
+    try:
+        from mate.jit import clear_cache_dir
+
+        clear_cache_dir()
+        click.secho("JIT cache cleared successfully.", fg="green")
+    except Exception as exc:
+        click.secho(f"Failed to clear JIT cache: {exc}", fg="red")
 
 
 @cli.command("replay")
@@ -648,7 +883,7 @@ def check_cmd():
 
         mate_path = Path(mate.__file__).parent
         aot_dir = mate_path / "data" / "aot"
-        if aot_dir.exists() and list(aot_dir.glob("*.so")):
+        if aot_dir.exists() and list(aot_dir.rglob("*.so")):
             click.secho("✓ AOT libraries found", fg="green")
         else:
             warnings.append("AOT libraries not found (JIT mode only)")

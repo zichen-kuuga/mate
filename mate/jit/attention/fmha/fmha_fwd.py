@@ -9,10 +9,10 @@ import json
 
 from ... import env as jit_env
 from ...core import JitSpec, gen_jit_spec
+from ....utils import ceil_div
 from .fmha_utils import (
     FMHA_EXTRA_CUDA_CFLAGS,
     _get_fwd_kernel_config,
-    ceil_div,
     fmha_extra_include_paths,
     get_fmha_template,
     _resolve_mask,
@@ -377,6 +377,7 @@ specs_sel = [
 base_specs.extend(mode_q)
 base_specs.extend(mode_k)
 base_specs.extend(mode_mask)
+base_specs.extend(mode_rope)
 base_specs.extend(score_mode)
 base_specs.extend(specs_attn)
 base_specs.extend(specs_sel)

@@ -4,11 +4,13 @@ import torch.nn.functional as F
 import pytest
 
 import mate
+from mate.utils import ceil_div
 from mate.testing.utils import (
     tensor_quantize_fp8,
     group_quantize_fp8,
     group_dequantize_fp8,
 )
+from mate.testing import supported_musa_compute_capability
 
 _SCALE_GRANULARITY_OUTPUT_CASES = [
     ((1, 128, 128), torch.bfloat16, False),
@@ -57,6 +59,7 @@ def pad_to_multiple(x, dim, multiple=128):
     return F.pad(x, pads)
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize("m", [128, 4096, 6360, 14400])
 @pytest.mark.parametrize("n", [128, 4096, 11008, 12384])
 @pytest.mark.parametrize("k", [128, 4096, 11008, 4608])
@@ -90,8 +93,6 @@ def test_groupwise_fp8_scaled_gemm(
     use_graph,
 ):
     a_fp8_type, b_fp8_type = ab_fp8_type
-
-    ceil_div = lambda x, y: (x + y - 1) // y
 
     a = torch.rand((m, k), device="musa", dtype=torch.float)
     b = torch.rand((n, k), device="musa", dtype=torch.float)
@@ -240,6 +241,7 @@ def test_groupwise_fp8_scaled_gemm(
         torch.testing.assert_close(d.to(torch.float), ref_d, rtol=5e-3, atol=5e-3)
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize("m", [128, 4096])
 @pytest.mark.parametrize("n", [128, 4096])
 @pytest.mark.parametrize("k", [128, 4096])

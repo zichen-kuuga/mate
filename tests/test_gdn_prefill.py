@@ -1,6 +1,9 @@
 import pytest
 import torch
 import math
+
+pytest.importorskip("tilelang", reason="tilelang is required for gdn prefill tests")
+
 from mate.gdn_kernels.tilelang.gdn_prefill import (
     _build_chunk_metadata,
     fused_prepare_compute_w_u_tl,
@@ -9,6 +12,7 @@ from mate.gdn_kernels.tilelang.gdn_prefill import (
     gdn_prefill,
 )
 from mate.testing.utils import gen_qkv
+from mate.testing import supported_musa_compute_capability
 
 _LOG2E = 1.4426950408889634
 KERNEL_HEAD_CASES = [
@@ -484,6 +488,7 @@ def _make_test_case(
     }
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize("batch", [1, 8])
 @pytest.mark.parametrize("total_tokens", [128, 2048])
 @pytest.mark.parametrize(("head_q", "head_k", "head_v"), KERNEL_HEAD_CASES)
@@ -533,6 +538,7 @@ def test_kernel1_mock_fused_prepare_compute_w_u_matches_reference(
     _assert_close_like_kernel(cu_g, cu_g_ref, is_output=False)
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize("batch", [1, 8])
 @pytest.mark.parametrize("total_tokens", [128, 2048])
 @pytest.mark.parametrize(("head_q", "head_k", "head_v"), KERNEL_HEAD_CASES)
@@ -602,6 +608,7 @@ def test_kernel2_mock_h_recurrence_matches_reference(
     # _assert_close_like_kernel(v_new, v_new_ref, is_output=False)
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize("batch", [1, 8])
 @pytest.mark.parametrize("total_tokens", [128, 2048])
 @pytest.mark.parametrize(("head_q", "head_k", "head_v"), KERNEL_HEAD_CASES)
@@ -694,6 +701,7 @@ def test_kernel3_mock_output_o_matches_reference(
     _assert_close_like_kernel(o, o_ref, is_output=True)
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize("batch", [1, 8])
 @pytest.mark.parametrize("total_tokens", [128, 2048])
 @pytest.mark.parametrize(("head_q", "head_k", "head_v"), KERNEL_HEAD_CASES)

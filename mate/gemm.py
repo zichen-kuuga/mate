@@ -3,7 +3,7 @@ import torch
 from mate.api_logging import mate_api
 from mate._backend import resolve_backend
 from mate.jit.gemm_ops import get_gemm_ops_module
-from mate.testing.utils import ceil_div
+from mate.utils import ceil_div
 from typing import Tuple, Optional, Literal
 
 
@@ -161,7 +161,9 @@ def masked_moe_gemm_16bit(
 
         # zero init is required
         signal = torch.zeros(
-            expert_sz * ceil_div(max_m, tile_signal), dtype=torch.int32, device=a.device
+            expert_sz * ceil_div(max_m, tile_signal),
+            dtype=torch.int32,
+            device=a.device,
         )
 
     res = _get_module().get_function("masked_moe_gemm_16bit")(
@@ -349,7 +351,9 @@ def masked_moe_gemm_8bit(
 
         # zero init is required
         signal = torch.zeros(
-            expert_sz * ceil_div(max_m, tile_signal), dtype=torch.int32, device=a.device
+            expert_sz * ceil_div(max_m, tile_signal),
+            dtype=torch.int32,
+            device=a.device,
         )
 
     res = _get_module().get_function("masked_moe_gemm_8bit")(

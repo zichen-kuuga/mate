@@ -5,8 +5,8 @@ import torch.nn.functional as F
 
 from einops import rearrange, repeat
 from typing import Optional, Tuple
-from .utils import ceil_div
 from ..execution_context import is_fake_mode
+from ..utils import ceil_div
 
 
 def _get_seqlen(batch_idx, seqused, cu_seqlens, seqlen):

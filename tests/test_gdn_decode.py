@@ -8,6 +8,7 @@ import torch
 import torch.nn.functional as F
 
 import mate
+from mate.testing import supported_musa_compute_capability
 
 
 # Keep the reference path numerically aligned with gdn_unified_tilelang testing.
@@ -626,6 +627,7 @@ def _test_decode_kernel_bitwise_stable_pretranspose(
     )
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize("beta", [True])
 @pytest.mark.parametrize("alpha", [True])
 @pytest.mark.parametrize("scale", [1.0])
@@ -661,6 +663,7 @@ def test_decode_kernel_basic_pretranspose(
     )
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize("dtype", ["bfloat16"])
 @pytest.mark.parametrize("dt_bias_dtype", ["float32", "bfloat16"])
 def test_decode_kernel_sglang_split_qkv_pretranspose(
@@ -730,6 +733,7 @@ def test_decode_kernel_sglang_split_qkv_pretranspose(
     )
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize("use_qk_l2norm", [True, False])
 @pytest.mark.parametrize("dtype", ["bfloat16", "float16"])
 @pytest.mark.parametrize("batch_size", [1, 4])
@@ -801,6 +805,7 @@ def test_decode_kernel_strided_inputs_and_output_pretranspose(
     )
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize("beta", [True])
 @pytest.mark.parametrize("scale", [1.0])
 @pytest.mark.parametrize("head_size", [128])

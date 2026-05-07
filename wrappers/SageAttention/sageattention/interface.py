@@ -21,7 +21,6 @@ _DEFAULT_THREAD_RECIPE: QuantRecipe = (128, 16, -1, 1)
 _DEFAULT_QK_QUANT_DTYPE = "int8"
 _SUPPORTED_DENSE_RECIPES = {
     (-1, -1, -1, -1),
-    (1, 1, -1, 1),
     (128, 128, -1, 1),
     (128, 16, -1, 1),
     (128, 128, -1, 128),

@@ -3,8 +3,10 @@ import torch
 
 import mate.deep_gemm as deep_gemm
 from mate.testing.utils import calc_diff
+from mate.testing import supported_musa_compute_capability
 
 
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize("m", [13, 137, 4096, 8192])
 @pytest.mark.parametrize("n,k", [(24, 28672), (24, 7680), (24, 7168)])
 @pytest.mark.parametrize("num_splits", [None, 16])
