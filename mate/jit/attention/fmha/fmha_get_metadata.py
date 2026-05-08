@@ -43,6 +43,9 @@ def _fmha_get_metadata_encode(config: Mapping[str, object]) -> str:
         mode_k_new = "ragged_knew"
         name_list.append(mode_k_new)
 
+    if config["has_leftpad_k"]:
+        name_list.append("leftpad_k")
+
     if config["is_causal"]:
         mode_causal = "causal"
         name_list.append(mode_causal)
@@ -146,7 +149,7 @@ mode_k = [
     ),
     ParamSpec(
         name="has_leftpad_k",
-        domain=[False],
+        domain=[False, True],
         default=False,
     ),
 ]
@@ -262,6 +265,7 @@ def _fmha_get_metadata(
     window_size_left: int = -1,
     window_size_right: int = -1,
     attention_chunk: int = 0,
+    leftpad_k: Optional[torch.Tensor] = None,
     num_splits: int = 1,
     packgqa: Optional[bool] = None,
     mp_margin: int = 0,
@@ -284,14 +288,23 @@ def _fmha_get_metadata(
     assert seqused_k is None or seqused_k.shape == (batch_size,), (
         "seqused_k must have shape (batch_size,)"
     )
+    assert leftpad_k is None or leftpad_k.shape == (batch_size,), (
+        "leftpad_k must have shape (batch_size,)"
+    )
 
-    for tensor in [cu_seqlens_q, cu_seqlens_k, seqused_q, seqused_k]:
+    for tensor in [
+        cu_seqlens_q,
+        cu_seqlens_k,
+        seqused_q,
+        seqused_k,
+        leftpad_k,
+    ]:
         if tensor is not None:
             assert tensor.dtype == torch.int32, (
-                "cu_seqlens_q, cu_seqlens_k, seqused_q, seqused_k must be int32"
+                "cu_seqlens_q, cu_seqlens_k, seqused_q, seqused_k, leftpad_k must be int32"
             )
             assert tensor.stride(0) == 1, (
-                "cu_seqlens_q, cu_seqlens_k, seqused_q, seqused_k must be contiguous"
+                "cu_seqlens_q, cu_seqlens_k, seqused_q, seqused_k, leftpad_k must be contiguous"
             )
 
     assert all(
@@ -301,6 +314,7 @@ def _fmha_get_metadata(
             cu_seqlens_k,
             seqused_q,
             seqused_k,
+            leftpad_k,
         )
     ), "inputs must be on MUSA device"
 
@@ -315,7 +329,6 @@ def _fmha_get_metadata(
         window_size_right=window_size_right,
         attention_chunk=attention_chunk,
     )
-
     qhead_per_kvhead = num_heads_q // num_heads_kv
 
     metadata = torch.empty((batch_size * 4), dtype=torch.int32, device="musa")
@@ -353,7 +366,7 @@ def _fmha_get_metadata(
         "has_seqused_q": seqused_q is not None,
         "has_seqused_k": seqused_k is not None,
         "has_cu_seqlens_k_new": cu_seqlens_k_new is not None,
-        "has_leftpad_k": False,
+        "has_leftpad_k": leftpad_k is not None,
         "is_causal": is_causal,
         "is_local": is_local,
         "is_packgqa": packgqa,
@@ -384,6 +397,7 @@ def _fmha_get_metadata(
         cu_seqlens_k_new,
         window_size_left,
         window_size_right,
+        leftpad_k,
         num_splits_dynamic,
         batch_table,
         num_m_blocks,

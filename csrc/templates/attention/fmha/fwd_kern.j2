@@ -118,6 +118,7 @@ ffi::Array<ffi::Any> {{ func_name }} (
                                                          HasKvBatchIdx,
                                                          HasSequsedQ,
                                                          HasSequsedK,
+                                                         HasLeftpadK,
                                                          PagedKV,
                                                          ForceLsuKV,
                                                          IsCausal,
@@ -259,7 +260,7 @@ ffi::Array<ffi::Any> {{ func_name }} (
     .rotary_sin_ptr = IsRotary ? (rotary_sin.value().data_ptr()) : nullptr,
     .seqlens_rotary = IsRotary && HasSeqlensRotary ? static_cast<uint32_t*>(seqlens_rotary.value().data_ptr()) : nullptr,
 
-    // .kv_batch_idx = HasKvBatchIdx ? static_cast<uint32_t*>(kv_batch_idx.value().data_ptr()) : nullptr,
+    .kv_batch_idx = HasKvBatchIdx ? static_cast<uint32_t*>(kv_batch_idx.value().data_ptr()) : nullptr,
 
     // Learnable Sink
     .learnable_sink_ptr =  HasLearnableSink ? learnable_sink.value().data_ptr() : nullptr,

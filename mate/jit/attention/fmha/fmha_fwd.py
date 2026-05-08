@@ -164,15 +164,17 @@ mode_k = [
         meaningful_if=lambda cfg: bool(cfg["is_append_kv"]),
         depends_on=("is_append_kv",),
     ),
-    ParamSpec(  # NOTE:  Change me when supported.
+    ParamSpec(
         name="has_leftpad_k",
-        domain=[False],
+        domain=[False, True],
         default=False,
     ),
     ParamSpec(  # NOTE:  Change me when supported.
         name="has_kv_batch_idx",
-        domain=[False],
+        domain=[False, True],
         default=False,
+        meaningful_if=lambda cfg: bool(cfg["has_seqused_k"]),
+        depends_on=("has_seqused_k",),
     ),
 ]
 mode_mask = [
@@ -469,7 +471,6 @@ def _fmha_fwd(
     cp_tot_seqused_k: Optional[torch.Tensor] = None,
 ):
     # Feature gates.
-    assert leftpad_k is None, "leftpad_k parameter is not supported yet"
     assert q_v is None, "qv parameter is not supported yet"
     assert attention_chunk == 0, "attention_chunk parameter is not supported yet"
     assert not ((k_new is None) ^ (v_new is None)), (
@@ -528,6 +529,7 @@ def _fmha_fwd(
             v_new,
             rotary_cos,
             rotary_sin,
+            leftpad_k,
             kv_batch_idx,
         )
     ), "inputs must be on MUSA device"
@@ -541,13 +543,20 @@ def _fmha_fwd(
             "k_new and v_new must have the same dtype as q, k and v"
         )
 
-    for t in [cu_seqlens_q, cu_seqlens_k, cu_seqlens_k_new, seqused_q, seqused_k]:
+    for t in [
+        cu_seqlens_q,
+        cu_seqlens_k,
+        cu_seqlens_k_new,
+        seqused_q,
+        seqused_k,
+        leftpad_k,
+    ]:
         if t is not None:
             assert t.dtype == torch.int32, (
-                "cu_seqlens_q, cu_seqlens_k, cu_seqlens_k_new, seqused_q, seqused_k must be int32"
+                "cu_seqlens_q, cu_seqlens_k, cu_seqlens_k_new, seqused_q, seqused_k, leftpad_k must be int32"
             )
             assert t.stride(0) == 1, (
-                "cu_seqlens_q, cu_seqlens_k, cu_seqlens_k_new, seqused_q, seqused_k must be contiguous"
+                "cu_seqlens_q, cu_seqlens_k, cu_seqlens_k_new, seqused_q, seqused_k, leftpad_k must be contiguous"
             )
 
     if page_table is not None:
@@ -556,11 +565,20 @@ def _fmha_fwd(
         assert page_table.stride(-1) == 1, "page_table must be contiguous"
 
     if kv_batch_idx is not None:
+        assert kv_batch_idx.is_musa, "kv_batch_idx must be on MUSA device"
         assert kv_batch_idx.dtype == torch.int32, "kv_batch_idx must be int32"
         assert kv_batch_idx.shape == (batch_size,), (
             "kv_batch_idx must have shape (batch_size,)"
         )
         assert kv_batch_idx.stride(0) == 1, "kv_batch_idx must be contiguous"
+
+    if leftpad_k is not None:
+        assert leftpad_k.is_musa, "leftpad_k must be on MUSA device"
+        assert leftpad_k.dtype == torch.int32, "leftpad_k must be int32"
+        assert leftpad_k.shape == (batch_size,), (
+            "leftpad_k must have shape (batch_size,)"
+        )
+        assert leftpad_k.stride(0) == 1, "leftpad_k must be contiguous"
 
     if learnable_sink is not None:
         assert learnable_sink.shape == (num_head,)
@@ -767,7 +785,7 @@ def _fmha_fwd(
         "has_seqused_k": seqused_k is not None,
         "has_cu_seqlens_k_new": cu_seqlens_k_new is not None,
         "has_kv_batch_idx": kv_batch_idx is not None,
-        "has_leftpad_k": False,
+        "has_leftpad_k": leftpad_k is not None,
         "paged_kv": page_table is not None,
         "has_softcap": softcap != 0.0,
         "is_append_kv": k_new is not None,
@@ -777,7 +795,8 @@ def _fmha_fwd(
         "is_packgqa": enable_packgqa,
         "head_ratio": qhead_per_kvhead,
         "element": dtype_torch2mutlass_map[q.dtype],
-        "force_lsu_kv": page_table is not None and page_size != 64,
+        "force_lsu_kv": (page_table is not None and page_size != 64)
+        or leftpad_k is not None,
         "tile_m": tile_m,
         "tile_n": tile_n,
         "stages_k": stages_k,

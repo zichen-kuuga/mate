@@ -17,24 +17,6 @@ class MateDryRunComplete(RuntimeError):
     """Raised to stop the current dry-run path once compilation is complete."""
 
 
-def empty_if_dry_run(
-    fn: Callable[..., torch.Tensor],
-    *,
-    last: bool = False,
-    empty_values: Any = None,
-) -> Callable[..., torch.Tensor]:
-    def wrapper(*args: Any, **kwargs: Any) -> torch.Tensor:
-        try:
-            return fn(*args, **kwargs)
-        except MateDryRunComplete:
-            assert is_fake_mode()
-            if not last:
-                return empty_values
-            raise
-
-    return wrapper
-
-
 @lru_cache()
 def is_dry_run_enabled() -> bool:
     return os.environ.get(MATE_DRY_RUN_ENV, "0") == "1"
@@ -65,3 +47,24 @@ def is_fake_mode() -> bool:
 def raise_complete_if_dry_run():
     if is_dry_run_enabled():
         raise MateDryRunComplete
+
+
+def empty_if_dry_run(
+    fn: Callable[..., torch.Tensor],
+    *,
+    last: bool = False,
+    empty_values: Any = None,
+) -> Callable[..., torch.Tensor]:
+    def wrapper(*args: Any, **kwargs: Any) -> torch.Tensor:
+        if is_fake_mode():
+            return empty_values
+        else:
+            try:
+                return fn(*args, **kwargs)
+            except MateDryRunComplete:
+                assert is_fake_mode()
+                if not last:
+                    return empty_values
+                raise
+
+    return wrapper

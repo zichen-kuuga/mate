@@ -79,10 +79,12 @@ struct SeqlenInfoQK {
           return 0;
         }()),
         offset_k([&]() -> uint32_t {
-          if constexpr (HasCuSeqlensK) {
-            return cu_seqlens_k[batch_idx];
+          if constexpr (!Varlen) {
+            return 0;
+          } else if constexpr (HasCuSeqlensK) {
+            return cu_seqlens_k[batch_idx] + leftpad_k;
           }
-          return 0;
+          return leftpad_k;
         }()),
         offset_k_new([&]() -> uint32_t {
           if constexpr (!AppendKV || !HasCuSeqlensKNew) {
@@ -99,13 +101,16 @@ struct SeqlenInfoQK {
           return seqlen_q_static;
         }()),
         seqlen_k_og([&]() -> uint32_t {
+          if constexpr (!Varlen) {
+            return seqlen_k_static;
+          }
           if constexpr (HasSequsedK) {
-            return seqused_k[batch_idx];
+            return seqused_k[batch_idx] - leftpad_k;
           }
           if constexpr (HasCuSeqlensK) {
-            return cu_seqlens_k[batch_idx + 1] - cu_seqlens_k[batch_idx];
+            return cu_seqlens_k[batch_idx + 1] - cu_seqlens_k[batch_idx] - leftpad_k;
           }
-          return seqlen_k_static;
+          return seqlen_k_static - leftpad_k;
         }()),
         seqlen_k_new([&]() -> uint32_t {
           if constexpr (!AppendKV) {

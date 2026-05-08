@@ -1043,6 +1043,7 @@ def get_scheduler_metadata(
         window_size_left=window_size[0],
         window_size_right=window_size[1],
         attention_chunk=attention_chunk,
+        leftpad_k=cache_leftpad,
         num_splits=num_splits,
         packgqa=pack_gqa,
         mp_margin=mp_margin,

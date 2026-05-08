@@ -40,6 +40,7 @@ template <class Element_,
           bool HasKvBatchIdx_,
           bool HasSequsedQ_,
           bool HasSequsedK_,
+          bool HasLeftpadK_,
           bool IsPagedKV_,
           bool ForceLSULoadKV_,
           bool IsCausal_,
@@ -87,6 +88,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
   static constexpr bool HasKvBatchIdx    = HasKvBatchIdx_;
   static constexpr bool HasSequsedQ      = HasSequsedQ_;
   static constexpr bool HasSequsedK      = HasSequsedK_;
+  static constexpr bool HasLeftpadK      = HasLeftpadK_;
 
   static constexpr bool IsPackGQA = IsPackGQA_;
   static constexpr bool IsPagedKV = IsPagedKV_;
@@ -112,14 +114,14 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
   static constexpr bool UseLSULoadQ = !UseTMELoadQ;
 
   static constexpr bool ForceLSULoadKV = ForceLSULoadKV_ && IsPagedKV;
-  static constexpr bool UseLSULoadK    = ForceLSULoadKV || (!IsPagedKV && HasCuseqlensK);
+  static constexpr bool UseLSULoadK    = ForceLSULoadKV || (!IsPagedKV && (HasCuseqlensK || HasLeftpadK));
   static constexpr bool UseLSULoadV    = ForceLSULoadKV;
 
   static_assert(IsPagedKV || (!IsPagedKV && !ForceLSULoadKV), "ForceLSULoadKV is only supported for paged KV");
   static_assert(!IsPagedKV || (UseLSULoadK && UseLSULoadV) || (!UseLSULoadK && !UseLSULoadV),
                 "KV Load methods must be same if paged KV is enabled!");
-  static_assert(IsPagedKV || (HasCuseqlensK && UseLSULoadK) || !HasCuseqlensK,
-                "Load K support LSU Only if ragged KV is enabled!");
+  static_assert(IsPagedKV || ((HasCuseqlensK || HasLeftpadK) && UseLSULoadK) || !HasCuseqlensK,
+                "Load K support LSU Only if ragged KV or leftpad_k is enabled!");
   static_assert(IsPagedKV || !UseLSULoadV, "Load V support TME Only if paged kv is disabled!");
 
   static constexpr int NumProducerThreads =
@@ -160,7 +162,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
                                   HasSequsedQ,
                                   HasCuseqlensK,
                                   HasSequsedK,
-                                  false /* HasLeftpadK */,
+                                  HasLeftpadK,
                                   IsAppendKV,
                                   HasCuseqlensKNew,
                                   HasSeqlensRotary,
@@ -792,7 +794,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
                                params.desc_V,
                                params.page_size_divmod,
                                seqlen_k,
-                               0,  // seqlen_info.leftpad_k,
+                               static_cast<int>(seqlen_info.leftpad_k),
                                thread_idx,
                                bidb_kv,
                                bidh_kv,

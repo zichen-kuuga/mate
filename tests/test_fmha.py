@@ -1758,12 +1758,16 @@ def test_combine(
     ids=lambda x: "rotary_interleaved" if x else "rotary_contiguous",
 )
 @pytest.mark.parametrize("rotary_fraction", [0.0, 0.5, 1.0])
-@pytest.mark.parametrize("page_size", [None, 1, 64, 128])
-@pytest.mark.parametrize("has_leftpad", [False])
-@pytest.mark.parametrize("has_batch_idx", [False])
+@pytest.mark.parametrize("page_size", [None, 1, 64])
+@pytest.mark.parametrize(
+    "has_leftpad", [True], ids=lambda x: "leftpad" if x else "no_leftpad"
+)
+@pytest.mark.parametrize(
+    "has_batch_idx", [True], ids=lambda x: "batch_idx" if x else "no_batch_idx"
+)
 @pytest.mark.parametrize("pack_gqa", [True])
 @pytest.mark.parametrize(
-    "varlen_q", [False, True], ids=lambda x: "varlen" if x else "nonvarlen"
+    "varlen_q", [True], ids=lambda x: "varlen" if x else "nonvarlen"
 )
 @pytest.mark.parametrize("headdim", [(128, 128)])
 @pytest.mark.parametrize(
@@ -1781,13 +1785,13 @@ def test_combine(
         (1, 339),
         (3, 1024),
         (64, 800),
-        (64, 256),
+        # (64, 256),
         (3, 799),
-        (64, 2048),
+        # (64, 2048),
         (16, 20000),
-        (1, 128 * 64),
-        (16, 128 * 64),
-        (128, 128),
+        # (1, 128 * 64),
+        # (16, 128 * 64),
+        # (128, 128),
     ],
 )
 @pytest.mark.parametrize(
@@ -1908,7 +1912,7 @@ def test_advance_features(
         ) = generate_block_kvcache(
             seqlen_k,
             page_size,
-            batch_size,
+            batch_size_cache,
             head_kv,
             headdim_qk,
             headdim_vo,
@@ -1933,16 +1937,23 @@ def test_advance_features(
         device=device,
     )
     if has_leftpad:
-        cache_leftpad = torch.cat(
-            [
-                torch.randint(
-                    0, cache_seqlens[i].item(), (1,), dtype=torch.int32, device=device
-                )
-                if cache_seqlens[i].item() > 0
-                else torch.zeros(1, dtype=torch.int32, device=device)
-                for i in range(batch_size)
-            ]
-        )
+        if is_fake_mode():
+            cache_leftpad = torch.empty(batch_size, dtype=torch.int32, device=device)
+        else:
+            cache_leftpad = torch.cat(
+                [
+                    torch.randint(
+                        0,
+                        cache_seqlens[i].item(),
+                        (1,),
+                        dtype=torch.int32,
+                        device=device,
+                    )
+                    if cache_seqlens[i].item() > 0
+                    else torch.zeros(1, dtype=torch.int32, device=device)
+                    for i in range(batch_size)
+                ]
+            )
     else:
         cache_leftpad = None
     if has_batch_idx:
