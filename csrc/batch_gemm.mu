@@ -4,6 +4,7 @@
 #include <musa_fp16.h>
 #include <musa_runtime.h>
 
+#include <optional>
 #include <string>
 #include <tuple>
 
@@ -19,6 +20,7 @@ struct BatchMatMulScaledParam {
 
   DLDataType type_a;
   DLDataType type_b;
+  DLDataType type_c;
   DLDataType type_d;
 
   int m;
@@ -28,6 +30,7 @@ struct BatchMatMulScaledParam {
 
   int64_t stride_a[DIM_ABD];
   int64_t stride_b[DIM_ABD];
+  int64_t stride_c[DIM_ABD];
   int64_t stride_d[DIM_ABD];
 
   int64_t stride_scale_a[DIM_ABD];
@@ -35,9 +38,12 @@ struct BatchMatMulScaledParam {
 
   void* p_a;
   void* p_b;
+  void* p_c;
   void* p_scale_a;
   void* p_scale_b;
   void* p_d;
+
+  bool has_c;
 };
 
 namespace {
@@ -65,23 +71,30 @@ MatMulScalingMode get_scaling_mode_bmm_fp8(const std::tuple<int64_t, int64_t, in
 void run_bmm_mudnn_lt(const BatchMatMulScaledParam&   param,
                       musa::dnn::Handle&              handle,
                       const musa::dnn::MatMulLtParam& lt_param) {
-  const int64_t a_dim0 = param.major_a == TensorMajor::K ? param.m : param.k;
-  const int64_t a_dim1 = param.major_a == TensorMajor::K ? param.k : param.m;
-  const int64_t b_dim0 = param.major_b == TensorMajor::K ? param.n : param.k;
-  const int64_t b_dim1 = param.major_b == TensorMajor::K ? param.k : param.n;
-  auto          a      = make_mudnn_tensor(param.p_a,
+  const int64_t     a_dim0 = param.major_a == TensorMajor::K ? param.m : param.k;
+  const int64_t     a_dim1 = param.major_a == TensorMajor::K ? param.k : param.m;
+  const int64_t     b_dim0 = param.major_b == TensorMajor::K ? param.n : param.k;
+  const int64_t     b_dim1 = param.major_b == TensorMajor::K ? param.k : param.n;
+  auto              a      = make_mudnn_tensor(param.p_a,
                              param.type_a,
-                                           {param.nr_batch, a_dim0, a_dim1},
-                                           {param.stride_a[0], param.stride_a[1], param.stride_a[2]});
-  auto          b      = make_mudnn_tensor(param.p_b,
+                                               {param.nr_batch, a_dim0, a_dim1},
+                                               {param.stride_a[0], param.stride_a[1], param.stride_a[2]});
+  auto              b      = make_mudnn_tensor(param.p_b,
                              param.type_b,
-                                           {param.nr_batch, b_dim0, b_dim1},
-                                           {param.stride_b[0], param.stride_b[1], param.stride_b[2]});
-  auto          d      = make_mudnn_tensor(param.p_d,
+                                               {param.nr_batch, b_dim0, b_dim1},
+                                               {param.stride_b[0], param.stride_b[1], param.stride_b[2]});
+  auto              d      = make_mudnn_tensor(param.p_d,
                              param.type_d,
-                                           {param.nr_batch, param.m, param.n},
-                                           {param.stride_d[0], param.stride_d[1], param.stride_d[2]});
-  gemm_mudnn::run_mudnn_lt_matmul(handle, d, a, b, param.major_a, param.major_b, lt_param);
+                                               {param.nr_batch, param.m, param.n},
+                                               {param.stride_d[0], param.stride_d[1], param.stride_d[2]});
+  musa::dnn::Tensor c;
+  if (param.has_c) {
+    c = make_mudnn_tensor(param.p_c,
+                          param.type_c,
+                          {param.nr_batch, param.m, param.n},
+                          {param.stride_c[0], param.stride_c[1], param.stride_c[2]});
+  }
+  gemm_mudnn::run_mudnn_lt_matmul(handle, d, a, b, c, param.has_c, param.major_a, param.major_b, lt_param);
 }
 
 void bmm_fp8_run(const BatchMatMulScaledParam& param, musa::dnn::Handle& handle) {
@@ -212,7 +225,11 @@ void bmm_fp8(ffi::TensorView                              a,
   dispatch_bmm_backend(param, backend, a.device().device_id, get_stream(a.device()), true);
 }
 
-void bmm_fp16(ffi::TensorView a, ffi::TensorView b, ffi::TensorView d, const std::string& backend) {
+void bmm_fp16(ffi::TensorView                a,
+              ffi::TensorView                b,
+              ffi::TensorView                d,
+              std::optional<ffi::TensorView> c,
+              const std::string&             backend) {
   check_mp31(a.device(), "bmm_fp16");
   CHECK_MUSA(a);
   CHECK_MUSA(b);
@@ -222,6 +239,12 @@ void bmm_fp16(ffi::TensorView a, ffi::TensorView b, ffi::TensorView d, const std
   CHECK_DIM(3, a);
   CHECK_DIM(3, b);
   CHECK_DIM(3, d);
+  if (c.has_value()) {
+    CHECK_MUSA(c.value());
+    CHECK_DEVICE(a, c.value());
+    CHECK_DIM(3, c.value());
+    TVM_FFI_ICHECK_EQ(c.value().stride(-1), 1) << "c must be contiguous at the last dimension";
+  }
   TVM_FFI_ICHECK_EQ(a.stride(2), 1) << "a must be contiguous at k dimension";
   TVM_FFI_ICHECK_EQ(b.stride(1), 1) << "b must be contiguous at k dimension";
   TVM_FFI_ICHECK_EQ(d.stride(-1), 1) << "d must be contiguous at the last dimension";
@@ -232,10 +255,17 @@ void bmm_fp16(ffi::TensorView a, ffi::TensorView b, ffi::TensorView d, const std
   param.type_a  = a.dtype();
   param.type_b  = b.dtype();
   param.type_d  = d.dtype();
+  param.has_c   = c.has_value();
+  if (param.has_c) {
+    param.type_c = c.value().dtype();
+  }
 
   TVM_FFI_ICHECK(is_bf16_or_fp16_dtype(param.type_a)) << "a must be bf16 or fp16";
   TVM_FFI_ICHECK(is_bf16_or_fp16_dtype(param.type_b)) << "b must be bf16 or fp16";
-  TVM_FFI_ICHECK(is_bf16_or_fp16_dtype(param.type_d)) << "d must be bf16 or fp16";
+  TVM_FFI_ICHECK(is_bf16_or_fp16_or_fp32_dtype(param.type_d)) << "d must be bf16, fp16 or fp32";
+  if (param.has_c) {
+    TVM_FFI_ICHECK(dtype_equal(param.type_c, param.type_d)) << "c must have the same dtype as d";
+  }
 
   param.nr_batch = static_cast<int>(a.size(0));
   param.m        = static_cast<int>(a.size(1));
@@ -247,6 +277,11 @@ void bmm_fp16(ffi::TensorView a, ffi::TensorView b, ffi::TensorView d, const std
   TVM_FFI_ICHECK_EQ(d.size(0), param.nr_batch);
   TVM_FFI_ICHECK_EQ(d.size(1), param.m);
   TVM_FFI_ICHECK_EQ(d.size(2), param.n);
+  if (param.has_c) {
+    TVM_FFI_ICHECK_EQ(c.value().size(0), param.nr_batch);
+    TVM_FFI_ICHECK_EQ(c.value().size(1), param.m);
+    TVM_FFI_ICHECK_EQ(c.value().size(2), param.n);
+  }
 
   if (gemm_common::gemm_early_return(param.m, param.n, param.k, d)) {
     return;
@@ -258,12 +293,18 @@ void bmm_fp16(ffi::TensorView a, ffi::TensorView b, ffi::TensorView d, const std
   param.stride_b[0] = b.stride(0);
   param.stride_b[1] = b.stride(2);
   param.stride_b[2] = b.stride(1);
+  if (param.has_c) {
+    param.stride_c[0] = c.value().stride(0);
+    param.stride_c[1] = c.value().stride(1);
+    param.stride_c[2] = c.value().stride(2);
+  }
   param.stride_d[0] = d.stride(0);
   param.stride_d[1] = d.stride(1);
   param.stride_d[2] = d.stride(2);
 
   param.p_a = a.data_ptr();
   param.p_b = b.data_ptr();
+  param.p_c = param.has_c ? c.value().data_ptr() : nullptr;
   param.p_d = d.data_ptr();
 
   ffi::MUSADeviceGuard device_guard(a.device().device_id);

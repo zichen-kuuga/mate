@@ -600,6 +600,7 @@ def bmm_fp16(
     out_dtype: torch.dtype,
     out: Optional[torch.Tensor] = None,
     backend: str = "auto",
+    c: Optional[torch.Tensor] = None,
 ):
     backend = resolve_backend(
         backend, supported=("mudnn",), allow_auto=True, default="auto"
@@ -609,11 +610,17 @@ def bmm_fp16(
         m = a.size(1)
         n = b.size(2)
 
-        if out_dtype not in [torch.bfloat16, torch.float16]:
-            raise ValueError("Only bf16 and fp16 are supported for out_type!")
+        if out_dtype not in [torch.bfloat16, torch.float16, torch.float32]:
+            raise ValueError("Only bf16, fp16 and fp32 are supported for out_type!")
 
         out = torch.empty((batch, m, n), dtype=out_dtype, device=a.device)
-    _get_module().get_function("bmm_fp16")(a, b, out, backend)
+
+    if c is not None and a.size(2) == 0:
+        if out.data_ptr() != c.data_ptr():
+            out.copy_(c)
+        return out
+
+    _get_module().get_function("bmm_fp16")(a, b, out, c, backend)
     return out
 
 

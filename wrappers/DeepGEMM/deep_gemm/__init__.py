@@ -1,5 +1,6 @@
 from .interface import (
     bf16_m_grouped_gemm_nt_masked,
+    bf16_gemm_nt,
     # legacy aliases
     fp8_m_grouped_gemm_nt_masked,
     fp8_gemm_nt,
@@ -34,6 +35,7 @@ from .utils import set_tc_util as set_tc_util
 
 __all__ = [
     # GEMM
+    "bf16_gemm_nt",
     "m_grouped_bf16_gemm_nt_contiguous",
     "m_grouped_bf16_gemm_nt_masked",
     "m_grouped_fp8_gemm_nt_contiguous",
