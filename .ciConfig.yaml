@@ -56,8 +56,8 @@ tests:
           PATH=/usr/local/musa/bin:$PATH
           LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:/usr/local/musa/lib:/usr/local/musa/lib/stubs:$LD_LIBRARY_PATH
           MATE_MUSA_ARCH_LIST=3.1
-        # runCmd: "python -m pytest -v ."
-        runCmd: "MATE_DRY_RUN=1 python -m pytest -n auto -v test_fmha.py --max-worker-restart 0 && unset MATE_DRY_RUN && python -m pytest -v ."
+        runCmd: "./test.sh"  #l 临时方案
+        # runCmd: "MATE_DRY_RUN=1 python -m pytest -n auto -v test_fmha.py --max-worker-restart 0 && unset MATE_DRY_RUN && python -m pytest -v ."
         containerImage: "sh-harbor.mthreads.com/qa/ubuntu-22-04-mudnn-test-image:v2"
         cluster: "cdfarm"
         podNodeSelector: "In=GPU_CHIP=ph1"
