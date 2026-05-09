@@ -76,6 +76,11 @@ def _setup_logger():
 _setup_logger()
 
 
+def get_api_logger() -> logging.Logger:
+    """Return the configured MATE API logger."""
+    return _logger
+
+
 def _get_timestamp() -> str:
     """Get current timestamp in the format [YYYY-MM-DD HH:MM:SS]."""
     return datetime.now().strftime("[%Y-%m-%d %H:%M:%S]")
