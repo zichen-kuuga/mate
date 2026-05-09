@@ -14,7 +14,7 @@
 
 repos:
   # Standard hooks
-  - repo: git@sh-code.mthreads.com:mirror/github.com/pre-commit/pre-commit-hooks
+  - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
     hooks:
       - id: check-added-large-files
@@ -28,14 +28,14 @@ repos:
       - id: trailing-whitespace
 
   # Changes tabs to spaces
-  - repo: git@sh-code.mthreads.com:mirror/github.com/Lucas-C/pre-commit-hooks
+  - repo: https://github.com/Lucas-C/pre-commit-hooks
     rev: v1.5.5
     hooks:
       - id: remove-tabs
       - id: remove-crlf
 
   # Formatters
-  - repo: git@sh-code.mthreads.com:mirror/github.com/pre-commit/mirrors-clang-format
+  - repo: https://github.com/pre-commit/mirrors-clang-format
     rev: v19.1.1
     hooks:
       - id: clang-format
@@ -49,12 +49,12 @@ repos:
         exclude: |
           (?x)^(3rdparty/.*)$
 
-  -   repo: git@sh-code.mthreads.com:mirror/github.com/pre-commit/mirrors-mypy
+  -   repo: https://github.com/pre-commit/mirrors-mypy
       rev: 'v1.17.1'  # Use the sha / tag you want to point at
       hooks:
       -   id: mypy
 
-  - repo: git@sh-code.mthreads.com:mirror/github.com/astral-sh/ruff-pre-commit
+  - repo: https://github.com/astral-sh/ruff-pre-commit
     # Ruff version.
     rev: v0.12.8
     hooks:

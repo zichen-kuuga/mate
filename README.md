@@ -8,15 +8,6 @@ MATE (**M**USA **A**I **T**ensor **E**ngine) is a centralized library for Genera
 - Compatibility wrappers for `flash_attn_3`, `sageattention`, `flash_mla`, and `deep_gemm`
 - CLI tools for environment checks, configuration inspection, and replay
 
-## Quick Links
-
-- CLI documentation: [docs/mate_cli.md](docs/mate_cli.md)
-- FlashAttention-3 compatibility summary: [docs/flash_attention.md](docs/flash_attention.md)
-- FlashAttention-3 wrapper: [wrappers/flash-attention/README.md](wrappers/flash-attention/README.md)
-- SageAttention wrapper: [wrappers/SageAttention/README.md](wrappers/SageAttention/README.md)
-- FlashMLA wrapper: [wrappers/FlashMLA/README.md](wrappers/FlashMLA/README.md)
-- DeepGEMM wrapper: [wrappers/DeepGEMM/README.md](wrappers/DeepGEMM/README.md)
-
 ## Requirements
 
 | Component | Requirement |
@@ -25,22 +16,17 @@ MATE (**M**USA **A**I **T**ensor **E**ngine) is a centralized library for Genera
 | TorchMUSA | `2.7` or later |
 | Architecture | `Pinghu (MP31)` |
 
-## Build From Source
+## Quick Start
 
-MATE depends on the MUSA-enabled PyTorch/TorchMUSA stack. Always build and
-install in an environment where the correct `torch` and `torch_musa` packages
-are already installed. Use `--no-build-isolation` / `--no-isolation` so pip does
-not create an isolated build environment and pull an incompatible official
-PyTorch package from PyPI. For reinstall flows, also use `--no-deps` so pip does
-not try to reinstall `torch` from package metadata.
+Use these commands after the MUSA-enabled `torch` / `torch_musa` stack is
+installed. Keep dependency resolution disabled for local builds so pip does not
+replace that stack with upstream PyPI packages.
 
-```bash
-git clone https://github.com/MooreThreads/mate.git --recursive
-cd mate
-python -m build --wheel --no-isolation
-```
+- Use `--no-build-isolation` for source installs.
+- Use `--no-isolation` for wheel builds.
+- Use `--no-deps` when installing local builds.
 
-For local development, install MATE in editable mode:
+### Development Install
 
 ```bash
 git clone https://github.com/MooreThreads/mate.git --recursive
@@ -48,76 +34,37 @@ cd mate
 pip install --no-build-isolation --no-deps -e . -v
 ```
 
-For a non-editable source install from the local checkout:
-
-```bash
-pip install --no-build-isolation --no-deps . -v
-```
-
-When reinstalling from source, keep the same flags:
-
-```bash
-pip install --force-reinstall --no-build-isolation --no-deps . -v
-pip install --force-reinstall --no-build-isolation --no-deps -e . -v
-```
-
-If you forgot `--recursive` when cloning, initialize submodules before building or
-installing:
-
-```bash
-git submodule update --init --recursive
-```
-
-Pre-build AOT kernels before packaging the wheel:
+### Build a Wheel
 
 ```bash
 git clone https://github.com/MooreThreads/mate.git --recursive
 cd mate
+python -m build --wheel --no-isolation
+python -m pip install --no-deps dist/mate-*.whl
+```
+
+### Optional: Pre-Build AOT Kernels
+
+```bash
 MATE_MUSA_ARCH_LIST=3.1 python -m mate.aot
 python -m build --wheel --no-isolation
 ```
 
-Customize AOT coverage by operator family when needed:
+Customize AOT coverage when needed:
 
 ```bash
 python -m mate.aot --attention-aot-level 0 --add-gemm true --add-moe false
 ```
 
-Install a locally built wheel with `--no-deps`, especially when using
-`--force-reinstall`, to avoid replacing the MUSA PyTorch stack with the official
-PyPI `torch` package:
+### Notes
 
-```bash
-python -m pip install --no-deps dist/mate-*.whl
-python -m pip install --force-reinstall --no-deps dist/mate-*.whl
-```
-
-If you need optional CLI dependencies, install them explicitly after preserving
-the existing MUSA PyTorch stack:
-
-```bash
-pip install safetensors
-```
-
-Avoid these forms in an existing MUSA environment unless you explicitly want pip
-to resolve and possibly replace dependencies:
-
-```bash
-pip install -e .
-pip install --force-reinstall -e .
-pip install dist/mate-*.whl
-pip install --force-reinstall dist/mate-*.whl
-```
-
-## Repository Layout
-
-| Path | Purpose |
-| --- | --- |
-| `mate/` | Core Python package and public APIs |
-| `wrappers/` | Compatibility wrapper packages for existing Python ecosystems |
-| `docs/` | Markdown docs and Sphinx sources |
-| `tests/` | Correctness and integration tests |
-| `benchmarks/` | Performance and benchmarking scripts |
+- If the checkout was cloned without `--recursive`, run `git submodule update --init --recursive`.
+- Do not let pip resolve and replace the MUSA PyTorch dependencies unless that
+  is intentional.
+- See [docs/mate_cli.md](docs/mate_cli.md) for CLI extras and local wheel
+  installation details.
+- See [docs/environment_variables.md](docs/environment_variables.md) for build
+  and runtime environment variables.
 
 ## MATE CLI
 
@@ -142,6 +89,8 @@ mate list-dumps mate_dumps/
 ```
 
 See [docs/mate_cli.md](docs/mate_cli.md) for full CLI documentation.
+See [docs/environment_variables.md](docs/environment_variables.md) for the
+complete environment variable reference.
 
 ## Wrappers
 
@@ -154,6 +103,16 @@ MATE uses the packages under `wrappers/` as a compatibility layer for CUDA-orien
 | `wrappers/FlashMLA` | `flash_mla` | `flash_mla` | FlashMLA-compatible MLA dense/sparse decode and sparse prefill APIs on top of MATE MLA operators on MUSA | [wrapper README](wrappers/FlashMLA/README.md) |
 | `wrappers/DeepGEMM` | `deep-gemm` | `deep_gemm` | DeepGEMM-compatible APIs on top of MATE GEMM operators on MUSA | [wrapper README](wrappers/DeepGEMM/README.md) |
 
+## Repository Layout
+
+| Path | Purpose |
+| --- | --- |
+| `mate/` | Core Python package and public APIs |
+| `wrappers/` | Compatibility wrapper packages for existing Python ecosystems |
+| `docs/` | Markdown docs and Sphinx sources |
+| `tests/` | Correctness and integration tests |
+| `benchmarks/` | Performance and benchmarking scripts |
+
 ## Build Documentation
 
 After installing `mate`, build the Sphinx docs with:
@@ -163,6 +122,16 @@ pip install sphinx furo
 cd docs
 make html
 ```
+
+## Quick Links
+
+- CLI documentation: [docs/mate_cli.md](docs/mate_cli.md)
+- Environment variables: [docs/environment_variables.md](docs/environment_variables.md)
+- FlashAttention-3 compatibility summary: [docs/flash_attention.md](docs/flash_attention.md)
+- FlashAttention-3 wrapper: [wrappers/flash-attention/README.md](wrappers/flash-attention/README.md)
+- SageAttention wrapper: [wrappers/SageAttention/README.md](wrappers/SageAttention/README.md)
+- FlashMLA wrapper: [wrappers/FlashMLA/README.md](wrappers/FlashMLA/README.md)
+- DeepGEMM wrapper: [wrappers/DeepGEMM/README.md](wrappers/DeepGEMM/README.md)
 
 ## Acknowledgement
 

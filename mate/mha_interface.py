@@ -822,25 +822,20 @@ def flash_attn_with_kvcache(
 
     rotary_cos: Optional[Tensor]
         Tensor with shape ``(seqlen_ro, rotary_dim / 2)``. If not None, we apply rotary embedding to k and q.
-        Only applicable if k and v are passed in. rotary_dim must be divisible by 16.
-
-        *Not supported now.*
+        Only applicable if k and v are passed in. ``rotary_dim`` must be ``<= headdim`` and divisible by 16.
+        ``rotary_cos`` must be on MUSA and have the same dtype as q.
     rotary_sin: Optional[Tensor]
-        Tensor with shape ``(seqlen_ro, rotary_dim / 2)``. Similar to rotary_cos.
-
-        *Not supported now.*
+        Tensor with shape ``(seqlen_ro, rotary_dim / 2)``. Similar to rotary_cos and must have the same shape and dtype.
     cache_seqlens: Union[int, Tensor]
         The sequence lengths of the KV cache, shape ``(batch_size)`` if it is tensor.
 
     cache_batch_idx: Optional[Tensor]
-        The indices used to index into the KV cache, shape ``(batch_size)``.
+        The int32 indices used to index into the KV cache, shape ``(batch_size,)``.
+        The tensor must be on MUSA and contiguous.
         If the indices are not distinct, and k and v are provided, the values updated in the cache might come from any of the duplicate indices.
-
-        *Not supported now.*
     cache_leftpad: Optional[Tensor]
-        The index that the KV cache starts. If None, assume 0.
-
-        *Not supported now.*
+        The int32 left padding offset where the KV cache starts for each batch, shape ``(batch_size,)``.
+        The tensor must be on MUSA and contiguous. If None, assume 0.
     page_table: Optional[Tensor]
         The page table tensor with shape ``(batch_size, max_num_blocks_per_seq)``
 
@@ -849,6 +844,9 @@ def flash_attn_with_kvcache(
 
     cu_seqlens_k_new: Optional[Tensor]
         The cumulative sequence lengths of the new KV, shape ``(batch_size + 1)``.
+
+    rotary_seqlens: Optional[Tensor]
+        Optional int32 tensor with shape ``(batch_size,)`` used as the rotary position length for each batch.
 
     softmax_scale: Optional[float]
         The scaling of QK^T before applying softmax. Default to 1 / sqrt(headdim).
@@ -865,11 +863,9 @@ def flash_attn_with_kvcache(
         ``logits = softcap * tanh(logits / softcap)`` before the softmax.
         0.0 (default) disables softcapping.
     rotary_interleaved: bool
-        If True, rotary embedding will combine dimensions 0 & 1, 2 & 3, etc. If False,
+        If True, rotary embedding uses GPT-J style and combines dimensions 0 & 1, 2 & 3, etc. If False,
         rotary embedding will combine dimensions 0 & rotary_dim / 2, 1 & rotary_dim / 2 + 1
         (i.e. GPT-NeoX style).
-
-        *Not supported now.*
     num_splits: int
         If > 1, split the key/value into this many chunks along the sequence.
         If num_splits == 1, we don't split the key/value. If num_splits == 0, we use a heuristic
