@@ -169,12 +169,12 @@ ffi::Tensor fp8_paged_mqa_logits(ffi::TensorView q,
 
   using Element = mutlass::float_e4m3_t;
 
-  auto stride_q   = make_stride(static_cast<int32_t>(q.stride(2)), _1{});
-  auto stride_k   = make_stride(static_cast<int32_t>(head_dim), _1{}, static_cast<int32_t>(kv_cache_stride));
-  auto stride_sfk = make_stride(_1{}, static_cast<int32_t>(kv_cache_stride / static_cast<int64_t>(sizeof(float))));
-  auto stride_w   = make_stride(_1{}, static_cast<int32_t>(weights.size(1) * next_n));
-  auto stride_block_table = make_stride(static_cast<int32_t>(block_table.stride(0)), _1{});
-  auto stride_logits      = make_stride(static_cast<int32_t>(logits.stride(0)), _1{});
+  auto stride_q           = make_stride(q.stride(2), _1{});
+  auto stride_k           = make_stride(head_dim, _1{}, kv_cache_stride);
+  auto stride_sfk         = make_stride(_1{}, kv_cache_stride / static_cast<int64_t>(sizeof(float)));
+  auto stride_w           = make_stride(_1{}, weights.size(1) * next_n);
+  auto stride_block_table = make_stride(block_table.stride(0), _1{});
+  auto stride_logits      = make_stride(logits.stride(0), _1{});
 
   auto* kv_cache_ptr = static_cast<Element const*>(fused_kv_cache.data_ptr());
   auto* kv_scale_ptr =
@@ -367,16 +367,16 @@ ffi::Tensor fp8_mqa_logits(ffi::TensorView q,
   ffi::Shape  out_strides{out_cols_padded, 1};
   ffi::Tensor out = out_pad.as_strided(out_shape, out_strides);
 
-  auto stride_q      = make_stride(static_cast<int32_t>(q.stride(1)), _1{});
+  auto stride_q      = make_stride(q.stride(1), _1{});
   using StrideQ      = decltype(stride_q);
-  auto stride_k_row  = static_cast<int32_t>(kv.stride(0));
-  auto stride_k      = make_stride(stride_k_row, _1{}, int32_t(kBlockKV) * stride_k_row);
+  auto stride_k_row  = kv.stride(0);
+  auto stride_k      = make_stride(stride_k_row, _1{}, kBlockKV * stride_k_row);
   using StrideK      = decltype(stride_k);
-  auto stride_sfk    = make_stride(_1{}, int32_t(kBlockKV) * static_cast<int32_t>(kv_scale.stride(0)));
+  auto stride_sfk    = make_stride(_1{}, kBlockKV * kv_scale.stride(0));
   using StrideSFK    = decltype(stride_sfk);
-  auto stride_w      = make_stride(_1{}, static_cast<int32_t>(num_heads * kBlockQ));
+  auto stride_w      = make_stride(_1{}, num_heads * kBlockQ);
   using StrideW      = decltype(stride_w);
-  auto stride_logits = make_stride(static_cast<int32_t>(out.stride(0)), _1{});
+  auto stride_logits = make_stride(out.stride(0), _1{});
   using StrideLogits = decltype(stride_logits);
 
   using Element = mutlass::float_e4m3_t;

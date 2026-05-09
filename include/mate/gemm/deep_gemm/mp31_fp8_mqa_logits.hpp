@@ -623,7 +623,7 @@ struct Mp31Fp8NonPagedMqaLogits {
       Tensor tKsK = thr_mma.partition_A(sK(make_coord(_, kv_group_idx), _, _));
       Tensor tKrK = thr_mma.make_fragment_A(tKsK);
 
-      const int64_t stride_row = static_cast<int64_t>(get<0>(params.stride_logits));
+      const auto stride_row = get<0>(params.stride_logits);
 
       while (true) {
         pipeline_q.consumer_wait(pipe_q_read);
@@ -702,6 +702,9 @@ struct Mp31Fp8NonPagedMqaLogits {
           for (int row_base = 0; row_base + (kBurst - 1) < kRows; row_base += kBurst) {
             MUTE_UNROLL
             for (int ni = 0; ni < kBlockQ; ++ni) {
+              const int q_row = q_block_base + ni;
+              if (q_row >= params.total_seq_q) continue;
+
               f4        accv     = f4{0.f, 0.f, 0.f, 0.f};
               const int col_base = ni * J;
 
@@ -729,8 +732,7 @@ struct Mp31Fp8NonPagedMqaLogits {
               accv    = bst4_mul_vv(sc, accv);
               f4 sum4 = warp_group_reduce_sum_f4<reduction_target>(accv);
 
-              const int q_row   = q_block_base + ni;
-              float*    out_row = params.ptr_logits + (int64_t)q_row * stride_row;
+              float* out_row = params.ptr_logits + q_row * stride_row;
 
               const int kv_base = kv_block_base + base_v_offset + row_base * kKVPack;
 

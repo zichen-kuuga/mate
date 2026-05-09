@@ -7,6 +7,7 @@
 #include <mutlass/gemm/collective/collective_builder.hpp>
 #include <mutlass/pipeline/mp31_pipeline.hpp>
 
+#include "../../attention/fmha/pipeline_ws.hpp"
 #include "../../common/mma_mp31_sqmma.hpp"
 
 namespace mutlass {
@@ -170,8 +171,8 @@ struct Mp31Tf32HcPrenormGemm {
   static constexpr uint32_t MinBlocksPerMultiprocessor = 1;
   static constexpr int      SmemAlignmentBytes         = 256;
 
-  using PipelineA         = mutlass::Mp31PipelineTmeAsync<kStages>;
-  using PipelineB         = mutlass::Mp31PipelineTmeAsync<kStages>;
+  using PipelineA         = mutlass::Mp31PipelineTmeAsyncWarpsepcialized<kStages>;
+  using PipelineB         = mutlass::Mp31PipelineTmeAsyncWarpsepcialized<kStages>;
   using PipelineState     = typename PipelineA::PipelineState;
   using PipelineSeq       = mutlass::OrderedSequenceBarrier<kStages, 2>;
   using PipelineSeqParams = typename PipelineSeq::Params;
@@ -324,8 +325,8 @@ struct Mp31Tf32HcPrenormGemm {
     Tensor mB        = params.tme_b.get_tme_tensor(make_shape(params.n, params.k));
     Tensor gB_full   = local_tile(mB, make_shape(Int<BlockN>{}, Int<BlockK>{}), make_coord(_, _));
 
-    PipelineState pipe_write_a = mutlass::make_producer_start_state<PipelineA>();
-    PipelineState pipe_write_b = mutlass::make_producer_start_state<PipelineB>();
+    PipelineState pipe_write_a;
+    PipelineState pipe_write_b;
     PipelineState pipe_read_a;
     PipelineState pipe_read_b;
 
@@ -336,6 +337,24 @@ struct Mp31Tf32HcPrenormGemm {
     PipelineSeq pipeline_seq(seq_params_global, kSeqBase);
 
     __syncthreads();
+
+    // consumers prime empty barriers before the first producer acquire.
+    if (is_sqrsum_squad || is_cast_squad) {
+      PipelineState pipe_empty_a;
+      MUTE_UNROLL
+      for (int i = 0; i < int(kStages); ++i) {
+        pipeline_a.consumer_release(pipe_empty_a);
+        ++pipe_empty_a;
+      }
+    }
+    if (is_gemm_squad) {
+      PipelineState pipe_empty_b;
+      MUTE_UNROLL
+      for (int i = 0; i < int(kStages); ++i) {
+        pipeline_b.consumer_release(pipe_empty_b);
+        ++pipe_empty_b;
+      }
+    }
 
     if (is_producer_squad) {
       if (is_tme_warp) {

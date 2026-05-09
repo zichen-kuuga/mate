@@ -471,8 +471,8 @@ def kv_cache_cast_to_fp8_for_nonpaged(kv: torch.Tensor, block_size: int = 64):
 
 
 def generate_cp_test_data(seq_len, seq_len_kv, device):
-    assert seq_len % 2 == 0
-    chunk_size = seq_len // 2
+    chunk_size0 = seq_len // 2
+    chunk_size1 = seq_len - chunk_size0
 
     ks = torch.zeros(seq_len, dtype=torch.int32, device=device)
     ke = torch.empty(seq_len, dtype=torch.int32, device=device)
@@ -480,15 +480,16 @@ def generate_cp_test_data(seq_len, seq_len_kv, device):
     base0 = seq_len_kv // 3
     base1 = (seq_len_kv * 2) // 3
 
-    t = torch.arange(chunk_size, dtype=torch.int32, device=device)
-    ke0 = base0 + t
-    ke1 = base1 + t
+    t0 = torch.arange(chunk_size0, dtype=torch.int32, device=device)
+    t1 = torch.arange(chunk_size1, dtype=torch.int32, device=device)
+    ke0 = base0 + t0
+    ke1 = base1 + t1
 
     ke0 = ke0.clamp(min=0, max=seq_len_kv)
     ke1 = ke1.clamp(min=0, max=seq_len_kv)
 
-    ke[:chunk_size] = ke0
-    ke[chunk_size:] = ke1
+    ke[:chunk_size0] = ke0
+    ke[chunk_size0:] = ke1
     return ks, ke
 
 
@@ -560,7 +561,7 @@ def ref_fp8_mqa_logits(
 
 
 @supported_musa_compute_capability([31])
-@pytest.mark.parametrize("seq_q", [2048, 4096])
+@pytest.mark.parametrize("seq_q", [2048, 2049, 4096])
 @pytest.mark.parametrize("compressed_logits", [True, False])
 @pytest.mark.parametrize(
     "seq_kv",
