@@ -14,8 +14,10 @@ Requirements:
 import os
 import sys
 import json
+import re
 import importlib
 from pathlib import Path
+from typing import Any
 
 import click
 
@@ -25,6 +27,20 @@ TVM_FFI_INSTALL_HINT = (
     "https://github.com/MooreThreads/tvm-ffi. Use a release tag "
     "containing 'musa' (for example v0.1.9.post2+musa.1); the upstream "
     "public build is not compatible with MATE."
+)
+WRAPPER_PACKAGES = (
+    {
+        "distribution": "flash_attn_3",
+        "module": "flash_attn_3",
+        "display": "flash_attn_3",
+    },
+    {
+        "distribution": "sageattention",
+        "module": "sageattention",
+        "display": "sageattention",
+    },
+    {"distribution": "flash_mla", "module": "flash_mla", "display": "flash_mla"},
+    {"distribution": "deep-gemm", "module": "deep_gemm", "display": "deep-gemm"},
 )
 
 
@@ -100,6 +116,150 @@ def _read_installed_package_version(package_name: str) -> str | None:
         return resolved if resolved else None
     except Exception:
         return None
+
+
+def _public_version(version: str) -> str:
+    try:
+        from packaging.version import Version
+
+        return Version(version).public
+    except Exception:
+        return version.split("+", 1)[0]
+
+
+def _short_commit(commit: str | None) -> str:
+    if not commit or commit == "unknown":
+        return "unknown"
+    return commit[:16]
+
+
+def _parse_build_meta(text: str) -> dict[str, str]:
+    values = {}
+    for name in ("__version__", "__git_version__"):
+        match = re.search(rf"(?m)^{name}\s*=\s*['\"]([^'\"]+)['\"]", text)
+        if match:
+            values[name] = match.group(1)
+    return values
+
+
+def _read_wrapper_build_meta_from_distribution(distribution, module_name: str):
+    try:
+        files = distribution.files or []
+    except Exception:
+        files = []
+
+    expected_path = f"{module_name}/_build_meta.py"
+    for file in files:
+        if file.as_posix() != expected_path:
+            continue
+        try:
+            return _parse_build_meta(
+                distribution.locate_file(file).read_text(encoding="utf-8")
+            )
+        except Exception:
+            return {}
+
+    try:
+        spec = importlib.util.find_spec(module_name)
+    except Exception:
+        spec = None
+    if not spec or not spec.submodule_search_locations:
+        return {}
+
+    build_meta_path = (
+        Path(next(iter(spec.submodule_search_locations))) / "_build_meta.py"
+    )
+    if not build_meta_path.exists():
+        return {}
+    try:
+        return _parse_build_meta(build_meta_path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _read_mate_requirement(distribution) -> tuple[str | None, str | None]:
+    try:
+        from packaging.requirements import Requirement
+        from packaging.utils import canonicalize_name
+    except Exception:
+        return None, None
+
+    for raw_requirement in distribution.requires or []:
+        try:
+            requirement = Requirement(raw_requirement)
+        except Exception:
+            continue
+        if canonicalize_name(requirement.name) == "mate":
+            return raw_requirement, str(requirement.specifier)
+    return None, None
+
+
+def _get_wrapper_package_statuses(expected_version: str, expected_git_version: str):
+    from importlib import metadata
+
+    statuses = []
+    for wrapper in WRAPPER_PACKAGES:
+        status: dict[str, Any] = {
+            **wrapper,
+            "installed": False,
+            "version": None,
+            "git_version": None,
+            "mate_requirement": None,
+            "errors": [],
+        }
+
+        try:
+            distribution = metadata.distribution(wrapper["distribution"])
+        except metadata.PackageNotFoundError:
+            statuses.append(status)
+            continue
+
+        status["installed"] = True
+        status["version"] = distribution.version
+        build_meta = _read_wrapper_build_meta_from_distribution(
+            distribution, wrapper["module"]
+        )
+        status["git_version"] = build_meta.get("__git_version__")
+        status["build_meta_version"] = build_meta.get("__version__")
+        mate_requirement, mate_specifier = _read_mate_requirement(distribution)
+        status["mate_requirement"] = mate_requirement
+
+        if status["version"] != expected_version:
+            status["errors"].append(
+                f"version {status['version']} does not match MATE {expected_version}"
+            )
+
+        if (
+            status["build_meta_version"]
+            and status["build_meta_version"] != status["version"]
+        ):
+            status["errors"].append(
+                "build metadata version "
+                f"{status['build_meta_version']} does not match package metadata "
+                f"{status['version']}"
+            )
+
+        expected_specifier = f"=={expected_version}"
+        if mate_specifier != expected_specifier:
+            status["errors"].append(
+                f"dependency on mate is {mate_requirement or 'missing'}, "
+                f"expected mate{expected_specifier}"
+            )
+
+        if not expected_git_version or expected_git_version == "unknown":
+            status["errors"].append("MATE commit metadata is unavailable")
+        elif not status["git_version"] or status["git_version"] == "unknown":
+            status["errors"].append("wrapper commit metadata is unavailable")
+        elif status["git_version"] != expected_git_version:
+            status["errors"].append(
+                "wrapper commit "
+                f"{_short_commit(status['git_version'])} does not match MATE "
+                f"{_short_commit(expected_git_version)}"
+            )
+
+        statuses.append(status)
+
+    return statuses
 
 
 def _read_tvm_ffi_module_version() -> str | None:
@@ -887,6 +1047,41 @@ def check_cmd():
             click.secho("✓ AOT libraries found", fg="green")
         else:
             warnings.append("AOT libraries not found (JIT mode only)")
+
+        print_header("Wrapper Packages")
+        expected_wrapper_version = _public_version(mate.__version__)
+        wrapper_statuses = _get_wrapper_package_statuses(
+            expected_wrapper_version, __git_version__
+        )
+        for status in wrapper_statuses:
+            display = status["display"]
+            if not status["installed"]:
+                click.secho(f"⚠ {display} not installed", fg="yellow")
+                warnings.append(f"{display} wrapper not installed")
+                continue
+
+            if status["errors"]:
+                click.secho(f"✗ {display} mismatch", fg="red", bold=True)
+                click.secho(f"  Version: {status['version']}", fg="cyan")
+                click.secho(
+                    f"  Expected MATE version: {expected_wrapper_version}", fg="cyan"
+                )
+                click.secho(
+                    f"  Wrapper commit: {_short_commit(status['git_version'])}",
+                    fg="cyan",
+                )
+                click.secho(
+                    f"  MATE commit: {_short_commit(__git_version__)}",
+                    fg="cyan",
+                )
+                for error in status["errors"]:
+                    errors.append(f"{display}: {error}")
+                    click.secho(f"  - {error}", fg="red")
+                continue
+
+            click.secho(f"✓ {display} matches MATE", fg="green")
+            click.secho(f"  Version: {status['version']}", fg="cyan")
+            click.secho(f"  Commit: {_short_commit(status['git_version'])}", fg="cyan")
 
     except ImportError as exc:
         errors.append(f"MATE import failed: {exc}")

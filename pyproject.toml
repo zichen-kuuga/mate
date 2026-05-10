@@ -53,6 +53,11 @@ show_error_context = true
 follow_imports = "skip"
 ignore_errors = false
 strict_optional = false
+exclude = [
+    "wrappers/",
+    "3rdparty/",
+    "build/",
+]
 
 [tool.ruff.lint]
 ignore = [
