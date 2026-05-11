@@ -343,6 +343,8 @@ ffi::Tensor fp8_mqa_logits(ffi::TensorView q,
   TVM_FFI_ICHECK(q.stride(-1) == 1) << "q must be contiguous at the last dimension";
   TVM_FFI_ICHECK(q.stride(1) == head_dim && q.stride(0) == num_heads * head_dim)
       << "q must be laid out as contiguous [seq_len, num_heads, head_dim]";
+  TVM_FFI_ICHECK(weights.stride(1) == 1 && weights.stride(0) == num_heads)
+      << "weights must be laid out as contiguous [seq_len, num_heads]";
   TVM_FFI_ICHECK(kv.stride(-1) == 1) << "kv must be contiguous at the last dimension";
   TVM_FFI_ICHECK(kv_scale.numel() == seq_len_kv) << "kv_scale.numel() must match kv.shape[0]";
 
@@ -367,14 +369,15 @@ ffi::Tensor fp8_mqa_logits(ffi::TensorView q,
   ffi::Shape  out_strides{out_cols_padded, 1};
   ffi::Tensor out = out_pad.as_strided(out_shape, out_strides);
 
-  auto stride_q      = make_stride(q.stride(1), _1{});
-  using StrideQ      = decltype(stride_q);
-  auto stride_k_row  = kv.stride(0);
-  auto stride_k      = make_stride(stride_k_row, _1{}, kBlockKV * stride_k_row);
-  using StrideK      = decltype(stride_k);
-  auto stride_sfk    = make_stride(_1{}, kBlockKV * kv_scale.stride(0));
-  using StrideSFK    = decltype(stride_sfk);
-  auto stride_w      = make_stride(_1{}, num_heads * kBlockQ);
+  auto stride_q   = make_stride(q.stride(1), _1{});
+  using StrideQ   = decltype(stride_q);
+  auto stride_k   = make_stride(kv.stride(0), _1{});
+  using StrideK   = decltype(stride_k);
+  auto stride_sfk = make_stride(kv_scale.stride(0), _0{});
+  using StrideSFK = decltype(stride_sfk);
+  // Weights are merged from [seq_len, num_heads] to [seq_len * num_heads, 1] for TME.
+  // The merged head dimension is contiguous; the q-block stride still comes from the real row stride.
+  auto stride_w      = make_stride(_1{}, int64_t(seq_len) * num_heads);
   using StrideW      = decltype(stride_w);
   auto stride_logits = make_stride(out.stride(0), _1{});
   using StrideLogits = decltype(stride_logits);

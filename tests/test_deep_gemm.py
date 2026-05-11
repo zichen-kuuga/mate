@@ -561,11 +561,11 @@ def ref_fp8_mqa_logits(
 
 
 @supported_musa_compute_capability([31])
-@pytest.mark.parametrize("seq_q", [2048, 2049, 4096])
+@pytest.mark.parametrize("seq_q", [613, 2049, 3889])
 @pytest.mark.parametrize("compressed_logits", [True, False])
 @pytest.mark.parametrize(
     "seq_kv",
-    [4000, 8192],
+    [4001, 4096],
 )
 @pytest.mark.parametrize("disable_cp", [False, True])
 def test_mqa_logits(seq_q, seq_kv, compressed_logits, disable_cp):
