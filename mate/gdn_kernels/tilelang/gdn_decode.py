@@ -6,7 +6,6 @@ by ``mate.gdn_decode``.
 """
 
 import functools
-import os
 
 import tilelang
 import tilelang.language as T
@@ -17,9 +16,6 @@ from tvm import tir
 __all__ = ["run_gated_delta_rule_decode_vk_fp32"]
 
 _LOG2E = 1.4426950408889634
-_DEFAULT_V_TILE = 4
-_DEFAULT_NUM_BLOCKS_PER_STATE = 8
-_DEFAULT_STAGE = 1
 _SOFTPLUS_BETA = 1.0
 _SOFTPLUS_THRESHOLD = 20.0
 _KERNEL_THREADS = 128
@@ -37,31 +33,6 @@ def _exp2_f32(value):
     return T.exp2(value * _LOG2E)
 
 
-def _parse_positive_int_env(name: str) -> int | None:
-    raw = os.environ.get(name)
-    if raw is None or raw == "":
-        return None
-    value = int(raw)
-    if value <= 0:
-        raise ValueError(f"{name} must be a positive integer, got {raw!r}.")
-    return value
-
-
-def _resolve_kernel_config_from_env() -> dict | None:
-    v_tile = _parse_positive_int_env("GDN_TL_V_TILE")
-    num_blocks_per_state = _parse_positive_int_env("GDN_TL_NUM_BLOCKS_PER_STATE")
-    stage = _parse_positive_int_env("GDN_TL_STAGE")
-
-    config = {}
-    if v_tile is not None:
-        config["v_tile"] = v_tile
-    if num_blocks_per_state is not None:
-        config["num_blocks_per_state"] = num_blocks_per_state
-    if stage is not None:
-        config["stage"] = stage
-    return config or None
-
-
 def _make_kernel_config(v_tile: int, stage: int, num_blocks_per_state: int) -> dict:
     return {
         "v_tile": v_tile,
@@ -76,13 +47,6 @@ def _resolve_autotuned_kernel_config(batch: int) -> dict:
             return _make_kernel_config(*config)
     config = _AUTO_TUNED_LARGE_BATCH_CONFIG
     return _make_kernel_config(*config)
-
-
-def _resolve_kernel_config(batch: int) -> dict:
-    env_config = _resolve_kernel_config_from_env()
-    if env_config is not None:
-        return env_config
-    return _resolve_autotuned_kernel_config(batch)
 
 
 def _build_decode_fp32_vk_kernel_factory(
@@ -338,7 +302,7 @@ def _build_decode_fp32_vk_kernel_factory(
                             disable_tma=False,
                         )
                         tir.call_extern("void", "__musa_tme_store_commit")
-                        # TME.IDF.L2 only fences the issuing warp; sync before reusing smem.
+                        # Tma arrive only fences the issuing warp; sync before reusing smem.
                         T.sync_threads()
 
                     T.mbarrier_wait_parity(mbarrier=mbars[stage_idx_var], parity=parity)
@@ -471,7 +435,7 @@ def run_gated_delta_rule_decode_vk_fp32(
     """
     B, _, Hq, K = q.shape
     _, _, HV, V = v.shape
-    kernel_config = _resolve_kernel_config(B)
+    kernel_config = _resolve_autotuned_kernel_config(B)
 
     q_arg = q.squeeze(1)
     k_arg = k.squeeze(1)
@@ -494,11 +458,9 @@ def run_gated_delta_rule_decode_vk_fp32(
         dt_bias_dtype=dt_bias_dtype,
         output_dtype=output_dtype,
         use_qk_l2norm=bool(use_qk_l2norm),
-        v_tile=kernel_config.get("v_tile", _DEFAULT_V_TILE),
-        num_blocks_per_state=kernel_config.get(
-            "num_blocks_per_state", _DEFAULT_NUM_BLOCKS_PER_STATE
-        ),
-        stage=kernel_config.get("stage", _DEFAULT_STAGE),
+        v_tile=kernel_config["v_tile"],
+        num_blocks_per_state=kernel_config["num_blocks_per_state"],
+        stage=kernel_config["stage"],
     )
 
     kernel_fn(

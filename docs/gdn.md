@@ -11,7 +11,7 @@ This page summarizes the current GDN support surface in MATE.
 | `VK` | `bfloat16` | `1..4` | ❌ Not supported | BF16 state backend is not implemented yet |
 | `VK` | `bfloat16` | `> 4` | ❌ Not supported | MTP path is not implemented yet |
 | `VK` | `float32` | `1` | ✅ Supported | Current active decode path |
-| `VK` | `float32` | `> 1` | ❌ Not supported | FP32 MTP backend is not implemented yet |
+| `VK` | `float32` | `> 1` | ✅ Supported | TileLang MTP path, currently K=V=128 |
 | `KV` | `float32` | `1` | ❌ Not supported | KV backend is not implemented yet |
 | `KV` | anything else | any | ❌ Not supported | Unsupported combination |
 
@@ -20,7 +20,9 @@ This page summarizes the current GDN support surface in MATE.
 Current MATE decode support is intentionally narrow:
 
 - API: `mate.gated_delta_rule_decode(...)`
-- Supported combination: `state_layout="VK"`, `state.dtype=float32`, `T=1`
+- Supported combinations:
+  - `state_layout="VK"`, `state.dtype=float32`, `T=1`
+  - `state_layout="VK"`, `state.dtype=float32`, `T>1`, `K=V=128`
 - Backend: TileLang
 - State update: in place
 
@@ -28,12 +30,12 @@ Current MATE decode support is intentionally narrow:
 
 | Item | MATE |
 | --- | --- |
-| `state_indices` | ❌ Not supported |
+| `state_indices` | ✅ Supported on FP32 MTP; negative entries are padding |
 | BF16 state backend | ❌ Not supported |
 | KV backend | ❌ Not supported |
-| MTP (`T > 1`) | ❌ Not supported |
-| `intermediate_states_buffer` | ❌ Not supported |
-| `disable_state_update` | ❌ Not supported |
+| MTP (`T > 1`) | ✅ Supported for VK float32 state with K=V=128 |
+| `intermediate_states_buffer` | ✅ Supported on FP32 MTP |
+| `disable_state_update` | ✅ Supported on FP32 MTP |
 
 ### Input Contract on the Active Path
 
