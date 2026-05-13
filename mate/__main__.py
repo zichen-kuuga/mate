@@ -43,6 +43,8 @@ WRAPPER_PACKAGES = (
     {"distribution": "deep-gemm", "module": "deep_gemm", "display": "deep-gemm"},
 )
 
+_DEV_SUFFIX_RE = re.compile(r"\.dev\d+$")
+
 
 # Version - try multiple sources
 def _load_build_meta():
@@ -127,6 +129,10 @@ def _public_version(version: str) -> str:
         return version.split("+", 1)[0]
 
 
+def _wrapper_compat_version(version: str) -> str:
+    return _DEV_SUFFIX_RE.sub("", _public_version(version))
+
+
 def _short_commit(commit: str | None) -> str:
     if not commit or commit == "unknown":
         return "unknown"
@@ -177,6 +183,17 @@ def _read_wrapper_build_meta_from_distribution(distribution, module_name: str):
         return {}
 
 
+def _extract_exact_requirement_pin(requirement_specifier) -> str | None:
+    specifiers = list(requirement_specifier)
+    if len(specifiers) != 1:
+        return None
+
+    specifier = specifiers[0]
+    if specifier.operator != "==" or specifier.version.endswith(".*"):
+        return None
+    return specifier.version
+
+
 def _read_mate_requirement(distribution) -> tuple[str | None, str | None]:
     try:
         from packaging.requirements import Requirement
@@ -190,13 +207,16 @@ def _read_mate_requirement(distribution) -> tuple[str | None, str | None]:
         except Exception:
             continue
         if canonicalize_name(requirement.name) == "mate":
-            return raw_requirement, str(requirement.specifier)
+            return raw_requirement, _extract_exact_requirement_pin(
+                requirement.specifier
+            )
     return None, None
 
 
 def _get_wrapper_package_statuses(expected_version: str, expected_git_version: str):
     from importlib import metadata
 
+    expected_wrapper_version = _wrapper_compat_version(expected_version)
     statuses = []
     for wrapper in WRAPPER_PACKAGES:
         status: dict[str, Any] = {
@@ -221,12 +241,17 @@ def _get_wrapper_package_statuses(expected_version: str, expected_git_version: s
         )
         status["git_version"] = build_meta.get("__git_version__")
         status["build_meta_version"] = build_meta.get("__version__")
-        mate_requirement, mate_specifier = _read_mate_requirement(distribution)
+        mate_requirement, mate_exact_version = _read_mate_requirement(distribution)
         status["mate_requirement"] = mate_requirement
 
-        if status["version"] != expected_version:
+        wrapper_compat_version = (
+            _wrapper_compat_version(status["version"]) if status["version"] else None
+        )
+        if wrapper_compat_version != expected_wrapper_version:
             status["errors"].append(
-                f"version {status['version']} does not match MATE {expected_version}"
+                "version "
+                f"{status['version']} does not match MATE-compatible version "
+                f"{expected_wrapper_version} (ignoring dev suffix)"
             )
 
         if (
@@ -239,11 +264,16 @@ def _get_wrapper_package_statuses(expected_version: str, expected_git_version: s
                 f"{status['version']}"
             )
 
-        expected_specifier = f"=={expected_version}"
-        if mate_specifier != expected_specifier:
+        expected_specifier = f"=={expected_wrapper_version}"
+        if not mate_exact_version:
             status["errors"].append(
                 f"dependency on mate is {mate_requirement or 'missing'}, "
-                f"expected mate{expected_specifier}"
+                f"expected an exact mate{expected_specifier} pin"
+            )
+        elif _wrapper_compat_version(mate_exact_version) != expected_wrapper_version:
+            status["errors"].append(
+                f"dependency on mate is {mate_requirement}, expected mate-compatible "
+                f"version {expected_wrapper_version} (ignoring dev suffix)"
             )
 
         if not expected_git_version or expected_git_version == "unknown":
@@ -1049,9 +1079,9 @@ def check_cmd():
             warnings.append("AOT libraries not found (JIT mode only)")
 
         print_header("Wrapper Packages")
-        expected_wrapper_version = _public_version(mate.__version__)
+        expected_wrapper_version = _wrapper_compat_version(mate.__version__)
         wrapper_statuses = _get_wrapper_package_statuses(
-            expected_wrapper_version, __git_version__
+            mate.__version__, __git_version__
         )
         for status in wrapper_statuses:
             display = status["display"]
@@ -1064,7 +1094,9 @@ def check_cmd():
                 click.secho(f"✗ {display} mismatch", fg="red", bold=True)
                 click.secho(f"  Version: {status['version']}", fg="cyan")
                 click.secho(
-                    f"  Expected MATE version: {expected_wrapper_version}", fg="cyan"
+                    "  Expected MATE-compatible version: "
+                    f"{expected_wrapper_version} (dev suffix ignored)",
+                    fg="cyan",
                 )
                 click.secho(
                     f"  Wrapper commit: {_short_commit(status['git_version'])}",
