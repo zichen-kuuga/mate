@@ -78,3 +78,8 @@ host C++ compiler and `MAX_JOBS` for ninja parallelism.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `MATE_DRY_RUN` | `0` | Internal test/diagnostic mode used by MATE tests; not intended as a normal user runtime setting |
+| `MATE_PYTEST_SHARD_TOTAL` | `1` | Number of shards to dispatch all the tests to |
+| `MATE_PYTEST_SHARD_INDEX` | `0` | Index of current shard |
+| `MATE_PYTEST_SHARD_MODE` | `file` | Shard dispatch mode. Currently, only `file` mode is supported |
+
+When `MATE_PYTEST_SHARD_TOTAL > 1`, `test_fmha.py` tests will dominate the last shard.

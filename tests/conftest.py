@@ -3,8 +3,11 @@ from __future__ import annotations
 from functools import cache
 import warnings
 
+import os
+import hashlib
 import pytest
 import torch
+from pathlib import Path
 
 from mate.execution_context import MateDryRunComplete
 from mate.testing.arch import MUSA_ARCH_CHECKER_ATTR, MUSA_ARCH_REQUIREMENT_ATTR
@@ -143,3 +146,54 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]):
         report.longrepr = ("", 0, "Skipped: MUSA out of memory")
 
     return report
+
+
+def _get_shard_config():
+    shard_total = int(os.environ.get("MATE_PYTEST_SHARD_TOTAL", "1"))
+    shard_index = int(os.environ.get("MATE_PYTEST_SHARD_INDEX", "0"))
+    mode = os.environ.get("MATE_PYTEST_SHARD_MODE", "file")
+
+    if shard_total < 1:
+        raise pytest.UsageError(
+            f"MATE_PYTEST_SHARD_TOTAL must be >= 1, got {shard_total}"
+        )
+    if shard_index < 0 or shard_index >= shard_total:
+        raise pytest.UsageError(
+            f"PYTEST_SHARD_INDEX must be in the range [0, {shard_total}), got {shard_index}"
+        )
+    if mode not in ("file", "item"):
+        raise pytest.UsageError(
+            f"MATE_PYTEST_SHARD_MODE must be either 'file' or 'item', got {mode}"
+        )
+
+    return shard_total, shard_index, mode
+
+
+def _stable_shard_id(key: Path, total: int) -> int:
+    if "test_fmha.py" in key.name:
+        return total - 1  # FA3 tests always at the end in file mode
+
+    if total == 1:
+        return 0
+
+    digest = hashlib.blake2b(key.as_posix().encode(), digest_size=8).digest()
+    return int.from_bytes(digest, "big") % (total - 1)
+
+
+def pytest_ignore_collect(collection_path, config):
+    total, index, mode = _get_shard_config()
+
+    # NOTE: Only support file now.
+    if total == 1 or mode != "file":
+        return None
+
+    path = Path(collection_path)
+    if not path.name.startswith("test_") or path.suffix != ".py":
+        return None
+
+    try:
+        key = path.relative_to(config.rootpath)
+    except ValueError:
+        key = path
+
+    return _stable_shard_id(key, total) != index
