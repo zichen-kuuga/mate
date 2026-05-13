@@ -242,6 +242,54 @@ def test_groupwise_fp8_scaled_gemm(
 
 
 @supported_musa_compute_capability([31])
+@pytest.mark.parametrize("out_dtype", [torch.bfloat16, torch.half])
+@pytest.mark.parametrize("out_dtype_arg", [None, torch.float8_e4m3fn])
+def test_groupwise_fp8_scaled_gemm_uses_provided_out_dtype(out_dtype, out_dtype_arg):
+    m = n = k = 128
+    scale_major = "K"
+    scale_granularity_mnk = (1, 128, 128)
+
+    a = torch.rand((m, k), device="musa", dtype=torch.float)
+    b = torch.rand((n, k), device="musa", dtype=torch.float)
+
+    fp8_a, scale_a = group_quantize_fp8(
+        a,
+        (m, 1),
+        (1, 128),
+        torch.float8_e4m3fn,
+        scale_major,
+    )
+    fp8_b, scale_b = group_quantize_fp8(
+        b,
+        (1, 1),
+        (128, 128),
+        torch.float8_e4m3fn,
+        scale_major,
+    )
+
+    out = torch.empty((m, n), device="musa", dtype=out_dtype)
+    ref_d = torch.matmul(
+        group_dequantize_fp8(fp8_a, scale_a, scale_major),
+        group_dequantize_fp8(fp8_b, scale_b, scale_major).t(),
+    )
+
+    result = mate.gemm.gemm_fp8_nt_groupwise(
+        fp8_a,
+        fp8_b,
+        scale_a,
+        scale_b,
+        scale_major,
+        1,
+        scale_granularity_mnk,
+        out,
+        out_dtype_arg,
+    )
+
+    assert result is out
+    torch.testing.assert_close(out.to(torch.float), ref_d, rtol=5e-3, atol=5e-3)
+
+
+@supported_musa_compute_capability([31])
 @pytest.mark.parametrize("m", [128, 4096])
 @pytest.mark.parametrize("n", [128, 4096])
 @pytest.mark.parametrize("k", [128, 4096])

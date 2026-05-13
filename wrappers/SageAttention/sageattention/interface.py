@@ -338,7 +338,10 @@ def sageattn_qk_int8_pv_fp8_cuda_sm90(
     ``qk_quant_dtype`` selects whether QK is quantized to ``int8`` or ``fp8``.
     ``quant_recipe`` describes the quantization granularity. Only
     ``qk_quant_gran='per_thread'`` is supported as the default granularity
-    shortcut.
+    shortcut. If ``fp8_output=True``, returns ``(out_fp8, out_scale)`` or
+    ``(out_fp8, out_scale, lse)`` when ``return_lse=True``. The ``out_scale``
+    tensor uses dtype ``torch.float32`` and follows the requested public tensor
+    layout.
     """
     del pv_accum_dtype, kwargs
     resolved_quant_recipe = _resolve_quant_recipe(
@@ -439,7 +442,10 @@ def sageattn(
     By default this forwards to ``sageattn_qk_int8_pv_fp8_cuda_sm90`` with the
     thread recipe ``(128, 16, -1, 1)`` and ``qk_quant_dtype="int8"``.
     ``quant_recipe`` controls quantization granularity, while
-    ``qk_quant_dtype`` controls whether QK is quantized to INT8 or FP8.
+    ``qk_quant_dtype`` controls whether QK is quantized to INT8 or FP8. If
+    ``fp8_output=True``, returns ``(out_fp8, out_scale)`` or
+    ``(out_fp8, out_scale, lse)`` when ``return_lse=True``. Without FP8 output,
+    returns ``out`` or ``(out, lse)``.
     """
     return sageattn_qk_int8_pv_fp8_cuda_sm90(
         q=q,

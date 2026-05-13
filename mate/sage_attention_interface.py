@@ -149,18 +149,27 @@ def sage_attn_quantized(
     return_lse : bool, optional
         Whether to also return the log-sum-exp tensor produced by the kernel.
         Default is ``False``.
+    fp8_output : bool, optional
+        Whether to quantize the attention output to FP8. If ``False``, the
+        output tensor uses ``torch.bfloat16``. If ``True``, the output tensor
+        uses the same FP8 dtype as ``v`` and the function also returns an
+        ``out_scale`` tensor with shape ``(batch, seqlen_q, num_q_heads, 1)``
+        and dtype ``torch.float32``.
     backend : str, optional
         Backend selector. Only ``"mubin"`` is supported for this low-level
         quantized path.
 
     Returns
     -------
-    Union[Tensor, Tuple[Tensor, Tensor]]
-        If ``return_lse`` is ``False``, returns the attention output with shape
-        ``(batch, seqlen_q, num_q_heads, head_dim_v)`` and dtype ``bfloat16``.
-
-        If ``return_lse`` is ``True``, also returns an ``lse`` tensor with shape
-        ``(batch, num_q_heads, seqlen_q)`` and dtype ``float32``.
+    Union[Tensor, Tuple[Tensor, Tensor], Tuple[Tensor, Tensor, Tensor]]
+        The output tensor has shape
+        ``(batch, seqlen_q, num_q_heads, head_dim_v)``. When
+        ``fp8_output=False``, returns ``out`` or ``(out, lse)`` depending on
+        ``return_lse``, where ``out`` has dtype ``torch.bfloat16``. When
+        ``fp8_output=True``, returns ``(out_fp8, out_scale)`` or
+        ``(out_fp8, out_scale, lse)``, where ``out_fp8.dtype == v.dtype`` and
+        ``out_scale.dtype == torch.float32``. The ``lse`` tensor has shape
+        ``(batch, num_q_heads, seqlen_q)`` and dtype ``torch.float32``.
     """
     resolved_quant_recipe = quant_recipe or _DEFAULT_DENSE_RECIPE
     if backend != "mubin":
@@ -292,18 +301,28 @@ def sage_attn_quantized_with_kvcache(
     return_lse : bool, optional
         Whether to also return the log-sum-exp tensor produced by the kernel.
         Default is ``False``.
+    fp8_output : bool, optional
+        Whether to quantize the attention output to FP8. If ``False``, the
+        output tensor uses ``torch.bfloat16``. If ``True``, the output tensor
+        uses the same FP8 dtype as ``v_cache`` and the function also returns an
+        ``out_scale`` tensor with shape ``(batch, seqlen_q, num_q_heads, 1)``
+        and dtype ``torch.float32``.
     backend : str, optional
         Backend selector. Only ``"mubin"`` is supported for this low-level
         quantized path.
 
     Returns
     -------
-    Union[Tensor, Tuple[Tensor, Tensor]]
-        If ``return_lse`` is ``False``, returns the attention output with shape
-        ``(batch, seqlen_q, num_q_heads, head_dim_v)`` and dtype ``bfloat16``.
-
-        If ``return_lse`` is ``True``, also returns an ``lse`` tensor with shape
-        ``(batch, num_q_heads, seqlen_q)`` and dtype ``float32``.
+    Union[Tensor, Tuple[Tensor, Tensor], Tuple[Tensor, Tensor, Tensor]]
+        The output tensor has shape
+        ``(batch, seqlen_q, num_q_heads, head_dim_v)``. When
+        ``fp8_output=False``, returns ``out`` or ``(out, lse)`` depending on
+        ``return_lse``, where ``out`` has dtype ``torch.bfloat16``. When
+        ``fp8_output=True``, returns ``(out_fp8, out_scale)`` or
+        ``(out_fp8, out_scale, lse)``, where
+        ``out_fp8.dtype == v_cache.dtype`` and
+        ``out_scale.dtype == torch.float32``. The ``lse`` tensor has shape
+        ``(batch, num_q_heads, seqlen_q)`` and dtype ``torch.float32``.
     """
     resolved_quant_recipe = quant_recipe or _DEFAULT_DENSE_RECIPE
     if backend != "mubin":
