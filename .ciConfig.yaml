@@ -1,6 +1,7 @@
 builds:
   - job: "build.mate"
     name: "jenkins/build_mate_ph1"
+    buildAfterMerged: "true"
     parameters:
         linuxDdkPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/musa_Ubuntu_amd64.deb"
         musaToolkitsPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/newest/master/musa_toolkits_install_full.tar.gz"
