@@ -148,7 +148,7 @@ def blockwise_gdn_prefill_reference(
     cu_seqlens = exclusive_cumsum(seq_lens)
     for seq_idx, seq_start in enumerate(cu_seqlens[:-1]):
         seq_end = cu_seqlens[seq_idx + 1]
-        state = initial_state[seq_idx].to(torch.float32).clone()
+        state = torch.transpose(initial_state[seq_idx].to(torch.float32).clone(), 1, 2)
 
         for left in range(seq_start, seq_end, chunk_size):
             right = min(left + chunk_size, seq_end)
@@ -188,7 +188,7 @@ def blockwise_gdn_prefill_reference(
 
             state = next_state
 
-        final_state[seq_idx] = state
+        final_state[seq_idx] = torch.transpose(state, 1, 2)
 
     return output, final_state
 

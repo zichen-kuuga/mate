@@ -354,8 +354,8 @@ def tilelang_fused_chunk_gdn_prefill(
             with T.ws(2, 3, 4, 5):
                 # Initialize S
                 if use_initial_state:
-                    for j_k, j_v in T.Parallel(DK, DV):
-                        h_fragment[j_k, j_v] = h0[bb, bh, j_k, inv_perm_dv(j_v)]
+                    for j_k, j_v in T.Parallel(DV, DK):
+                        h_fragment[j_k, j_v] = h0[bb, bh, inv_perm_dv(j_v), j_k]
                 else:
                     for j_k, j_v in T.Parallel(DK, DV):
                         h_fragment[j_k, j_v] = 0.0
@@ -414,7 +414,7 @@ def tilelang_fused_chunk_gdn_prefill(
                         g_fragment[j_s, j_t] = T.exp2(g_fragment[j_s, j_t] * 1.442695)
                     for j_s, j_t in T.Parallel(block_S, block_S):
                         g_fragment[j_s, j_t] = T.if_then_else(
-                            j_s >= j_t,
+                            j_s >= j_t and j_s < valid_seqs,
                             g_fragment[j_s, j_t],
                             0.0,
                         )
@@ -477,8 +477,8 @@ def tilelang_fused_chunk_gdn_prefill(
                     T.barrier_arrive(vd_is_free)
                 # Store final S
                 if store_final_state:
-                    for j_k, j_v in T.Parallel(DK, DV):
-                        ht[bb, bh, j_k, inv_perm_dv(j_v)] = h_fragment[j_k, j_v]
+                    for j_k, j_v in T.Parallel(DV, DK):
+                        ht[bb, bh, inv_perm_dv(j_v), j_k] = h_fragment[j_k, j_v]
 
             with T.ws(6):
                 if tx < 800:
