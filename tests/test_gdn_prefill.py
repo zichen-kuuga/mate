@@ -94,7 +94,9 @@ def gen_gates(
     num_heads: int,
     device: torch.device,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    g = (-0.02 * torch.rand(total_seq_len, num_heads, device=device)).to(torch.float32)
+    g = torch.exp(
+        -0.02 * torch.rand(total_seq_len, num_heads, device=device, dtype=torch.float32)
+    )
     beta = torch.sigmoid(
         torch.randn(total_seq_len, num_heads, device=device, dtype=torch.float32)
     )
@@ -153,7 +155,7 @@ def blockwise_gdn_prefill_reference(
             q_blk = q[left:right].to(torch.float32)
             k_blk = k[left:right].to(torch.float32)
             v_blk = v[left:right].to(torch.float32)
-            g_blk = torch.cumsum(g[left:right].to(torch.float32), dim=0)
+            g_blk = torch.cumsum(torch.log(g[left:right].to(torch.float32)), dim=0)
             beta_blk = beta[left:right].to(torch.float32)
 
             next_state = torch.empty_like(state)
@@ -213,14 +215,7 @@ def _to_kernel_inputs(
         cu_seqlens = torch.tensor(
             exclusive_cumsum(seq_lens), device=device, dtype=torch.int32
         )
-        return (
-            q.unsqueeze(0),
-            k.unsqueeze(0),
-            v.unsqueeze(0),
-            g.unsqueeze(0),
-            beta.unsqueeze(0),
-            cu_seqlens,
-        )
+        return q, k, v, g, beta, cu_seqlens
 
     assert len(set(seq_lens)) == 1
     batch_size = len(seq_lens)
@@ -242,7 +237,7 @@ def _reference_output_for_kernel_shape(
     varlen: bool,
 ) -> torch.Tensor:
     if varlen:
-        return output.unsqueeze(0)
+        return output
     batch_size = len(seq_lens)
     num_tokens = seq_lens[0]
     return output.reshape(batch_size, num_tokens, output.shape[1], output.shape[2])
@@ -417,27 +412,25 @@ def _test_chunked_prefill(
         scale=scale,
     )
 
-    actual_o = _concat_varlen_segments(
-        actual_o1.squeeze(0), seq_lens1, actual_o2.squeeze(0), seq_lens2
-    )
+    actual_o = _concat_varlen_segments(actual_o1, seq_lens1, actual_o2, seq_lens2)
     _assert_close(actual_o, ref_o, dtype=dtype, is_output=True)
     _assert_close(state2, ref_state, dtype=dtype, is_output=False)
 
 
 PREFILL_CASES = [
-    # pytest.param([64], 1, 1, "auto", False, False, 0, id="full-64-h1-zero"),
+    pytest.param([64], 1, 1, "auto", False, False, 0, id="full-64-h1-zero"),
     pytest.param([128, 128], 2, 2, 1.0, True, False, 1, id="batch2-128-h2-init"),
-    # pytest.param([128], 1, 2, "auto", True, False, 2, id="gva-full-128-init"),
+    pytest.param([128], 1, 2, "auto", True, False, 2, id="gva-full-128-init"),
 ]
 
 VARLEN_PREFILL_CASES = [
-    # pytest.param([31], 1, 1, "auto", False, 3, id="varlen-tail-31-h1-zero"),
-    # pytest.param([64, 128], 2, 2, 1.0, True, 4, id="varlen-64-128-h2-init"),
+    pytest.param([31], 1, 1, "auto", False, 3, id="varlen-tail-31-h1-zero"),
+    pytest.param([64, 128], 2, 2, 1.0, True, 4, id="varlen-64-128-h2-init"),
     pytest.param([31, 63, 93], 1, 2, "auto", True, 5, id="gva-varlen-tails-init"),
 ]
 
 CHUNKED_PREFILL_CASES = [
-    # pytest.param([64], [128], 1, 1, "auto", 6, id="chunked-full-h1"),
+    pytest.param([64], [128], 1, 1, "auto", 6, id="chunked-full-h1"),
     pytest.param([31, 63], [33, 65], 1, 2, 1.0, 7, id="gva-chunked-tails"),
 ]
 

@@ -67,11 +67,25 @@ def tilelang_chunk_local_cumsum(
                 if left + j < seq_end_idx:
                     gT_fragment[j, i] = g_raw[bb, left + j, i]
                 else:
-                    gT_fragment[j, i] = 0
+                    gT_fragment[j, i] = 1
         T.copy(gT_fragment, gT_shared[:, :H])
 
         for i, j in T.Parallel(H, block_S):
-            g_fragment[i, j] = gT_shared[j, i]
+            alpha = T.alloc_var(accum_dtype)
+            alpha_for_log = T.alloc_var(accum_dtype)
+            alpha_is_subnormal = T.alloc_var("bool")
+            alpha = T.cast(gT_shared[j, i], accum_dtype)
+            alpha_is_subnormal = alpha > 0.0 and alpha < 1.1754943508222875e-38
+            alpha_for_log = T.if_then_else(
+                alpha_is_subnormal,
+                alpha * 4294967296.0,
+                alpha,
+            )
+            g_fragment[i, j] = T.log(alpha_for_log) - T.if_then_else(
+                alpha_is_subnormal,
+                22.18070977791825,
+                0.0,
+            )
 
         T.cumsum(g_fragment, dim=1, reverse=reverse)
 

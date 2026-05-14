@@ -41,8 +41,11 @@ def chunk_gated_delta_rule(
             Values of shape ``[total_seq_len, num_v_heads, head_size]``.
             Must be contiguous and on MUSA.
         g (Optional[torch.Tensor]):
-            Forget gate (alpha) of shape ``[total_seq_len, num_sab_heads]`` where
+            Multiplicative forget gate (alpha) of shape
+            ``[total_seq_len, num_sab_heads]`` where
             ``num_sab_heads = max(num_q_heads, num_v_heads)``. Must be float32.
+            Values are interpreted as alpha in ``(0, 1]``; the TileLang kernel
+            converts alpha to log space before the local cumulative sum.
             If None, defaults to all ones. Default: ``None``.
         beta (Optional[torch.Tensor]):
             Update gate (beta) of shape ``[total_seq_len, num_sab_heads]``.
@@ -89,21 +92,57 @@ def chunk_gated_delta_rule(
     assert q.dtype != torch.float32, (
         "ChunkGatedDeltaRuleFunction does not support float32. Please use bfloat16 or float16."
     )
-    assert v.shape[2] % k.shape[2] == 0, (
-        "num_qk_heads must be divisible to num_v_heads."
-    )
+    squeeze_varlen_output = False
 
     if cu_seqlens is not None:
-        if q.shape[0] != 1:
+        if q.ndim == 3:
+            if k.ndim != 3 or v.ndim != 3:
+                raise ValueError(
+                    "q, k, and v must all be 3D tensors with shape [S, N, D] "
+                    "when using `cu_seqlens`."
+                )
+            if g is not None and g.ndim != 2:
+                raise ValueError(
+                    "g must be a 2D tensor with shape [S, N] when using `cu_seqlens`."
+                )
+            if beta is not None and beta.ndim != 2:
+                raise ValueError(
+                    "beta must be a 2D tensor with shape [S, N] when using `cu_seqlens`."
+                )
+            q = q.unsqueeze(0)
+            k = k.unsqueeze(0)
+            v = v.unsqueeze(0)
+            if g is not None:
+                g = g.unsqueeze(0)
+            if beta is not None:
+                beta = beta.unsqueeze(0)
+            if output is not None:
+                if output.ndim != 3:
+                    raise ValueError(
+                        "output must be a 3D tensor with shape [S, N, D] "
+                        "when using unbatched varlen inputs."
+                    )
+                output = output.unsqueeze(0)
+            squeeze_varlen_output = True
+        elif q.ndim == 4:
+            if q.shape[0] != 1:
+                raise ValueError(
+                    f"The batch size is expected to be 1 rather than {q.shape[0]} when using `cu_seqlens`."
+                    f"Please flatten variable-length inputs before processing."
+                )
+        else:
             raise ValueError(
-                f"The batch size is expected to be 1 rather than {q.shape[0]} when using `cu_seqlens`."
-                f"Please flatten variable-length inputs before processing."
+                "q must be a 3D tensor with shape [S, N, D] when using `cu_seqlens`."
             )
         if initial_state is not None and initial_state.shape[0] != len(cu_seqlens) - 1:
             raise ValueError(
                 f"The number of initial states is expected to be equal to the number of input sequences, "
                 f"i.e., {len(cu_seqlens) - 1} rather than {initial_state.shape[0]}."
             )
+
+    assert v.shape[2] % k.shape[2] == 0, (
+        "num_qk_heads must be divisible to num_v_heads."
+    )
 
     if scale is None:
         scale = k.shape[-1] ** -0.5
@@ -135,4 +174,7 @@ def chunk_gated_delta_rule(
         output_o=True,
         cu_seqlens=cu_seqlens,
     )
-    return o.to(q.dtype), final_state
+    o = o.to(q.dtype)
+    if squeeze_varlen_output:
+        o = o.squeeze(0)
+    return o, final_state

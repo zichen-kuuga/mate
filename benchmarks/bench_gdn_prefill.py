@@ -67,7 +67,9 @@ def bench_mate(
         dim=-1,
     ).to(dtype)
     v = torch.randn((1, total_tokens, h_v, d), dtype=dtype, device=device)
-    alpha = -torch.rand(1, total_tokens, head_o, dtype=torch.float32, device=device)
+    alpha = torch.exp(
+        -torch.rand(1, total_tokens, head_o, dtype=torch.float32, device=device)
+    )
     beta = torch.sigmoid(
         torch.randn(1, total_tokens, head_o, dtype=torch.float32, device=device)
     )
@@ -88,7 +90,7 @@ def bench_mate(
     kernel_names = (
         "tilelang_chunk_local_cumsum_kernel_kernel",
         "tilelang_kkt_solve_kernel_kernel",
-        "tilelang_fused_chunk_gdn_prefill_kernel_kernel",
+        "tilelang_fused_chunk_gdn_prefill_kernel_",
     )
 
     kernel_times = bench_kineto(
