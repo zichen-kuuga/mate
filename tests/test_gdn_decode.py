@@ -336,6 +336,7 @@ def _assert_decode_matches_reference(
     scale: float,
     use_qk_l2norm: bool,
     output: torch.Tensor | None = None,
+    output_rtol: float | None = None,
 ) -> None:
     state = input_state_ref.transpose(-2, -1).contiguous()
     state_ptr = state.data_ptr()
@@ -377,10 +378,20 @@ def _assert_decode_matches_reference(
     ref_o = ref_o.to(q.dtype)
     ref_state = ref_state.transpose(-2, -1).contiguous()
 
-    atol = 1e-2 if q.dtype == torch.float16 else 5e-3
-    rtol = 1e-2 if q.dtype == torch.float16 else 5e-3
-    torch.testing.assert_close(out.squeeze(1), ref_o, atol=atol, rtol=rtol)
-    torch.testing.assert_close(returned_state, ref_state, atol=atol, rtol=rtol)
+    default_atol = 1e-3 if q.dtype == torch.float16 else 5e-3
+    default_rtol = 1e-3 if q.dtype == torch.float16 else 5e-3
+    torch.testing.assert_close(
+        out.squeeze(1),
+        ref_o,
+        atol=default_atol,
+        rtol=default_rtol if output_rtol is None else output_rtol,
+    )
+    torch.testing.assert_close(
+        returned_state,
+        ref_state,
+        atol=default_atol,
+        rtol=default_rtol,
+    )
 
 
 def _test_decode_kernel_pretranspose(
@@ -802,6 +813,8 @@ def test_decode_kernel_strided_inputs_and_output_pretranspose(
         scale=scale,
         output=output,
         use_qk_l2norm=use_qk_l2norm,
+        # Allow one bf16-step rounding-boundary difference for strided output.
+        output_rtol=8e-3 if dtype_torch == torch.bfloat16 else None,
     )
 
 
