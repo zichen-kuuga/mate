@@ -8,8 +8,8 @@ This page summarizes the current GDN support surface in MATE.
 
 | `state_layout` | `state.dtype` | `T` | Status | Notes |
 | --- | --- | --- | --- | --- |
-| `VK` | `bfloat16` | `1..4` | ❌ Not supported | BF16 state backend is not implemented yet |
-| `VK` | `bfloat16` | `> 4` | ❌ Not supported | MTP path is not implemented yet |
+| `VK` | `bfloat16` | `1` | ❌ Not supported | Single-token BF16-state decode is not implemented yet |
+| `VK` | `bfloat16` | `> 1` | ✅ Supported | TileLang MTP path, currently K=V=128 |
 | `VK` | `float32` | `1` | ✅ Supported | Current active decode path |
 | `VK` | `float32` | `> 1` | ✅ Supported | TileLang MTP path, currently K=V=128 |
 | `KV` | `float32` | `1` | ❌ Not supported | KV backend is not implemented yet |
@@ -23,6 +23,7 @@ Current MATE decode support is intentionally narrow:
 - Supported combinations:
   - `state_layout="VK"`, `state.dtype=float32`, `T=1`
   - `state_layout="VK"`, `state.dtype=float32`, `T>1`, `K=V=128`
+  - `state_layout="VK"`, `state.dtype=bfloat16`, `T>1`, `K=V=128`
 - Backend: TileLang
 - State update: in place
 
@@ -30,12 +31,12 @@ Current MATE decode support is intentionally narrow:
 
 | Item | MATE |
 | --- | --- |
-| `state_indices` | ✅ Supported on VK FP32 decode and FP32 MTP; negative entries are padding |
-| BF16 state backend | ❌ Not supported |
+| `state_indices` | ✅ Supported on VK FP32 decode and VK MTP; negative entries are padding |
+| BF16 state backend | ✅ Supported on VK MTP (`T>1`, `K=V=128`) |
 | KV backend | ❌ Not supported |
-| MTP (`T > 1`) | ✅ Supported for VK float32 state with K=V=128 |
-| `intermediate_states_buffer` | ✅ Supported on FP32 MTP |
-| `disable_state_update` | ✅ Supported on FP32 MTP |
+| MTP (`T > 1`) | ✅ Supported for VK float32/bfloat16 state with K=V=128 |
+| `intermediate_states_buffer` | ✅ Supported on VK MTP; dtype must match `state.dtype` |
+| `disable_state_update` | ✅ Supported on VK MTP |
 
 ### Input Contract on the Active Path
 
@@ -44,6 +45,8 @@ On the currently supported MATE path:
 - `q / k / v`: `float16` or `bfloat16`
 - `A_log / dt_bias`: `float32`
 - `a / b`: same dtype as `q`
+- `state`: `float32` for single-token decode; `float32` or `bfloat16` for MTP
+- `intermediate_states_buffer`: same dtype as `state`
 - `output`: optional, supports `float16` / `bfloat16` / `float32`
 
 ## Prefill

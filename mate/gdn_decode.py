@@ -311,9 +311,10 @@ def _gated_delta_rule_mtp_vk_fp32_impl(
                 "intermediate_states_buffer dim 1 must be at least "
                 f"seq_len={seq_len}, got {intermediate_states_buffer.shape[1]}."
             )
-        if intermediate_states_buffer.dtype != torch.float32:
+        if intermediate_states_buffer.dtype != state.dtype:
             raise ValueError(
-                f"intermediate_states_buffer must be float32, got {intermediate_states_buffer.dtype}."
+                "intermediate_states_buffer dtype must match state dtype "
+                f"{state.dtype}, got {intermediate_states_buffer.dtype}."
             )
         if intermediate_states_buffer.device != q.device:
             raise ValueError(
@@ -373,8 +374,8 @@ def gated_delta_rule_decode(
 
     Single entry point for decode (``T=1``) and MTP/speculative decode (``T>1``).
     The API layer owns parameter semantics and backend dispatch. The current MATE
-    implementation supports the VK-layout + FP32-state TileLang backends for
-    single-token decode and MTP/speculative decode.
+    implementation supports the VK-layout + TileLang backends for single-token
+    decode with FP32 state and MTP/speculative decode with FP32 or BF16 state.
 
     Args:
         q (torch.Tensor):
@@ -405,7 +406,8 @@ def gated_delta_rule_decode(
         output (Optional[torch.Tensor]):
             Optional pre-allocated output tensor of shape ``[B, T, HV, V]``.
         intermediate_states_buffer (Optional[torch.Tensor]):
-            Optional rollback buffer for MTP/speculative decode.
+            Optional rollback buffer for MTP/speculative decode. Its dtype must
+            match ``state.dtype``.
         disable_state_update (bool):
             If True, state is treated as read-only on the MTP path.
         use_qk_l2norm (bool):
@@ -418,7 +420,7 @@ def gated_delta_rule_decode(
 
     Dispatch:
         - ``state_layout="VK"``, ``state.dtype=float32``, ``T=1`` -> TileLang pretranspose fp32 decode
-        - ``state_layout="VK"``, ``state.dtype=float32``, ``T>1`` -> TileLang fp32 MTP
+        - ``state_layout="VK"``, ``state.dtype=float32/bfloat16``, ``T>1`` -> TileLang MTP
         - Other combinations currently raise with a clear error
 
     Note:
@@ -462,23 +464,17 @@ def gated_delta_rule_decode(
         )
 
     # state_layout == "VK"
-    if state.dtype == torch.bfloat16:
-        if T not in (1, 2, 3, 4) or K != 128 or V != 128:
-            raise ValueError(
-                f"VK bf16 path requires T in {{1,2,3,4}} and K=V=128, got T={T}, K={K}, V={V}"
-            )
-        if use_pool:
-            raise NotImplementedError(
-                "VK bf16 path with state_indices (pool) is not implemented in MATE yet"
-            )
-        raise NotImplementedError("VK bf16 backend is not implemented in MATE yet")
-
-    if state.dtype != torch.float32:
+    if state.dtype not in (torch.float32, torch.bfloat16):
         raise ValueError(
             f"VK layout supports bfloat16 or float32 state, got {state.dtype}"
         )
 
     if T == 1:
+        if state.dtype == torch.bfloat16:
+            raise NotImplementedError(
+                "VK bfloat16 T=1 decode is not implemented in MATE yet; "
+                "the bfloat16 state backend currently supports the MTP path (T>1)."
+            )
         if intermediate_states_buffer is not None:
             raise NotImplementedError(
                 "VK fp32 T=1 does not support intermediate_states_buffer"
@@ -509,7 +505,7 @@ def gated_delta_rule_decode(
 
     if K != 128 or V != 128:
         raise NotImplementedError(
-            f"VK fp32 MTP currently supports K=V=128 only, got K={K}, V={V}"
+            f"VK MTP currently supports K=V=128 only, got K={K}, V={V}"
         )
 
     return _gated_delta_rule_mtp_vk_fp32_impl(
