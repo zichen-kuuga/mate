@@ -117,6 +117,44 @@ def _validate_common_decode_inputs(
     return B, T, H, K, HV, V
 
 
+def _prepare_state_indices_kernel_arg(
+    state_indices: Optional[torch.Tensor],
+    *,
+    state: torch.Tensor,
+    batch_size: int,
+    q: torch.Tensor,
+    num_v_heads: int,
+    head_dim_v: int,
+    head_dim_k: int,
+) -> Optional[torch.Tensor]:
+    if state_indices is None:
+        if state.shape[0] != batch_size:
+            raise ValueError(
+                "state_indices=None uses identity mapping, so state must have "
+                f"shape [B={batch_size}, HV={num_v_heads}, V={head_dim_v}, K={head_dim_k}], "
+                f"got {tuple(state.shape)}"
+            )
+        return None
+
+    if state_indices.dim() != 1 or state_indices.shape[0] != batch_size:
+        raise ValueError(
+            f"state_indices must have shape [B={batch_size}], got {tuple(state_indices.shape)}"
+        )
+    if state_indices.device != q.device:
+        raise ValueError(
+            f"Expected state_indices to be on device {q.device}, got {state_indices.device}."
+        )
+    if state_indices.dtype not in (torch.int32, torch.int64):
+        raise ValueError(
+            f"state_indices must be int32 or int64, got {state_indices.dtype}."
+        )
+    return (
+        state_indices
+        if state_indices.dtype == torch.int32
+        else state_indices.to(dtype=torch.int32)
+    )
+
+
 def _gated_delta_rule_decode_pretranspose_impl(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -132,6 +170,7 @@ def _gated_delta_rule_decode_pretranspose_impl(
     head_dim_k: int,
     num_v_heads: int,
     head_dim_v: int,
+    state_indices: Optional[torch.Tensor],
     scale: Optional[float],
     output: Optional[torch.Tensor],
     use_qk_l2norm: bool,
@@ -140,15 +179,28 @@ def _gated_delta_rule_decode_pretranspose_impl(
         raise ValueError(f"VK fp32 decode only supports T=1, got T={seq_len}")
     if state.dtype != torch.float32:
         raise ValueError(f"VK fp32 decode requires float32 state, got {state.dtype}")
-    if state.shape != (batch_size, num_v_heads, head_dim_v, head_dim_k):
+    if state.dim() != 4 or state.shape[1:] != (
+        num_v_heads,
+        head_dim_v,
+        head_dim_k,
+    ):
         raise ValueError(
-            f"Expected state [B={batch_size}, HV={num_v_heads}, V={head_dim_v}, "
-            f"K={head_dim_k}] for VK, got {state.shape}"
+            f"Expected state [pool_size, HV={num_v_heads}, V={head_dim_v}, "
+            f"K={head_dim_k}] for VK, got {tuple(state.shape)}"
         )
     if state.device != q.device:
         raise ValueError(
             f"Expected state to be on device {q.device}, got {state.device}."
         )
+    state_indices_kernel = _prepare_state_indices_kernel_arg(
+        state_indices,
+        state=state,
+        batch_size=batch_size,
+        q=q,
+        num_v_heads=num_v_heads,
+        head_dim_v=head_dim_v,
+        head_dim_k=head_dim_k,
+    )
 
     scale_value = head_dim_k**-0.5 if scale is None else float(scale)
 
@@ -159,11 +211,15 @@ def _gated_delta_rule_decode_pretranspose_impl(
             device=q.device,
         )
 
+    state_is_contiguous = state.is_contiguous()
+    state_kernel = state if state_is_contiguous else state.contiguous()
+
     gdn_decode_tilelang.run_gated_delta_rule_decode_vk_fp32(
         q=q,
         k=k,
         v=v,
-        state=state,
+        state=state_kernel,
+        state_indices=state_indices_kernel,
         A_log=A_log,
         a=a,
         dt_bias=dt_bias,
@@ -172,6 +228,9 @@ def _gated_delta_rule_decode_pretranspose_impl(
         scale=scale_value,
         use_qk_l2norm=use_qk_l2norm,
     )
+
+    if not state_is_contiguous:
+        state.copy_(state_kernel)
 
     return output, state
 
@@ -212,33 +271,15 @@ def _gated_delta_rule_mtp_vk_fp32_impl(
             f"K={head_dim_k}] for VK MTP, got {tuple(state.shape)}"
         )
 
-    pool_size = state.shape[0]
-    if state_indices is None:
-        if pool_size != batch_size:
-            raise ValueError(
-                "state_indices=None uses identity mapping, so state must have "
-                f"shape [B={batch_size}, HV={num_v_heads}, V={head_dim_v}, K={head_dim_k}], "
-                f"got {tuple(state.shape)}"
-            )
-        state_indices_kernel = None
-    else:
-        if state_indices.dim() != 1 or state_indices.shape[0] != batch_size:
-            raise ValueError(
-                f"state_indices must have shape [B={batch_size}], got {tuple(state_indices.shape)}"
-            )
-        if state_indices.device != q.device:
-            raise ValueError(
-                f"Expected state_indices to be on device {q.device}, got {state_indices.device}."
-            )
-        if state_indices.dtype not in (torch.int32, torch.int64):
-            raise ValueError(
-                f"state_indices must be int32 or int64, got {state_indices.dtype}."
-            )
-        state_indices_kernel = (
-            state_indices
-            if state_indices.dtype == torch.int32
-            else state_indices.to(dtype=torch.int32)
-        )
+    state_indices_kernel = _prepare_state_indices_kernel_arg(
+        state_indices,
+        state=state,
+        batch_size=batch_size,
+        q=q,
+        num_v_heads=num_v_heads,
+        head_dim_v=head_dim_v,
+        head_dim_k=head_dim_k,
+    )
 
     if output is None:
         output = torch.empty(
@@ -438,17 +479,13 @@ def gated_delta_rule_decode(
         )
 
     if T == 1:
-        if use_pool:
-            raise NotImplementedError(
-                "VK fp32 T=1 with state_indices (pool) is not implemented yet"
-            )
         if intermediate_states_buffer is not None:
             raise NotImplementedError(
                 "VK fp32 T=1 does not support intermediate_states_buffer"
             )
         if disable_state_update:
             raise NotImplementedError(
-                "VK fp32 T=1 does not support disable_state_update yet"
+                "VK fp32 T=1 does not support disable_state_update"
             )
         return _gated_delta_rule_decode_pretranspose_impl(
             q=q,
@@ -464,6 +501,7 @@ def gated_delta_rule_decode(
             head_dim_k=K,
             num_v_heads=HV,
             head_dim_v=V,
+            state_indices=state_indices,
             scale=scale,
             output=output,
             use_qk_l2norm=use_qk_l2norm,

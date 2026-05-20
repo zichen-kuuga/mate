@@ -30,7 +30,7 @@ Current MATE decode support is intentionally narrow:
 
 | Item | MATE |
 | --- | --- |
-| `state_indices` | ✅ Supported on FP32 MTP; negative entries are padding |
+| `state_indices` | ✅ Supported on VK FP32 decode and FP32 MTP; negative entries are padding |
 | BF16 state backend | ❌ Not supported |
 | KV backend | ❌ Not supported |
 | MTP (`T > 1`) | ✅ Supported for VK float32 state with K=V=128 |
