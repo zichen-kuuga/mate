@@ -59,11 +59,13 @@ On the currently supported MATE path:
 | Sequence Mode | ✅ Supported | Varlen prefill with `cu_seqlens` |
 | Head Layout | ✅ Supported | `GQA` and `GVA` |
 | Dtype (Q/K/V) | ✅ Supported | `fp16`, `bf16` |
-| Gate Inputs | ✅ Supported | `g` (alpha) and `beta` are float32 tensors; defaults to all-ones when omitted |
+| Gate Inputs | ✅ Supported | `g` and `beta` are float32 tensors; defaults to all-ones when omitted |
+| Gate Space | ✅ Supported | `is_log_space=True` treats `g` as `log(alpha)`; `is_log_space=False` treats `g` as alpha in `(0, 1]` |
 | Initial State | ✅ Supported | Optional `initial_state` with shape `[batch, head_sab, dim_v, dim_k]` (float32) |
 | Final State Output | ✅ Supported | `output_final_state=True` returns `(output, final_state)` |
 | Output Heads | ✅ Supported | `head_o = max(num_q_heads, num_v_heads)` |
-| QK L2 Norm Option | ✅ Supported | `use_qk_l2norm_in_kernel=True` (wrapper-side normalize before kernel launch) |
+| QK L2 Norm Option | ✅ Supported | `use_qk_l2norm_in_kernel=True` normalizes Q and K in place with a standalone TileLang kernel before KKT/prefill |
+| Strided Q/K/V | ✅ Supported | Split-QKV views are supported when the last dimension is contiguous (`stride(-1) == 1`) |
 
 ### Prefill Shape Rules
 
@@ -75,6 +77,8 @@ On the currently supported MATE path:
 | Head layout | `GQA`: `num_v_heads == num_k_heads` and `num_q_heads % num_k_heads == 0`; `GVA`: `num_q_heads == num_k_heads` and `num_v_heads % num_q_heads == 0` |
 | `cu_seqlens` | Required by public wrapper for varlen prefill |
 | `chunk_size` | Must be exactly `64` on the current native path |
+| Strides | `q`, `k`, and `v` may be non-contiguous split views, but each must satisfy `stride(-1) == 1` |
+| QK L2 norm | If `use_qk_l2norm_in_kernel=True`, Q and K are modified in place before the KKT solve and fused prefill launch |
 
 ### Current Kernel Constraints
 
@@ -94,3 +98,5 @@ On the currently supported MATE path:
 ### Notes
 
 - Public API entry: `mate.gdn_prefill.chunk_gated_delta_rule`.
+- `use_qk_l2norm_in_kernel=True` is an in-place operation on the input Q and K tensors. Pass cloned tensors if the original unnormalized values are still needed after the call.
+- Strided support is intended for fused/split QKV layouts such as a single physical `[tokens, qkv_dim]` allocation split into Q, K, and V views. Arbitrary layouts with a non-contiguous last dimension are not supported.
