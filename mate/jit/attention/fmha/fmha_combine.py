@@ -183,12 +183,6 @@ def _fmha_fwd_combine(
         batch_size = cu_seqlens_q.shape[0] - 1
 
     assert metadata.shape[0] >= batch_size * 4, "metadata buffer is too small"
-    (
-        num_splits_dynamic,
-        batch_table,
-        num_m_blocks,
-        num_nheads_in_l2,
-    ) = (metadata[batch_size * i : batch_size * (i + 1)] for i in range(4))
 
     tile_m, max_splits = _get_fwd_combine_kernel_config(tile_n, num_split=num_split)
     constexpr_dict = {
@@ -210,7 +204,6 @@ def _fmha_fwd_combine(
         lse,
         out_accum,
         lse_accum,
-        num_splits_dynamic,
-        batch_table,
+        metadata,
         num_split,
     )

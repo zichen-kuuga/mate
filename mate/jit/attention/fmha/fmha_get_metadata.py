@@ -346,12 +346,6 @@ def _fmha_get_metadata(
     qhead_per_kvhead = num_heads_q // num_heads_kv
 
     metadata = torch.empty((batch_size * 4), dtype=torch.int32, device="musa")
-    (
-        num_splits_dynamic,
-        batch_table,
-        num_m_blocks,
-        num_nheads_in_l2,
-    ) = (metadata[batch_size * i : batch_size * (i + 1)] for i in range(4))
 
     (
         tile_m,
@@ -412,10 +406,7 @@ def _fmha_get_metadata(
         window_size_left,
         window_size_right,
         leftpad_k,
-        num_splits_dynamic,
-        batch_table,
-        num_m_blocks,
-        num_nheads_in_l2,
+        metadata,
         num_splits,
         tile_m,
         tile_n,

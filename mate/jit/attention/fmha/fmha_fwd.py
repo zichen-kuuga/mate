@@ -766,18 +766,6 @@ def _fmha_fwd(
         assert scheduler_metadata.shape[0] >= batch_size * 4, (
             "metadata buffer is too small"
         )
-        (
-            num_splits_dynamic,
-            batch_table,
-            num_m_blocks,
-            num_nheads_in_l2,
-        ) = (
-            scheduler_metadata[batch_size * i : batch_size * (i + 1)] for i in range(4)
-        )
-    else:
-        num_splits_dynamic, batch_table, num_m_blocks, num_nheads_in_l2 = (
-            None for _ in range(4)
-        )
 
     (
         tile_m,
@@ -872,9 +860,7 @@ def _fmha_fwd(
         # is_rotary_interleaved,  # Not used
         mp_margin,
         num_splits,
-        num_splits_dynamic,
-        batch_table,
-        num_m_blocks,
+        scheduler_metadata,
         learnable_sink,
         out,
         lse,

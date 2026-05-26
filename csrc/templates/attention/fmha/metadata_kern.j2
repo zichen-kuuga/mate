@@ -30,10 +30,7 @@ void {{ func_name }} (
   int window_size_left,
   int window_size_right,
   ffi::Optional<ffi::TensorView> leftpad_k,
-  ffi::TensorView num_splits_dynamic,
-  ffi::TensorView batch_table,
-  ffi::TensorView num_m_blocks,
-  ffi::TensorView num_nheads_in_l2,
+  ffi::TensorView metadata,
   int num_splits,
   int TileM,
   int TileN,
@@ -68,6 +65,11 @@ void {{ func_name }} (
   int element_size = 2; // half & bfloat16
   int const size_one_kvblock = TileN * (headdim + headdim_v) * element_size;
   int max_kvblocks_in_l2 = size_l2 / size_one_kvblock;
+  int32_t* metadata_ptr = static_cast<int32_t*>(metadata.data_ptr());
+  int32_t* num_splits_dynamic_ptr = metadata_ptr;
+  int32_t* batch_table_ptr = metadata_ptr + batch_size;
+  int32_t* num_m_blocks_ptr = metadata_ptr + batch_size * 2;
+  int32_t* num_nheads_in_l2_ptr = metadata_ptr + batch_size * 3;
 
   // Set Params
   mate::attention::fmha::FmhaFwdParams params {
@@ -95,8 +97,8 @@ void {{ func_name }} (
 
     .num_mp = num_mp,
     .num_splits = num_splits,
-    .num_splits_dynamic_ptr = static_cast<int32_t*>(num_splits_dynamic.data_ptr()),
-    .batch_table_ptr = static_cast<int32_t*>(batch_table.data_ptr()),
+    .num_splits_dynamic_ptr = num_splits_dynamic_ptr,
+    .batch_table_ptr = batch_table_ptr,
 
     .is_causal = IsCausal,
     .is_local = IsLocal,
@@ -109,10 +111,10 @@ void {{ func_name }} (
   }
   // std::cout << "Metadata final sets num_splits=" << params.num_splits << std::endl;
 
-  ffi::MUSADeviceGuard device_guard(num_splits_dynamic.device().device_id);
+  ffi::MUSADeviceGuard device_guard(metadata.device().device_id);
 
   musaStream_t stream = static_cast<musaStream_t>(TVMFFIEnvGetStream(
-    num_splits_dynamic.device().device_type, num_splits_dynamic.device().device_id));
+    metadata.device().device_type, metadata.device().device_id));
 
   // Schedule Kernel
   mate::attention::fmha::get_metadata_kernel<
@@ -126,13 +128,13 @@ void {{ func_name }} (
     params.cu_seqlens_q, params.cu_seqlens_k, params.cu_seqlens_knew,
     params.seqused_q, params.seqused_k, params.leftpad_k,
     params.b, !IsPackGQA ? params.h : params.h_k, HeadRatio,
-    mp_count, params.num_splits,
+    num_mp, params.num_splits,
     mutlass::FastDivmod(TileM), mutlass::FastDivmod(TileN),
     params.window_size_left, params.window_size_right,
-    static_cast<int32_t*>(num_m_blocks.data_ptr()),
-    static_cast<int32_t*>(num_splits_dynamic.data_ptr()),
-    static_cast<int32_t*>(batch_table.data_ptr()),
-    static_cast<int32_t*>(num_nheads_in_l2.data_ptr()),
+    num_m_blocks_ptr,
+    num_splits_dynamic_ptr,
+    batch_table_ptr,
+    num_nheads_in_l2_ptr,
     max_kvblocks_in_l2
   );
   MATE_CHECK_MUSA_KERNEL_LAUNCH();

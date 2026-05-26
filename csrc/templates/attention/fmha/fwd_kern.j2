@@ -49,9 +49,7 @@ ffi::Array<ffi::Any> {{ func_name }} (
   // bool const is_rotary_interleaved,  // Not used
   int const mp_margin,
   int const num_splits,
-  ffi::Optional<ffi::TensorView> num_splits_dynamic,
-  ffi::Optional<ffi::TensorView> batch_table,
-  ffi::Optional<ffi::TensorView> num_m_blocks,
+  ffi::Optional<ffi::TensorView> metadata,
   ffi::Optional<ffi::TensorView> learnable_sink,
   ffi::TensorView out,
   ffi::TensorView lse,
@@ -182,6 +180,10 @@ ffi::Array<ffi::Any> {{ func_name }} (
                                                                 : static_cast<int>(k_new.value().size(0)));
   int mp_count = mutlass::KernelHardwareInfo::query_device_multiprocessor_count();
   int num_mp = mp_count - mp_margin;
+  int32_t* metadata_ptr = HasMetadata ? static_cast<int32_t*>(metadata.value().data_ptr()) : nullptr;
+  int32_t* num_splits_dynamic_ptr = metadata_ptr;
+  int32_t* batch_table_ptr = HasMetadata ? metadata_ptr + batch_size : nullptr;
+  int32_t* num_m_blocks_ptr = HasMetadata ? metadata_ptr + batch_size * 2 : nullptr;
 
   // Set Params
   mate::attention::fmha::FmhaFwdParams params {
@@ -275,8 +277,8 @@ ffi::Array<ffi::Any> {{ func_name }} (
 
     .num_mp = num_mp,
     .num_splits = num_split,
-    .num_splits_dynamic_ptr = HasMetadata ? static_cast<int*>(num_splits_dynamic.value().data_ptr()) : nullptr,
-    .batch_table_ptr = HasMetadata ? static_cast<int*>(batch_table.value().data_ptr()) : nullptr,
+    .num_splits_dynamic_ptr = num_splits_dynamic_ptr,
+    .batch_table_ptr = batch_table_ptr,
 
     .is_causal = IsCausal,
     .is_local = IsLocal,
@@ -429,9 +431,9 @@ ffi::Array<ffi::Any> {{ func_name }} (
     .cu_seqlens = params.cu_seqlens_q,
     .seqused = params.seqused_q,
 
-    .num_splits_dynamic_ptr = HasMetadata ? static_cast<int*>(num_splits_dynamic.value().data_ptr()) : nullptr,
-    .batch_table_ptr = HasMetadata ? static_cast<int*>(batch_table.value().data_ptr()) : nullptr,
-    .num_m_blocks_ptr = HasMetadata ? static_cast<int*>(num_m_blocks.value().data_ptr()) : nullptr,
+    .num_splits_dynamic_ptr = num_splits_dynamic_ptr,
+    .batch_table_ptr = batch_table_ptr,
+    .num_m_blocks_ptr = num_m_blocks_ptr,
   };
 
   typename Kernel::Arguments kernel_arguments {
@@ -441,12 +443,6 @@ ffi::Array<ffi::Any> {{ func_name }} (
   };
 
   typename Kernel::Params kernel_params = Kernel::to_underlying_arguments(kernel_arguments);
-  // std::cout << "total_blocks: " << kernel_params.scheduler.total_blocks << std::endl;
-  // std::cout << "num_blocks=" << scheduler_args.num_blocks << std::endl;
-  // std::cout << "num_head=" << scheduler_args.num_head << std::endl;
-  // std::cout << "num_split=" << scheduler_args.num_splits << std::endl;
-  // std::cout << "UseTMELoadQ? " << (CollectiveMainloop::UseTMELoadQ ? "Yes" : "No") << std::endl;
-  // std::cout << "Single Producer Warp? " << (CollectiveMainloop::SingleProducerWarp ? "Yes" : "No") << std::endl;
 
   musaStream_t stream = static_cast<musaStream_t>(TVMFFIEnvGetStream(q.device().device_type, q.device().device_id));
   dim3 grid_dim = TileScheduler::get_grid_shape(kernel_params.scheduler, mp_count);

@@ -21,8 +21,7 @@ void {{ func_name }} (
   ffi::TensorView lse,
   ffi::TensorView out_accum,
   ffi::TensorView lse_accum,
-  ffi::TensorView num_splits_dynamic,
-  ffi::TensorView batch_table,
+  ffi::TensorView metadata,
   int num_split
 ) {
   // FMHA config
@@ -48,6 +47,8 @@ void {{ func_name }} (
   int const seqlen_q    = HasCuseqlensQ ? max_seqlen_q.value() : out_accum.size(-2);
   int const total_q     = HasCuseqlensQ ? out_accum.size(-2) : batch_size * seqlen_q;
   int const num_head    = out_accum.size(1);
+  int32_t* num_splits_dynamic_ptr = static_cast<int32_t*>(metadata.data_ptr());
+  int32_t* batch_table_ptr = num_splits_dynamic_ptr + batch_size;
 
   using CombineKernel = mate::attention::fmha::FmhaFwdCombine<TileShape_MK, MaxSplits,
                                                               256 /*kNThreads*/, 1 /*AlignmentLSE*/,
@@ -109,8 +110,8 @@ void {{ func_name }} (
     .stride_LSE = {_1{}, !HasCuseqlensQ ? params.seqlen_q : params.total_q, !HasCuseqlensQ ? params.h * params.seqlen_q : 0},
     .cu_seqlens = params.cu_seqlens_q,
     .seqused = params.seqused_q,
-    .num_splits_dynamic_ptr = static_cast<int*>(num_splits_dynamic.data_ptr()),
-    .varlen_batch_idx_ptr = static_cast<int*>(batch_table.data_ptr()),
+    .num_splits_dynamic_ptr = num_splits_dynamic_ptr,
+    .varlen_batch_idx_ptr = batch_table_ptr,
   };
   typename CombineKernel::Params combine_params = CombineKernel::to_underlying_arguments(combine_args);
   musaStream_t stream = static_cast<musaStream_t>(TVMFFIEnvGetStream(out.device().device_type, out.device().device_id));
