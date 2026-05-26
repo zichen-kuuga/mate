@@ -583,8 +583,8 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
     // Qv
 
-    float const log2e                   = std::log2(std::exp(1.0f));
-    float const effective_softmax_scale = HasSoftcap ? args.softcap_val : args.softmax_scale;
+    float const log2e = std::log2(std::exp(1.0f));
+    // float const effective_softmax_scale = HasSoftcap ? args.softcap_val : args.softmax_scale;
 
     int const           page_size = IsPagedKV ? get<0>(args.shape_K) : 1;
     mutlass::FastDivmod attention_chunk_divmod(args.attention_chunk >= 1 ? args.attention_chunk : 1);
@@ -671,15 +671,15 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
         .desc_Cos        = desc_Cos,
         .desc_Sin        = desc_Sin,
 
-        .softmax_scale      = effective_softmax_scale,
-        .softmax_scale_log2 = effective_softmax_scale * log2e,
+        .softmax_scale      = args.softmax_scale,
+        .softmax_scale_log2 = args.softmax_scale * log2e,
 
         .window_size_left  = args.window_size_left,
         .window_size_right = args.window_size_right,
 
         .ptr_learnable_sink = args.ptr_learnable_sink,
 
-        .softcap_val = HasSoftcap ? args.softmax_scale / args.softcap_val : 0.f,
+        .softcap_val = args.softcap_val,
 
         // Chunk
         .attention_chunk_divmod = attention_chunk_divmod,
@@ -992,7 +992,9 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
     constexpr int Rows = size<0>(layout_acc_mn(tiled_mma_pv, acc_pv.layout()));
 
-    Softmax<Rows, HasLearnableSink> softmax{params.softmax_scale, params.softmax_scale_log2};
+    float const effective_scale      = HasSoftcap ? 1.0f : params.softmax_scale;
+    float const effective_scale_log2 = HasSoftcap ? static_cast<float>(M_LOG2E) : params.softmax_scale_log2;
+    Softmax<Rows, HasLearnableSink> softmax{effective_scale, effective_scale_log2};
 
     // If invalid, return empty result.
     if (n_block_min >= n_block_max) {
@@ -1036,9 +1038,10 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
     auto apply_softcap = [&](auto& acc_qk) {
       if constexpr (HasSoftcap) {
+        float const scale_times_inv_softcap = params.softmax_scale / params.softcap_val;
         MUTLASS_PRAGMA_UNROLL
         for (int i = 0; i < size(acc_qk); ++i) {
-          acc_qk(i) = mutlass::fast_tanh(acc_qk(i) * params.softcap_val);
+          acc_qk(i) = params.softcap_val * mutlass::fast_tanh(acc_qk(i) * scale_times_inv_softcap);
         }
       }
     };
