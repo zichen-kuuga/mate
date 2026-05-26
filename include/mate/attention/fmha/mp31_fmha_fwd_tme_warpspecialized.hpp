@@ -576,10 +576,12 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
     RobustDescriptor desc_V_new = make_robust_desc(args.ptr_V_new, cosize_k_new);
 
-    RobustDescriptor desc_Cos =
-        make_robust_desc(args.ptr_rotary_cos, cosize(make_layout(args.shape_rotary, args.stride_rotary_cos)));
-    RobustDescriptor desc_Sin =
-        make_robust_desc(args.ptr_rotary_sin, cosize(make_layout(args.shape_rotary, args.stride_rotary_sin)));
+    RobustDescriptor desc_Cos = make_robust_desc(
+        args.ptr_rotary_cos,
+        get<0>(args.shape_rotary) == 0 ? 0 : cosize(make_layout(args.shape_rotary, args.stride_rotary_cos)));
+    RobustDescriptor desc_Sin = make_robust_desc(
+        args.ptr_rotary_sin,
+        get<0>(args.shape_rotary) == 0 ? 0 : cosize(make_layout(args.shape_rotary, args.stride_rotary_sin)));
 
     // Qv
 
