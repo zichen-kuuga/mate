@@ -5,8 +5,11 @@ from typing import List, Optional, Union, Tuple
 from mate.api_logging import mate_api
 from .jit.flash_attention_ops import get_flash_attention_ops_module
 from .jit.mla_ops import get_mla_ops_module
-from .jit.attention.fmha import _fmha_get_metadata as jit_fmha_get_metadata  # noqa: F401
+from .jit.attention.fmha import (
+    _fmha_get_metadata as jit_fmha_get_metadata,
+)  # noqa: F401
 from .jit.attention.fmha import _fmha_fwd as jit_fmha_fwd  # noqa: F401
+from .jit.attention.fmha.fmha_combine import _flash_attn_combine
 from .execution_context import raise_complete_if_dry_run
 
 
@@ -753,6 +756,17 @@ def flash_attn_varlen_func(
         cp_tot_seqused_k,
         out,
     )
+
+
+@mate_api
+def flash_attn_combine(
+    out_partial: torch.Tensor,
+    lse_partial: torch.Tensor,
+    out: Optional[torch.Tensor] = None,
+    lse: Optional[torch.Tensor] = None,
+    out_dtype: Optional[torch.dtype] = None,
+):
+    return _flash_attn_combine(out_partial, lse_partial, out, lse, out_dtype)
 
 
 @mate_api

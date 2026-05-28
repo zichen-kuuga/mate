@@ -785,12 +785,12 @@ def attention_accum_ref(
     assert cu_seqlens_kv is None or cu_seqlens_kv.shape[0] == batch_size + 1
 
     ref_o_accum = torch.zeros(
-        (batch_size, head_q, num_splits, seqlen_q, headdim_q),
+        (num_splits, batch_size, head_q, seqlen_q, headdim_q),
         dtype=torch.float,
         device=device,
     )
     ref_lse_accum = torch.zeros(
-        (batch_size, head_q, num_splits, seqlen_q), dtype=torch.float, device=device
+        (num_splits, batch_size, head_q, seqlen_q), dtype=torch.float, device=device
     )
 
     # print(
@@ -837,8 +837,8 @@ def attention_accum_ref(
             lse = torch.logsumexp(score, dim=-1)
             output = torch.einsum("hts,shd->htd", attn, v).to(torch.float)
 
-            ref_o_accum[real_batch_idx, :, split, :real_seqlen_q, :] = output
-            ref_lse_accum[real_batch_idx, :, split, :real_seqlen_q] = lse
+            ref_o_accum[split, real_batch_idx, :, :real_seqlen_q, :] = output
+            ref_lse_accum[split, real_batch_idx, :, :real_seqlen_q] = lse
 
     return ref_o_accum, ref_lse_accum
 
@@ -853,9 +853,9 @@ def attention_combine_ref(
     Parameters
     ----------
     out_accum : torch.Tensor
-        (batch, head, split, seqlen_q, dv) / (1, head, split, total_q, dv)
+        (split, batch, head, seqlen_q, dv) / (split, 1, head, total_q, dv)
     lse_accum : torch.Tensor
-        (batch, head, split, seqlen_q) / (1, head, split, total_q)
+        (split, batch, head, seqlen_q) / (split, 1, head, total_q)
 
     Returns
     -------
@@ -864,12 +864,12 @@ def attention_combine_ref(
     lse : torch.Tensor
         (batch, head, seqlen_q) or (1, head, total_q)
     """
-    lse = torch.logsumexp(lse_accum, dim=2)
-    scale = torch.exp(lse_accum - lse.unsqueeze(2))
+    lse = torch.logsumexp(lse_accum, dim=0)
+    scale = torch.exp(lse_accum - lse.unsqueeze(0))
     scale = torch.where(
         torch.isinf(scale) | torch.isnan(scale), torch.zeros_like(scale), scale
     )
-    out = (scale.unsqueeze(-1) * out_accum).sum(dim=2).transpose(1, 2)
+    out = (scale.unsqueeze(-1) * out_accum).sum(dim=0).transpose(1, 2)
     return out, lse
 
 

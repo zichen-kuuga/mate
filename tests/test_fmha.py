@@ -12,8 +12,7 @@ import pdb  # noqa: F401
 from einops import repeat, rearrange
 from typing import Optional, Union, Tuple  # noqa: F401
 
-from mate import flash_attn_varlen_func, flash_attn_with_kvcache
-from mate.jit.attention.fmha import _fmha_fwd_combine as fmha_fwd_combine
+from mate import flash_attn_combine, flash_attn_varlen_func, flash_attn_with_kvcache
 from mate.mha_interface import get_scheduler_metadata
 from mate.testing.flash_attn import (
     attention_ref,
@@ -1616,49 +1615,41 @@ def test_combine(
 
     assert not reorder, "Reorder is not supported yet."
 
-    # Prepare metadata
+    # Prepare per-batch valid split counts. The FA3 fwd-style combine
+    # interface infers the maximum split count from out_partial.shape[0].
     num_splits = torch.randint(
         2, max_splits + 1, (batch_size,), device=device, dtype=torch.int32
     )
-    batch_table = torch.arange(batch_size, device=device, dtype=torch.int32)
-    batch_table = batch_table[torch.randperm(batch_size)] if reorder else batch_table
-    metadata = torch.cat(
-        [
-            num_splits,
-            batch_table,
-            torch.empty_like(num_splits),
-            torch.empty_like(num_splits),
-        ],
-        dim=0,
-    )
 
     # Prepare data
-    cu_seqlens_q, seqused_q, max_seqlen_q = None, None, None
+    cu_seqlens_q, seqused_q = None, None
     if mode in ("padded", "normal"):
-        shape_oaccum = (batch_size, num_head, max_splits, seqlen_q, headdim_v)  # type: ignore[assignment]
-        shape_lseaccum = (batch_size, num_head, max_splits, seqlen_q)  # type: ignore[assignment]
-        shape_out = (batch_size, seqlen_q, num_head, headdim_v)  # type: ignore[assignment]
-        shape_lse = (batch_size, num_head, seqlen_q)  # type: ignore[assignment]
+        shape_oaccum = (max_splits, batch_size, num_head, seqlen_q, headdim_v)  # type: ignore[assignment]
+        shape_lseaccum = (max_splits, batch_size, num_head, seqlen_q)  # type: ignore[assignment]
     elif mode == "ragged":
-        seqlens_q = torch.randint(
-            1, seqlen_q + 1, (batch_size,), device=device, dtype=torch.int32
-        )
-        cu_seqlens_q = torch.cat(
-            [
-                torch.tensor([0], dtype=torch.int32, device=device),
-                seqlens_q.cumsum(dim=0),
-            ]
-        ).to(torch.int32)
-        total_q = (
-            cu_seqlens_q[-1].item() if not is_fake_mode() else batch_size * seqlen_q
-        )
-        max_seqlen_q = seqlen_q
-        shape_oaccum = (1, num_head, max_splits, total_q, headdim_v)  # type: ignore[assignment]
-        shape_lseaccum = (1, num_head, max_splits, total_q)  # type: ignore[assignment]
-        shape_out = (total_q, num_head, headdim_v)  # type: ignore[assignment]
-        shape_lse = (num_head, total_q)  # type: ignore[assignment]
+        if is_fake_mode():
+            total_q = batch_size * seqlen_q
+        else:
+            seqlens_q = torch.randint(
+                1, seqlen_q + 1, (batch_size,), device=device, dtype=torch.int32
+            )
+            cu_seqlens_q = torch.cat(
+                [
+                    torch.tensor([0], dtype=torch.int32, device=device),
+                    seqlens_q.cumsum(dim=0),
+                ]
+            ).to(torch.int32)
+            total_q = cu_seqlens_q[-1].item()
+        shape_oaccum = (max_splits, 1, num_head, total_q, headdim_v)  # type: ignore[assignment]
+        shape_lseaccum = (max_splits, 1, num_head, total_q)  # type: ignore[assignment]
     else:
         raise ValueError(f"Unsupported mode: {mode}")
+    if is_fake_mode():
+        out_partial = torch.empty(shape_oaccum, device=device, dtype=torch.float32)
+        lse_partial = torch.empty(shape_lseaccum, device=device, dtype=torch.float32)
+        flash_attn_combine(out_partial, lse_partial, out_dtype=dtype)
+        return
+
     if mode == "padded":
         seqused_q = torch.randint(
             1, seqlen_q + 1, (batch_size,), device=device, dtype=torch.int32
@@ -1667,27 +1658,12 @@ def test_combine(
 
     out_accum = torch.randn(shape_oaccum, device=device, dtype=torch.float32)
     lse_accum = torch.randn(shape_lseaccum, device=device, dtype=torch.float32)
-    out = torch.empty(shape_out, device=device, dtype=dtype)
-    lse = torch.empty(shape_lse, device=device, dtype=torch.float32)
-
-    fmha_fwd_combine(
-        out,
-        lse,
-        out_accum,
-        lse_accum,
-        64,  # tile_n
-        cu_seqlens_q,
-        seqused_q,
-        max_seqlen_q,
-        max_splits,
-        metadata,
-    )
 
     # Mask Seqlen
     if mode == "padded":
         for batch_idx, cur_seqlen_q in enumerate(seqused_q):
-            out_accum[batch_idx, ..., cur_seqlen_q:, :] = 0
-            lse_accum[batch_idx, ..., cur_seqlen_q:] = float("-inf")
+            out_accum[:, batch_idx, :, cur_seqlen_q:, :] = 0
+            lse_accum[:, batch_idx, :, cur_seqlen_q:] = float("-inf")
 
     # Mask Splits
     for batch_idx, cur_splits in enumerate(num_splits):
@@ -1696,19 +1672,30 @@ def test_combine(
             if mode == "ragged":
                 # pdb.set_trace()
                 out_accum[
-                    ...,
                     cur_splits:,
+                    0,
+                    :,
                     cu_seqlens_q[batch_idx] : cu_seqlens_q[batch_idx + 1],
                     :,
                 ] = 0
                 lse_accum[
-                    ...,
                     cur_splits:,
+                    0,
+                    :,
                     cu_seqlens_q[batch_idx] : cu_seqlens_q[batch_idx + 1],
                 ] = float("-inf")
             else:
-                out_accum[batch_idx, :, cur_splits:, :, :] = 0
-                lse_accum[batch_idx, :, cur_splits:, :] = float("-inf")
+                out_accum[cur_splits:, batch_idx, :, :, :] = 0
+                lse_accum[cur_splits:, batch_idx, :, :] = float("-inf")
+
+    out_partial = out_accum.contiguous()
+    lse_partial = lse_accum.contiguous()
+    out, lse = flash_attn_combine(out_partial, lse_partial, out_dtype=dtype)
+    if mode == "ragged":
+        out = out.squeeze(0)
+        lse = lse.squeeze(0).transpose(0, 1)
+    else:
+        lse = lse.transpose(1, 2)
 
     ref_out, ref_lse = attention_combine_ref(
         out_accum,
@@ -1727,6 +1714,66 @@ def test_combine(
             lse[batch_idx, ..., cur_seqlen_q:] = 0
 
     torch.set_printoptions(sci_mode=False)
+    atol, rtol = 1.5e-2, 1e-2
+    torch.testing.assert_close(lse, ref_lse, atol=atol, rtol=rtol)
+    torch.testing.assert_close(out, ref_out.to(out.dtype), atol=atol, rtol=rtol)
+
+
+@supported_musa_compute_capability([31])
+@maybe_fake_tensor_mode(fake=USE_FAKE_MODE)
+@pytest.mark.parametrize("num_splits", [129, 256])
+@pytest.mark.parametrize("reuse_outputs", [False, True])
+def test_combine_high_splits(
+    num_splits: int,
+    reuse_outputs: bool,
+) -> None:
+    device = "musa"
+    batch_size, num_head, seqlen_q, headdim_v = 2, 2, 2, 64
+    dtype = torch.bfloat16
+
+    out_partial = torch.randn(
+        (num_splits, batch_size, num_head, seqlen_q, headdim_v),
+        device=device,
+        dtype=torch.float32,
+    )
+    lse_partial = torch.randn(
+        (num_splits, batch_size, num_head, seqlen_q),
+        device=device,
+        dtype=torch.float32,
+    )
+    out_buf = (
+        torch.empty(
+            (batch_size, seqlen_q, num_head, headdim_v),
+            device=device,
+            dtype=dtype,
+        )
+        if reuse_outputs
+        else None
+    )
+    lse_buf = (
+        torch.empty(
+            (batch_size, num_head, seqlen_q),
+            device=device,
+            dtype=torch.float32,
+        ).transpose(1, 2)
+        if reuse_outputs
+        else None
+    )
+
+    out, lse = flash_attn_combine(
+        out_partial,
+        lse_partial,
+        out=out_buf,
+        lse=lse_buf,
+        out_dtype=dtype,
+    )
+    if reuse_outputs:
+        assert out is out_buf
+        assert lse is lse_buf
+
+    ref_out, ref_lse = attention_combine_ref(out_partial, lse_partial)
+    ref_lse = ref_lse.transpose(1, 2)
+
     atol, rtol = 1.5e-2, 1e-2
     torch.testing.assert_close(lse, ref_lse, atol=atol, rtol=rtol)
     torch.testing.assert_close(out, ref_out.to(out.dtype), atol=atol, rtol=rtol)

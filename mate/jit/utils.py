@@ -20,6 +20,7 @@ TVM_FFI_DLL_EXPORT_TYPED_FUNC({{func_name}}, {{func_name}});
 dtype_torch2mutlass_map = {
     torch.float16: "mutlass::half_t",
     torch.bfloat16: "mutlass::bfloat16_t",
+    torch.float32: "float",
 }
 
 
