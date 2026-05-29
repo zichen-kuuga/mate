@@ -1,4 +1,3 @@
-import functools
 import torch
 from typing import Tuple, Optional
 from mate.api_logging import mate_api
@@ -11,17 +10,13 @@ from mate.gemm import (
     gemm_fp8_nt_groupwise,
     ragged_k_moe_gemm_8bit,
 )
-from mate.jit.deep_gemm_attention import (
-    get_deep_gemm_attention_module,
-    get_metadata_module,
-)
 from mate.jit.gemm.deep_gemm.hyperconnection import get_hyperconnection_module
+from mate.jit.gemm.deep_gemm.mqa_logits import get_mqa_logits_module
+from mate.jit.gemm.deep_gemm.paged_mqa_logits import (
+    get_paged_mqa_logits_metadata_module,
+    get_paged_mqa_logits_module,
+)
 from mate.jit.runtime import ffi_to_torch
-
-
-@functools.cache
-def _get_module():
-    return get_deep_gemm_attention_module()
 
 
 def _resolve_num_mps(device: torch.device, num_mps: int) -> int:
@@ -214,9 +209,9 @@ def get_paged_mqa_logits_metadata(
         (num_mps + 1, 2), device=context_lens.device, dtype=torch.int32
     )
     batch_size = context_lens.shape[0]
-    get_metadata_module(batch_size).get_function("get_paged_mqa_logits_metadata")(
-        context_lens, block_kv, schedule_meta
-    )
+    get_paged_mqa_logits_metadata_module(batch_size).get_function(
+        "get_paged_mqa_logits_metadata"
+    )(context_lens, block_kv, schedule_meta)
     return schedule_meta
 
 
@@ -269,8 +264,20 @@ def fp8_paged_mqa_logits(
     Tensor
         FP32 logits, shape ``(batch_size * next_n, max_context_len)``
     """
+    next_n = q.shape[1]
+    num_heads = q.shape[2]
+    head_dim = q.shape[3]
+    block_kv = fused_kv_cache.shape[1]
+    is_context_lens_2d = context_lens.dim() == 2
+
     return ffi_to_torch(
-        _get_module().get_function("fp8_paged_mqa_logits")(
+        get_paged_mqa_logits_module(
+            next_n,
+            num_heads,
+            head_dim,
+            block_kv,
+            is_context_lens_2d,
+        ).get_function("fp8_paged_mqa_logits")(
             q,
             fused_kv_cache,
             weights,
@@ -336,8 +343,23 @@ def fp8_mqa_logits(
     kv_fp8, kv_scale = kv
     if max_seqlen_k > 0 and clean_logits:
         raise ValueError("max_seqlen_k is not supported with clean_logits")
+
+    seq_len = q.shape[0]
+    seq_len_kv = kv_fp8.shape[0]
+    num_heads = q.shape[1]
+    head_dim = q.shape[2]
+    compressed_logits = max_seqlen_k > 0
+    num_mps = _resolve_num_mps(q.device, 0)
+
     return ffi_to_torch(
-        _get_module().get_function("fp8_mqa_logits")(
+        get_mqa_logits_module(
+            seq_len,
+            seq_len_kv,
+            num_heads,
+            head_dim,
+            compressed_logits,
+            num_mps,
+        ).get_function("fp8_mqa_logits")(
             q,
             kv_fp8,
             weights,

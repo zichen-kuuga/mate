@@ -12,15 +12,6 @@ from .core import default_aot_path as default_aot_path
 from .core import gen_jit_spec as gen_jit_spec
 from .core import jit_spec_registry as jit_spec_registry
 from .core import temporary_max_jobs as temporary_max_jobs
-from .deep_gemm_attention import (
-    gen_deep_gemm_attention_aot as gen_deep_gemm_attention_aot,
-)
-from .deep_gemm_attention import (
-    gen_deep_gemm_attention_spec as gen_deep_gemm_attention_spec,
-)
-from .deep_gemm_attention import (
-    get_deep_gemm_attention_module as get_deep_gemm_attention_module,
-)
 from .flash_attention_ops import (
     gen_flash_attention_ops_aot as gen_flash_attention_ops_aot,
 )
@@ -38,6 +29,20 @@ from .gemm.deep_gemm.hyperconnection import (
 )
 from .gemm.deep_gemm.hyperconnection import (
     get_hyperconnection_module as get_hyperconnection_module,
+)
+from .gemm.deep_gemm.mqa_logits import gen_mqa_logits_aot as gen_mqa_logits_aot
+from .gemm.deep_gemm.mqa_logits import gen_mqa_logits_spec as gen_mqa_logits_spec
+from .gemm.deep_gemm.mqa_logits import (
+    get_mqa_logits_module as get_mqa_logits_module,
+)
+from .gemm.deep_gemm.paged_mqa_logits import (
+    gen_paged_mqa_logits_aot as gen_paged_mqa_logits_aot,
+)
+from .gemm.deep_gemm.paged_mqa_logits import (
+    gen_paged_mqa_logits_spec as gen_paged_mqa_logits_spec,
+)
+from .gemm.deep_gemm.paged_mqa_logits import (
+    get_paged_mqa_logits_module as get_paged_mqa_logits_module,
 )
 from .gemm_ops import gen_gemm_ops_aot as gen_gemm_ops_aot
 from .gemm_ops import gen_gemm_ops_spec as gen_gemm_ops_spec
@@ -63,9 +68,6 @@ __all__ = [
     "clear_cache_dir",
     "copy_built_kernels",
     "default_aot_path",
-    "gen_deep_gemm_attention_aot",
-    "gen_deep_gemm_attention_spec",
-    "get_deep_gemm_attention_module",
     "gen_flash_attention_ops_aot",
     "gen_flash_attention_ops_spec",
     "get_flash_attention_ops_module",
@@ -75,6 +77,12 @@ __all__ = [
     "gen_hyperconnection_aot",
     "gen_hyperconnection_spec",
     "get_hyperconnection_module",
+    "gen_mqa_logits_aot",
+    "gen_mqa_logits_spec",
+    "get_mqa_logits_module",
+    "gen_paged_mqa_logits_aot",
+    "gen_paged_mqa_logits_spec",
+    "get_paged_mqa_logits_module",
     "gen_mla_ops_aot",
     "gen_mla_ops_spec",
     "get_mla_ops_module",
@@ -104,8 +112,9 @@ def prewarm_modules(
     fmha_fwd_configs=None,
     include_flash_attention: bool = False,
     include_gemm: bool = False,
-    include_deep_gemm_attention: bool = False,
     include_hyperconnection: bool = False,
+    include_mqa_logits: bool = False,
+    include_paged_mqa_logits: bool = False,
     include_mla: bool = False,
     include_moe_fused_gate: bool = False,
     include_sage_attention: bool = False,
@@ -134,14 +143,18 @@ def prewarm_modules(
         from .gemm_ops import gen_gemm_ops_spec
 
         specs.append(gen_gemm_ops_spec())
-    if include_deep_gemm_attention:
-        from .deep_gemm_attention import gen_deep_gemm_attention_spec
-
-        specs.append(gen_deep_gemm_attention_spec())
     if include_hyperconnection:
         from .gemm.deep_gemm.hyperconnection import gen_hyperconnection_aot
 
         specs.extend(gen_hyperconnection_aot())
+    if include_mqa_logits:
+        from .gemm.deep_gemm.mqa_logits import gen_mqa_logits_aot
+
+        specs.extend(gen_mqa_logits_aot())
+    if include_paged_mqa_logits:
+        from .gemm.deep_gemm.paged_mqa_logits import gen_paged_mqa_logits_aot
+
+        specs.extend(gen_paged_mqa_logits_aot())
     if include_mla:
         from .mla_ops import gen_mla_ops_spec
 
