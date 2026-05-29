@@ -61,6 +61,18 @@ is visible:
 MATE_MUSA_ARCH_LIST=3.1 mate module-status
 ```
 
+## Runtime Wrapper Controls
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `MATE_DEEPGEMM_MK_ALIGNMENT` | `128` | Override the M-axis padding alignment returned by DeepGEMM wrapper `get_mk_alignment_for_contiguous_layout()`; supported values are `128` and `256` |
+
+Use `MATE_DEEPGEMM_MK_ALIGNMENT` when DeepGEMM-compatible contiguous grouped
+GEMM call sites need a non-default M-axis alignment. Callers should pad each
+expert segment and build `m_indices` using the same value returned by
+`get_mk_alignment_for_contiguous_layout()`. Set this variable before starting
+the Python process; the helper reads and caches the value on first use.
+
 ## Compiler and Build Controls
 
 | Variable | Default | Meaning |

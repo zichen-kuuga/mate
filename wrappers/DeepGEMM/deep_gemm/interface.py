@@ -16,6 +16,7 @@ from mate.gemm import (
     ragged_m_moe_gemm_16bit,
     ragged_m_moe_gemm_8bit,
 )
+from .utils import get_mk_alignment_for_contiguous_layout
 
 
 def bf16_gemm_nt(
@@ -63,8 +64,11 @@ def m_grouped_bf16_gemm_nt_contiguous(
     b: torch.Tensor,
     d: torch.Tensor,
     m_indices: torch.Tensor,
-    alignment_m: int = 128,
+    alignment_m: Optional[int] = None,
 ):
+    if alignment_m is None:
+        alignment_m = get_mk_alignment_for_contiguous_layout()
+
     ragged_m_moe_gemm_16bit(
         a,
         b,
@@ -105,10 +109,12 @@ def m_grouped_fp8_gemm_nt_contiguous(
     recipe: Optional[Tuple[int, int, int]] = None,
     compiled_dims: str = "nk",
     disable_ue8m0_cast: bool = True,
-    alignment_m: int = 128,
+    alignment_m: Optional[int] = None,
 ):
     if not disable_ue8m0_cast:
         raise Exception("m_grouped_fp8_gemm_nt_contiguous UE8M0 cast is not supported!")
+    if alignment_m is None:
+        alignment_m = get_mk_alignment_for_contiguous_layout()
 
     ragged_m_moe_gemm_8bit(
         a, b, m_indices, d, scale_granularity_mnk=recipe, alignment_m=alignment_m

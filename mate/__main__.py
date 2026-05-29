@@ -103,6 +103,7 @@ ENV_VARS = {
     "MATE_WORKSPACE_BASE": "Base directory for the MATE cache workspace",
     "MATE_DISABLE_JIT": "Disable runtime JIT and require matching AOT modules",
     "MATE_JIT_VERBOSE": "Show verbose ninja output for runtime JIT builds",
+    "MATE_DEEPGEMM_MK_ALIGNMENT": "DeepGEMM contiguous grouped GEMM M alignment (128 or 256)",
     "MATE_EXTRA_CFLAGS": "Extra host compiler flags for JIT builds",
     "MATE_EXTRA_MUSAFLAGS": "Extra mcc flags for JIT builds",
     "MATE_EXTRA_LDFLAGS": "Extra linker flags for JIT builds",

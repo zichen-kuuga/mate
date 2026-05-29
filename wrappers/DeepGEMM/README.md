@@ -118,6 +118,21 @@ Utility helpers re-exported from `deep_gemm.utils`:
 - `get_col_major_tma_aligned_tensor`
 - `get_mn_major_tma_aligned_tensor`
 
+## Contiguous Grouped GEMM Alignment
+
+`get_mk_alignment_for_contiguous_layout()` returns the M-axis padding alignment
+used by DeepGEMM-compatible contiguous grouped GEMM wrappers. It defaults to
+`128` and can be overridden with:
+
+```bash
+export MATE_DEEPGEMM_MK_ALIGNMENT=256
+```
+
+Only `128` and `256` are supported. Use the returned value when padding each
+expert segment and building `m_indices` for
+`m_grouped_{fp8,bf16}_gemm_nt_contiguous`. Set the environment variable before
+starting Python; the helper reads and caches the value on first use.
+
 ## Quick Start
 
 Minimal import example:
