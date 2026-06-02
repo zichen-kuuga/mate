@@ -8,4 +8,4 @@ python -m pytest -n auto -vv $DRYRUN_FILES --max-worker-restart 0
 
 unset MATE_DRY_RUN
 
-python -m pytest -vv .
+python -m pytest -vv . --guard-alloc --guard-mode tail

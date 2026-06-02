@@ -47,6 +47,8 @@ from .gemm.deep_gemm.paged_mqa_logits import (
 from .gemm_ops import gen_gemm_ops_aot as gen_gemm_ops_aot
 from .gemm_ops import gen_gemm_ops_spec as gen_gemm_ops_spec
 from .gemm_ops import get_gemm_ops_module as get_gemm_ops_module
+from .guard_allocator import gen_guard_allocator_aot as gen_guard_allocator_aot
+from .guard_allocator import gen_guard_allocator_spec as gen_guard_allocator_spec
 from .mla_ops import gen_mla_ops_aot as gen_mla_ops_aot
 from .mla_ops import gen_mla_ops_spec as gen_mla_ops_spec
 from .mla_ops import get_mla_ops_module as get_mla_ops_module
@@ -73,6 +75,8 @@ __all__ = [
     "get_flash_attention_ops_module",
     "gen_gemm_ops_aot",
     "gen_gemm_ops_spec",
+    "gen_guard_allocator_aot",
+    "gen_guard_allocator_spec",
     "get_gemm_ops_module",
     "gen_hyperconnection_aot",
     "gen_hyperconnection_spec",

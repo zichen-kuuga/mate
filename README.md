@@ -75,6 +75,7 @@ MATE provides a command-line interface for configuration, debugging, diagnostics
 | `mate check` | Validate the runtime environment |
 | `mate show-config` | Display installation and runtime configuration |
 | `mate env` | Show relevant environment variables |
+| `mate guard-run -- COMMAND` | Run a workload with the guarded MUSA allocator installed at startup |
 | `mate replay --dir PATH` | Replay API calls from Level 10 dumps |
 | `mate list-dumps PATH` | List recorded dump directories |
 
@@ -84,6 +85,7 @@ Example:
 mate check
 mate show-config
 mate env
+mate guard-run -- python your_script.py
 mate replay --dir mate_dumps/
 mate list-dumps mate_dumps/
 ```
@@ -91,6 +93,10 @@ mate list-dumps mate_dumps/
 See [docs/mate_cli.md](docs/mate_cli.md) for full CLI documentation.
 See [docs/environment_variables.md](docs/environment_variables.md) for the
 complete environment variable reference.
+
+## Memory Debug / Guard Allocator
+
+MATE includes a guarded MUSA allocator that can replace the default `torch_musa` allocator during debugging to help localize out-of-bounds reads and writes across MUSA workloads. Start with `mate guard-run --mode tail -- python your_script.py`, or enable it in tests with `pytest --guard-alloc`. The detailed workflow, pytest defaults, and limitations are documented in [docs/guard_allocator.md](docs/guard_allocator.md).
 
 ## Wrappers
 
@@ -126,6 +132,7 @@ make html
 ## Quick Links
 
 - CLI documentation: [docs/mate_cli.md](docs/mate_cli.md)
+- Guard allocator debugging: [docs/guard_allocator.md](docs/guard_allocator.md)
 - Environment variables: [docs/environment_variables.md](docs/environment_variables.md)
 - FlashAttention-3 compatibility summary: [docs/flash_attention.md](docs/flash_attention.md)
 - FlashAttention-3 wrapper: [wrappers/flash-attention/README.md](wrappers/flash-attention/README.md)

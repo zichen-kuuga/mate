@@ -11,6 +11,7 @@ from mate.jit.gemm.deep_gemm.hyperconnection import gen_hyperconnection_aot
 from mate.jit.gemm.deep_gemm.mqa_logits import gen_mqa_logits_aot
 from mate.jit.gemm.deep_gemm.paged_mqa_logits import gen_paged_mqa_logits_aot
 from mate.jit.gemm_ops import gen_gemm_ops_aot
+from mate.jit.guard_allocator import gen_guard_allocator_aot
 from mate.jit.mla_ops import gen_mla_ops_aot
 from mate.jit.moe_fused_gate import gen_moe_fused_gate_aot
 from mate.jit.sage_attention import gen_sage_attention_aot
@@ -94,6 +95,7 @@ def gen_all_modules(config: dict[str, object] | None = None):
     add_moe = bool(final_config["add_moe"])
 
     specs = []
+    specs.extend(gen_guard_allocator_aot())
     if attention_aot_level > 0:
         specs.extend(gen_fmha_aot(attention_aot_level))
         specs.extend(gen_mla_ops_aot())
