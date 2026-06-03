@@ -281,6 +281,58 @@ def test_metadata(
 
 
 @supported_musa_compute_capability([31])
+@pytest.mark.parametrize(
+    ("cu_seqlens_list", "max_seqlen"),
+    [
+        ([0, 128], 128),
+        ([0, 64, 128], 64),
+    ],
+)
+@torch.inference_mode()
+def test_varlen_mubin_preserves_noncontiguous_k_stride(
+    cu_seqlens_list: list[int],
+    max_seqlen: int,
+):
+    torch.manual_seed(123)
+    torch.musa.manual_seed(123)
+
+    device = "musa"
+    total_seqlen = cu_seqlens_list[-1]
+    num_heads = 24
+    head_dim = 64
+    dtype = torch.float16
+
+    qkv = torch.randn(total_seqlen, 3, num_heads, head_dim, device=device, dtype=dtype)
+    q, k_strided, v = qkv.unbind(dim=1)
+    assert k_strided.stride() == (3 * num_heads * head_dim, head_dim, 1)
+    assert not k_strided.is_contiguous()
+    cu_seqlens = torch.tensor(cu_seqlens_list, dtype=torch.int32, device=device)
+
+    out_strided = flash_attn_varlen_func(
+        q,
+        k_strided,
+        v,
+        cu_seqlens,
+        cu_seqlens,
+        max_seqlen,
+        max_seqlen,
+        backend="mubin",
+    )
+    out_contiguous = flash_attn_varlen_func(
+        q,
+        k_strided.contiguous(),
+        v,
+        cu_seqlens,
+        cu_seqlens,
+        max_seqlen,
+        max_seqlen,
+        backend="mubin",
+    )
+
+    torch.testing.assert_close(out_strided, out_contiguous, atol=1e-3, rtol=1e-3)
+
+
+@supported_musa_compute_capability([31])
 @maybe_fake_tensor_mode(fake=USE_FAKE_MODE)
 @pytest.mark.parametrize("dtype", [torch.bfloat16])
 @pytest.mark.parametrize("num_splits", [-1, 0, 5])

@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <initializer_list>
+#include <mute/layout.hpp>
 #include <optional>
 
 #include "asm_common.hpp"
@@ -56,7 +57,7 @@ struct FlashAttenASMArgs {
   int32_t head_stride_out{};
   int32_t seq_stride_out{};
 
-  int32_t nr_k{};
+  size_t  nr_k{};
   int32_t nr_mask{};  // unused
 
   double softmax_scale{};
@@ -104,7 +105,7 @@ struct FlashAttenVarlenASMArgs {
   int32_t total_seqlen_stride_out{};
   int32_t head_stride_out{};
 
-  int32_t nr_k{};
+  size_t  nr_k{};
   int32_t max_seqlen_q{};
   int32_t max_seqlen_kv{};
 
@@ -613,6 +614,32 @@ class FlashAttentionVarlenAsmKernel {
 
 }  // namespace mate::flash_attention
 
+namespace {
+
+size_t logical_span_elements(ffi::TensorView tensor, const char* name) {
+  TVM_FFI_ICHECK(tensor.ndim() == 3 || tensor.ndim() == 4) << name << " must be a 3D or 4D tensor";
+  if (tensor.size(0) == 0) {
+    return 0;
+  }
+  for (int32_t dim = 0; dim < tensor.ndim(); ++dim) {
+    if (tensor.size(dim) == 0) {
+      return 0;
+    }
+    TVM_FFI_ICHECK_GE(tensor.stride(dim), 0) << name << " must have non-negative strides";
+  }
+  if (tensor.ndim() == 3) {
+    auto layout = mute::make_layout(mute::make_shape(tensor.size(0), tensor.size(1), tensor.size(2)),
+                                    mute::make_stride(tensor.stride(0), tensor.stride(1), tensor.stride(2)));
+    return static_cast<size_t>(mute::cosize(layout));
+  }
+  auto layout =
+      mute::make_layout(mute::make_shape(tensor.size(0), tensor.size(1), tensor.size(2), tensor.size(3)),
+                        mute::make_stride(tensor.stride(0), tensor.stride(1), tensor.stride(2), tensor.stride(3)));
+  return static_cast<size_t>(mute::cosize(layout));
+}
+
+}  // namespace
+
 void dispatch_flash_atten_asm(ffi::TensorView q,
                               ffi::TensorView k,
                               ffi::TensorView v,
@@ -688,7 +715,7 @@ void dispatch_flash_atten_asm(ffi::TensorView q,
   args.head_stride_out  = static_cast<int32_t>(out.stride(2));
   args.seq_stride_out   = static_cast<int32_t>(out.stride(1));
 
-  args.nr_k          = static_cast<int32_t>(k.numel());
+  args.nr_k          = logical_span_elements(k, "k");
   args.softmax_scale = softmax_scale;
   args.p_q           = q.data_ptr();
   args.p_k           = k.data_ptr();
@@ -819,7 +846,7 @@ void dispatch_flash_atten_varlen_asm(ffi::TensorView q,
   args.total_seqlen_stride_out = static_cast<int32_t>(out.stride(0));
   args.head_stride_out         = static_cast<int32_t>(out.stride(1));
 
-  args.nr_k                = static_cast<int32_t>(k.numel());
+  args.nr_k                = logical_span_elements(k, "k");
   args.max_seqlen_q        = static_cast<int32_t>(max_seqlen_q);
   args.max_seqlen_kv       = static_cast<int32_t>(max_seqlen_kv);
   args.p_q                 = q.data_ptr();
