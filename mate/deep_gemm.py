@@ -2,6 +2,7 @@ import torch
 from typing import Tuple, Optional
 from mate.api_logging import mate_api
 from mate.gemm import (
+    bmm_fp8,
     ragged_m_moe_gemm_16bit,
     masked_moe_gemm_16bit,
     ragged_k_moe_gemm_16bit,
@@ -182,6 +183,121 @@ def fp8_gemm_nt(
     return gemm_fp8_nt_groupwise(
         a[0], b[0], a[1], b[1], scale_granularity_mnk=recipe, out=d
     )
+
+
+def _validate_fp8_einsum_pair(
+    name: str, value: Tuple[torch.Tensor, torch.Tensor]
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    if not isinstance(value, tuple) or len(value) != 2:
+        raise TypeError(f"{name} must be a tuple of (fp8_tensor, scale_tensor)")
+    tensor, scale = value
+    if tensor.dtype not in (torch.float8_e4m3fn, torch.float8_e5m2):
+        raise ValueError(f"{name}[0] must be an FP8 tensor")
+    if scale.dtype != torch.float32:
+        raise ValueError(f"{name}[1] must be a float32 scale tensor")
+    if tensor.device != scale.device:
+        raise ValueError(f"{name}[0] and {name}[1] must be on the same device")
+    return tensor, scale
+
+
+@mate_api
+def fp8_einsum(
+    expr: str,
+    a: Tuple[torch.Tensor, torch.Tensor],
+    b: Tuple[torch.Tensor, torch.Tensor],
+    d: torch.Tensor,
+    c: Optional[torch.Tensor] = None,
+    recipe: Tuple[int, int, int] = (1, 128, 128),
+) -> None:
+    r"""DeepGEMM-compatible FP8 einsum.
+
+    Supported expressions are ``"bhr,hdr->bhd"``, ``"bhd,hdr->bhr"``, and
+    ``"bhd,bhr->hdr"``. The quantization recipe must be ``(1, 128, 128)`` or
+    ``(1, 1, 128)``.
+    """
+    recipe_values = tuple(int(x) for x in recipe)
+    if len(recipe_values) != 3:
+        raise ValueError("fp8_einsum recipe must be a 3-tuple")
+    recipe = (recipe_values[0], recipe_values[1], recipe_values[2])
+    if recipe not in ((1, 128, 128), (1, 1, 128)):
+        raise ValueError("fp8_einsum only supports recipe (1, 128, 128) or (1, 1, 128)")
+
+    a_fp8, a_scale = _validate_fp8_einsum_pair("a", a)
+    b_fp8, b_scale = _validate_fp8_einsum_pair("b", b)
+    if a_fp8.device != b_fp8.device or a_fp8.device != d.device:
+        raise ValueError("a, b and d must be on the same device")
+    if c is not None:
+        if c.device != d.device:
+            raise ValueError("c must be on the same device as d")
+        if c.dtype != torch.float32 or d.dtype != torch.float32:
+            raise ValueError("fp8_einsum with c expects fp32 c and d tensors")
+
+    if expr == "bhr,hdr->bhd":
+        if a_fp8.dim() != 3 or b_fp8.dim() != 3 or d.dim() != 3:
+            raise ValueError("fp8_einsum('bhr,hdr->bhd') expects 3D tensors")
+        batch, heads, r_dim = a_fp8.shape
+        h_b, d_dim, r_b = b_fp8.shape
+        if heads != h_b or r_dim != r_b or tuple(d.shape) != (batch, heads, d_dim):
+            raise ValueError("expected a[b,h,r], b[h,d,r] and d[b,h,d]")
+        c_view = c.permute(1, 0, 2) if c is not None else None
+        bmm_fp8(
+            a_fp8.permute(1, 0, 2),
+            b_fp8,
+            a_scale.permute(1, 0, 2),
+            b_scale,
+            d.dtype,
+            out=d.permute(1, 0, 2),
+            scale_granularity_mnk=recipe,
+            c=c_view,
+            major_a_mode="K",
+            major_b_mode="K",
+        )
+        return None
+
+    if expr == "bhd,hdr->bhr":
+        if a_fp8.dim() != 3 or b_fp8.dim() != 3 or d.dim() != 3:
+            raise ValueError("fp8_einsum('bhd,hdr->bhr') expects 3D tensors")
+        batch, heads, d_dim = a_fp8.shape
+        h_b, d_b, r_dim = b_fp8.shape
+        if heads != h_b or d_dim != d_b or tuple(d.shape) != (batch, heads, r_dim):
+            raise ValueError("expected a[b,h,d], b[h,d,r] and d[b,h,r]")
+        c_view = c.permute(1, 0, 2) if c is not None else None
+        bmm_fp8(
+            a_fp8.permute(1, 0, 2),
+            b_fp8,
+            a_scale.permute(1, 0, 2),
+            b_scale,
+            d.dtype,
+            out=d.permute(1, 0, 2),
+            scale_granularity_mnk=recipe,
+            c=c_view,
+            major_a_mode="K",
+            major_b_mode="N",
+        )
+        return None
+
+    if expr == "bhd,bhr->hdr":
+        if a_fp8.dim() != 3 or b_fp8.dim() != 3 or d.dim() != 3:
+            raise ValueError("fp8_einsum('bhd,bhr->hdr') expects 3D tensors")
+        batch, heads, d_dim = a_fp8.shape
+        b_batch, h_b, r_dim = b_fp8.shape
+        if batch != b_batch or heads != h_b or tuple(d.shape) != (heads, d_dim, r_dim):
+            raise ValueError("expected a[b,h,d], b[b,h,r] and d[h,d,r]")
+        bmm_fp8(
+            a_fp8.permute(1, 0, 2),
+            b_fp8.permute(1, 0, 2),
+            a_scale.permute(1, 0, 2),
+            b_scale.permute(1, 0, 2),
+            d.dtype,
+            out=d,
+            scale_granularity_mnk=recipe,
+            c=c,
+            major_a_mode="M",
+            major_b_mode="N",
+        )
+        return None
+
+    raise ValueError(f"Unsupported fp8_einsum expression: {expr}")
 
 
 @mate_api

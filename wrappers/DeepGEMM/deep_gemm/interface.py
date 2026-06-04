@@ -2,6 +2,7 @@ import torch
 from typing import Optional, Tuple
 
 from mate.deep_gemm import (
+    fp8_einsum as mate_fp8_einsum,
     fp8_mqa_logits as mate_fp8_mqa_logits,
     fp8_paged_mqa_logits as mate_fp8_paged_mqa_logits,
     get_paged_mqa_logits_metadata as mate_get_paged_mqa_logits_metadata,
@@ -190,6 +191,17 @@ def fp8_gemm_nt(
     return gemm_fp8_nt_groupwise(
         a[0], b[0], a[1], b[1], scale_granularity_mnk=recipe, out=d
     )
+
+
+def fp8_einsum(
+    expr: str,
+    a: Tuple[torch.Tensor, torch.Tensor],
+    b: Tuple[torch.Tensor, torch.Tensor],
+    d: torch.Tensor,
+    c: Optional[torch.Tensor] = None,
+    recipe: Tuple[int, int, int] = (1, 128, 128),
+):
+    return mate_fp8_einsum(expr, a, b, d, c=c, recipe=recipe)
 
 
 def tf32_hc_prenorm_gemm(

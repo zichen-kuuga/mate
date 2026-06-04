@@ -529,6 +529,9 @@ def bmm_fp8(
     backend: str = "auto",
     scale_granularity_mnk: Optional[Tuple[int, int, int]] = None,
     output_scale: Optional[torch.Tensor] = None,
+    c: Optional[torch.Tensor] = None,
+    major_a_mode: Literal["K", "M"] = "K",
+    major_b_mode: Literal["N", "K"] = "K",
 ):
     """
     Perform batched matrix multiplication with FP8 quantized tensors.
@@ -539,11 +542,15 @@ def bmm_fp8(
     Parameters
     ----------
     a : Tensor
-        Input tensor A with shape ``(batch, m, k)`` in FP8 format (e4m3/e5m2).
-        The **`k`** dimension must be contiguous.
+        Input tensor A in FP8 format (e4m3/e5m2). Shape is
+        ``(batch, m, k)`` when ``major_a_mode="K"`` and
+        ``(batch, k, m)`` when ``major_a_mode="M"``. The declared major
+        matrix dimension must have stride 1.
     b : Tensor
-        Input tensor B with shape ``(batch, k, n)`` in FP8 format (e4m3/e5m2).
-        The **`k`** dimension must be contiguous.
+        Input tensor B in FP8 format (e4m3/e5m2). Shape is
+        ``(batch, n, k)`` by default with ``major_b_mode="K"`` and
+        ``(batch, k, n)`` when ``major_b_mode="N"``. The declared
+        major matrix dimension must have stride 1.
     a_scale : Tensor
         Scaling factors for tensor A with shape depending on scale_granularity.
         Should be of fp32 type.
@@ -551,7 +558,8 @@ def bmm_fp8(
         Scaling factors for tensor B with shape depending on scale_granularity.
         Should be of fp32 type.
     out_dtype : torch.dtype
-        Data type for the output tensor. Only torch.bfloat16 and torch.float16 are supported.
+        Data type for the output tensor. torch.bfloat16, torch.float16 and
+        torch.float32 are supported.
     out : Optional[Tensor]
         Pre-allocated output tensor with shape ``(batch, m, n)``.
         Default is None.
@@ -562,8 +570,18 @@ def bmm_fp8(
         Default is "auto".
     scale_granularity_mnk : Optional[Tuple[int, int, int]]
         Granularity of scaling for batch, m, and n dimensions respectively.
-        Only ``(-1, -1, -1)`` and ``(1, -1, -1)`` are supported.
+        ``(-1, -1, -1)``, ``(1, -1, -1)``, ``(1, 128, 128)`` and
+        ``(1, 1, 128)`` are supported.
         If None, defaults to ``(-1, -1, -1)``.
+    c : Optional[Tensor]
+        Optional FP32 accumulation tensor with shape ``(batch, m, n)``.
+    major_a_mode : str
+        ``"K"`` treats A as ``(batch, m, k)``; ``"M"`` treats A as
+        ``(batch, k, m)`` and asks MatMulLt to transpose A.
+    major_b_mode : str
+        ``"K"`` treats B as ``(batch, n, k)`` and asks MatMulLt to
+        transpose B. ``"N"`` treats B as ``(batch, k, n)``.
+        Default is ``"K"``.
 
     Returns
     -------
@@ -577,18 +595,74 @@ def bmm_fp8(
     if scale_granularity_mnk is None:
         scale_granularity_mnk = (-1, -1, -1)
 
-    if out is None:
-        batch = a.size(0)
-        m = a.size(1)
-        n = b.size(2)
+    if major_a_mode not in ("K", "M"):
+        raise ValueError("major_a_mode must be either 'K' or 'M'")
+    if major_b_mode not in ("N", "K"):
+        raise ValueError("major_b_mode must be either 'N' or 'K'")
 
-        if out_dtype not in [torch.bfloat16, torch.float16]:
-            raise ValueError("Only bf16 and fp16 are supported for out_type!")
+    batch = a.size(0)
+    if major_a_mode == "K":
+        m = a.size(1)
+        k = a.size(2)
+    else:
+        k = a.size(1)
+        m = a.size(2)
+
+    if major_b_mode == "N":
+        b_k = b.size(1)
+        n = b.size(2)
+    else:
+        n = b.size(1)
+        b_k = b.size(2)
+
+    if b.size(0) != batch or b_k != k:
+        raise ValueError(
+            "bmm_fp8 expects A as [batch,m,k] or [batch,k,m] according to "
+            "major_a_mode, and B as [batch,k,n] or [batch,n,k] according to "
+            "major_b_mode"
+        )
+
+    if out is None:
+        if out_dtype not in [torch.bfloat16, torch.float16, torch.float32]:
+            raise ValueError("Only bf16, fp16 and fp32 are supported for out_type!")
 
         out = torch.empty((batch, m, n), dtype=out_dtype, device=a.device)
+    else:
+        if tuple(out.shape) != (batch, m, n):
+            raise ValueError(
+                f"out must have shape {(batch, m, n)}, got {tuple(out.shape)}"
+            )
+        if out.device != a.device:
+            raise ValueError(f"out must be on device {a.device}, got {out.device}")
+        if out.dtype not in [torch.bfloat16, torch.float16, torch.float32]:
+            raise ValueError("Only bf16, fp16 and fp32 are supported for out_type!")
+
+    if c is not None:
+        if tuple(c.shape) != (batch, m, n):
+            raise ValueError(f"c must have shape {(batch, m, n)}, got {tuple(c.shape)}")
+        if c.device != a.device:
+            raise ValueError(f"c must be on device {a.device}, got {c.device}")
+        if c.dtype != out.dtype:
+            raise ValueError("c must have the same dtype as out")
+        if out.dtype != torch.float32:
+            raise ValueError("bmm_fp8 with c only supports fp32 output")
+
+    if c is not None and k == 0:
+        if out.data_ptr() != c.data_ptr():
+            out.copy_(c)
+        return out
 
     _get_module().get_function("bmm_fp8")(
-        a, b, a_scale, b_scale, out, scale_granularity_mnk, backend
+        a,
+        b,
+        a_scale,
+        b_scale,
+        out,
+        scale_granularity_mnk,
+        backend,
+        c,
+        major_a_mode,
+        major_b_mode,
     )
     return out
 

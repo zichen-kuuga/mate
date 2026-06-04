@@ -5,6 +5,7 @@ from .interface import (
     bf16_m_grouped_gemm_nt_masked,
     bf16_gemm_nt,
     # legacy aliases
+    fp8_einsum,
     fp8_m_grouped_gemm_nt_masked,
     fp8_gemm_nt,
     fp8_mqa_logits,
@@ -77,6 +78,7 @@ __all__ = [
     "m_grouped_fp8_gemm_nt_contiguous",
     "m_grouped_fp8_gemm_nt_masked",
     "fp8_gemm_nt",
+    "fp8_einsum",
     # MQA
     "get_paged_mqa_logits_metadata",
     "fp8_paged_mqa_logits",

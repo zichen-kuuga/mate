@@ -15,6 +15,111 @@ from mate.testing.utils import (
 from mate.testing import supported_musa_compute_capability
 
 
+def _quantize_einsum_a(x: torch.Tensor):
+    return group_quantize_fp8(
+        x,
+        (*x.shape[:-1], ceil_div(x.size(-1), 128)),
+        (*([1] * (x.dim() - 1)), 128),
+        torch.float8_e4m3fn,
+        "K",
+    )
+
+
+def _quantize_einsum_b_nk(x: torch.Tensor, recipe):
+    _, scale_granularity_n, scale_granularity_k = recipe
+    return group_quantize_fp8(
+        x,
+        (
+            x.size(0),
+            ceil_div(x.size(1), scale_granularity_n),
+            ceil_div(x.size(2), scale_granularity_k),
+        ),
+        (1, scale_granularity_n, scale_granularity_k),
+        torch.float8_e4m3fn,
+        "K",
+    )
+
+
+def _quantize_einsum_batch_k(x: torch.Tensor):
+    return group_quantize_fp8(
+        x,
+        (ceil_div(x.size(0), 128), x.size(1), x.size(2)),
+        (128, 1, 1),
+        torch.float8_e4m3fn,
+        "K",
+    )
+
+
+@supported_musa_compute_capability([31])
+@pytest.mark.parametrize("recipe", [(1, 128, 128), (1, 1, 128)])
+def test_fp8_einsum_bhr_hdr_bhd(recipe):
+    batch, heads, r_dim, d_dim = 4, 2, 128, 256
+    x = torch.rand((batch, heads, r_dim), device="musa", dtype=torch.float32)
+    y = torch.rand((heads, d_dim, r_dim), device="musa", dtype=torch.float32)
+    x_fp8, x_scale = _quantize_einsum_a(x)
+    y_fp8, y_scale = _quantize_einsum_b_nk(y, recipe)
+    out = torch.empty((batch, heads, d_dim), device="musa", dtype=torch.bfloat16)
+
+    ref = torch.einsum(
+        "bhr,hdr->bhd",
+        group_dequantize_fp8(x_fp8, x_scale, "K"),
+        group_dequantize_fp8(y_fp8, y_scale, "K"),
+    )
+
+    mate.deep_gemm.fp8_einsum(
+        "bhr,hdr->bhd", (x_fp8, x_scale), (y_fp8, y_scale), out, recipe=recipe
+    )
+
+    torch.testing.assert_close(out.float(), ref, rtol=5e-3, atol=5e-3)
+
+
+@supported_musa_compute_capability([31])
+def test_fp8_einsum_bhd_hdr_bhr():
+    batch, heads, d_dim, r_dim = 4, 2, 128, 256
+    recipe = (1, 128, 128)
+    x = torch.rand((batch, heads, d_dim), device="musa", dtype=torch.float32)
+    y = torch.rand((heads, d_dim, r_dim), device="musa", dtype=torch.float32)
+    x_fp8, x_scale = _quantize_einsum_a(x)
+    y_fp8, y_scale = _quantize_einsum_b_nk(y, recipe)
+    out = torch.empty((batch, heads, r_dim), device="musa", dtype=torch.bfloat16)
+
+    ref = torch.einsum(
+        "bhd,hdr->bhr",
+        group_dequantize_fp8(x_fp8, x_scale, "K"),
+        group_dequantize_fp8(y_fp8, y_scale, "K"),
+    )
+
+    mate.deep_gemm.fp8_einsum(
+        "bhd,hdr->bhr", (x_fp8, x_scale), (y_fp8, y_scale), out, recipe=recipe
+    )
+
+    torch.testing.assert_close(out.float(), ref, rtol=5e-3, atol=5e-3)
+
+
+@supported_musa_compute_capability([31])
+def test_fp8_einsum_bhd_bhr_hdr_with_c():
+    batch, heads, d_dim, r_dim = 128, 2, 128, 128
+    recipe = (1, 1, 128)
+    x = torch.rand((batch, heads, d_dim), device="musa", dtype=torch.float32)
+    y = torch.rand((batch, heads, r_dim), device="musa", dtype=torch.float32)
+    x_fp8, x_scale = _quantize_einsum_batch_k(x)
+    y_fp8, y_scale = _quantize_einsum_batch_k(y)
+    out = torch.randn((heads, d_dim, r_dim), device="musa", dtype=torch.float32)
+    c = out.clone()
+
+    ref = c + torch.einsum(
+        "bhd,bhr->hdr",
+        group_dequantize_fp8(x_fp8, x_scale, "K"),
+        group_dequantize_fp8(y_fp8, y_scale, "K"),
+    )
+
+    mate.deep_gemm.fp8_einsum(
+        "bhd,bhr->hdr", (x_fp8, x_scale), (y_fp8, y_scale), out, c, recipe=recipe
+    )
+
+    torch.testing.assert_close(out, ref, rtol=5e-3, atol=5e-3)
+
+
 def kv_cache_cast_to_fp8(x: torch.Tensor) -> torch.Tensor:
     num_blocks, block_size, num_heads, head_dim = x.shape
     assert num_heads == 1
