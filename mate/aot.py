@@ -7,6 +7,7 @@ import tvm_ffi.cpp  # noqa: F401
 
 from mate.jit import build_jit_specs, copy_built_kernels, env as jit_env
 from mate.jit.attention.fmha import gen_fmha_aot
+from mate.jit.gemm.deep_gemm.gemm import gen_deep_gemm_gemm_aot
 from mate.jit.gemm.deep_gemm.hyperconnection import gen_hyperconnection_aot
 from mate.jit.gemm.deep_gemm.mqa_logits import gen_mqa_logits_aot
 from mate.jit.gemm.deep_gemm.paged_mqa_logits import gen_paged_mqa_logits_aot
@@ -102,6 +103,7 @@ def gen_all_modules(config: dict[str, object] | None = None):
         specs.extend(gen_sage_attention_aot())
     if add_gemm:
         specs.extend(gen_gemm_ops_aot())
+        specs.extend(gen_deep_gemm_gemm_aot())
         specs.extend(gen_mqa_logits_aot())
         specs.extend(gen_paged_mqa_logits_aot())
         specs.extend(gen_hyperconnection_aot())
@@ -183,7 +185,7 @@ def main() -> None:
         type=parse_bool,
         default=True,
         help="Whether to include the GEMM family in the AOT build "
-        "(gemm ops and deep_gemm attention).",
+        "(gemm ops, deep_gemm_gemm, and deep_gemm attention).",
     )
     parser.add_argument(
         "--add-moe",

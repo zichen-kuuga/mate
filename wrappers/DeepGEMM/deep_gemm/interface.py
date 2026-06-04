@@ -66,6 +66,7 @@ def m_grouped_bf16_gemm_nt_contiguous(
     d: torch.Tensor,
     m_indices: torch.Tensor,
     alignment_m: Optional[int] = None,
+    backend: str = "auto",
 ):
     if alignment_m is None:
         alignment_m = get_mk_alignment_for_contiguous_layout()
@@ -76,6 +77,7 @@ def m_grouped_bf16_gemm_nt_contiguous(
         m_indices,
         d,
         alignment_m=alignment_m,
+        backend=backend,
     )
 
 
@@ -88,6 +90,7 @@ def m_grouped_bf16_gemm_nt_masked(
     compiled_dims: str = "nk",
     enable_overlap: bool = False,
     signal: torch.Tensor = None,
+    backend: str = "auto",
 ):
     res = masked_moe_gemm_16bit(
         a,
@@ -97,6 +100,7 @@ def m_grouped_bf16_gemm_nt_masked(
         expect_tokens=expected_m,
         enable_overlap=enable_overlap,
         signal=signal,
+        backend=backend,
     )
 
     return res[2:] if enable_overlap else None
@@ -111,6 +115,7 @@ def m_grouped_fp8_gemm_nt_contiguous(
     compiled_dims: str = "nk",
     disable_ue8m0_cast: bool = True,
     alignment_m: Optional[int] = None,
+    backend: str = "auto",
 ):
     if not disable_ue8m0_cast:
         raise Exception("m_grouped_fp8_gemm_nt_contiguous UE8M0 cast is not supported!")
@@ -118,7 +123,13 @@ def m_grouped_fp8_gemm_nt_contiguous(
         alignment_m = get_mk_alignment_for_contiguous_layout()
 
     ragged_m_moe_gemm_8bit(
-        a, b, m_indices, d, scale_granularity_mnk=recipe, alignment_m=alignment_m
+        a,
+        b,
+        m_indices,
+        d,
+        scale_granularity_mnk=recipe,
+        alignment_m=alignment_m,
+        backend=backend,
     )
 
 
@@ -133,6 +144,7 @@ def m_grouped_fp8_gemm_nt_masked(
     disable_ue8m0_cast: bool = True,
     enable_overlap: bool = False,
     signal: torch.Tensor = None,
+    backend: str = "auto",
 ):
     if not disable_ue8m0_cast:
         raise Exception("m_grouped_fp8_gemm_nt_masked UE8M0 cast is not supported!")
@@ -146,6 +158,7 @@ def m_grouped_fp8_gemm_nt_masked(
         expected_m,
         enable_overlap=enable_overlap,
         signal=signal,
+        backend=backend,
     )
 
     return res[2:] if enable_overlap else None

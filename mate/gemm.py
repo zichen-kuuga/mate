@@ -1,10 +1,18 @@
 import functools
+from typing import Literal, Optional, Tuple, cast
+
 import torch
+
 from mate.api_logging import mate_api
 from mate._backend import resolve_backend
+from mate.jit.gemm.deep_gemm.gemm import (
+    GEMM_TYPE_M_GROUPED_CONTIGUOUS,
+    GEMM_TYPE_M_GROUPED_MASKED,
+    get_deep_gemm_gemm_module,
+)
 from mate.jit.gemm_ops import get_gemm_ops_module
+from mate.mate_runtime import resolve_num_mps
 from mate.utils import ceil_div
-from typing import Tuple, Optional, Literal
 
 
 @functools.cache
@@ -25,6 +33,7 @@ def ragged_m_moe_gemm_16bit(
     major_b_mode: Optional[Literal["N", "K"]] = "K",
     num_mp: Optional[int] = None,
     alignment_m: Optional[int] = None,
+    backend: Optional[Literal["auto", "mubin", "mutlass"]] = "auto",
 ):
     """
     Perform 16-bit GEMM operation for MoE (Mixture of Experts) with ragged tensor inputs.
@@ -73,26 +82,63 @@ def ragged_m_moe_gemm_16bit(
     if alignment_m is None:
         alignment_m = 128
 
+    backend = cast(
+        Literal["auto", "mubin", "mutlass"],
+        resolve_backend(backend, supported=("mubin", "mutlass"), default="auto"),
+    )
+
     if gemm_mode == "per_token":
-        _get_module().get_function("ragged_moe_gemm_16bit")(
-            input_a,
-            input_b,
-            ragged_tokens_info,
-            out,
-            False,
-            None,
-            alignment_m,
-        )
+        if backend == "mutlass":
+            dispatch_name, mod = get_deep_gemm_gemm_module(
+                kind="bf16",
+                gemm_type=GEMM_TYPE_M_GROUPED_CONTIGUOUS,
+                config_m=input_a.shape[0],
+                alignment_m=alignment_m,
+            )
+            mod.get_function(dispatch_name)(
+                input_a,
+                input_b,
+                out,
+                ragged_tokens_info,
+                0,
+                resolve_num_mps(input_a.device, num_mp),
+            )
+        else:
+            _get_module().get_function("ragged_moe_gemm_16bit")(
+                input_a,
+                input_b,
+                ragged_tokens_info,
+                out,
+                False,
+                None,
+                alignment_m,
+            )
     elif gemm_mode == "per_expert":
-        _get_module().get_function("m_grouped_contig_gemm_16bit")(
-            input_a,
-            input_b,
-            ragged_tokens_info,
-            out,
-            major_a_mode,
-            major_b_mode,
-            num_mp,
-        )
+        if backend == "mutlass":
+            dispatch_name, mod = get_deep_gemm_gemm_module(
+                kind="bf16",
+                gemm_type=GEMM_TYPE_M_GROUPED_CONTIGUOUS,
+                config_m=input_a.shape[0],
+                alignment_m=alignment_m,
+            )
+            mod.get_function(dispatch_name)(
+                input_a,
+                input_b,
+                out,
+                ragged_tokens_info,
+                0,
+                resolve_num_mps(input_a.device, num_mp),
+            )
+        else:
+            _get_module().get_function("m_grouped_contig_gemm_16bit")(
+                input_a,
+                input_b,
+                ragged_tokens_info,
+                out,
+                major_a_mode,
+                major_b_mode,
+                num_mp,
+            )
     else:
         assert False, "Not supported gemm mode."
 
@@ -108,6 +154,7 @@ def masked_moe_gemm_16bit(
     expect_tokens: Optional[int] = None,
     enable_overlap: bool = False,
     signal: Optional[torch.Tensor] = None,
+    backend: Optional[Literal["auto", "mubin", "mutlass"]] = "auto",
 ):
     """
     Perform 16-bit GEMM operation for MoE (Mixture of Experts) with masked tensor inputs.
@@ -151,6 +198,11 @@ def masked_moe_gemm_16bit(
     if expect_tokens is None:
         expect_tokens = 0
 
+    backend = cast(
+        Literal["auto", "mubin", "mutlass"],
+        resolve_backend(backend, supported=("mubin", "mutlass"), default="auto"),
+    )
+
     if not enable_overlap:
         signal = None
 
@@ -165,6 +217,26 @@ def masked_moe_gemm_16bit(
             dtype=torch.int32,
             device=a.device,
         )
+
+    if backend == "mutlass":
+        if enable_overlap:
+            raise NotImplementedError(
+                'backend="mutlass" does not support enable_overlap'
+            )
+        dispatch_name, mod = get_deep_gemm_gemm_module(
+            kind="bf16",
+            gemm_type=GEMM_TYPE_M_GROUPED_MASKED,
+            config_m=expect_tokens,
+        )
+        mod.get_function(dispatch_name)(
+            a,
+            b,
+            out,
+            masked_tokens_info,
+            int(expect_tokens),
+            resolve_num_mps(a.device),
+        )
+        return out
 
     res = _get_module().get_function("masked_moe_gemm_16bit")(
         a,
@@ -192,6 +264,7 @@ def ragged_m_moe_gemm_8bit(
     scale_granularity_mnk: Optional[Tuple[int, int, int]] = None,
     num_mp: Optional[int] = None,
     alignment_m: Optional[int] = None,
+    backend: Optional[Literal["auto", "mubin", "mutlass"]] = "auto",
 ):
     """
     Perform 8-bit GEMM operation for MoE (Mixture of Experts) with ragged tensor inputs.
@@ -252,26 +325,71 @@ def ragged_m_moe_gemm_8bit(
     if alignment_m is None:
         alignment_m = 128
 
+    backend = cast(
+        Literal["auto", "mubin", "mutlass"],
+        resolve_backend(backend, supported=("mubin", "mutlass"), default="auto"),
+    )
+
     if gemm_mode == "per_token":
-        _get_module().get_function("ragged_moe_gemm_8bit")(
-            input_a,
-            input_b,
-            ragged_tokens_info,
-            scale_granularity_mnk,
-            out,
-            alignment_m,
-        )
+        if backend == "mutlass":
+            a_fp8, scale_a = input_a
+            b_fp8, scale_b = input_b
+            dispatch_name, mod = get_deep_gemm_gemm_module(
+                kind="fp8",
+                gemm_type=GEMM_TYPE_M_GROUPED_CONTIGUOUS,
+                config_m=a_fp8.shape[0],
+                alignment_m=alignment_m,
+            )
+            mod.get_function(dispatch_name)(
+                a_fp8,
+                scale_a,
+                b_fp8,
+                scale_b,
+                out,
+                ragged_tokens_info,
+                0,
+                resolve_num_mps(a_fp8.device, num_mp),
+            )
+        else:
+            _get_module().get_function("ragged_moe_gemm_8bit")(
+                input_a,
+                input_b,
+                ragged_tokens_info,
+                scale_granularity_mnk,
+                out,
+                alignment_m,
+            )
     elif gemm_mode == "per_expert":
-        _get_module().get_function("m_grouped_contig_gemm_8bit")(
-            input_a,
-            input_b,
-            ragged_tokens_info,
-            scale_granularity_mnk,
-            out,
-            major_a_mode,
-            major_b_mode,
-            num_mp,
-        )
+        if backend == "mutlass":
+            a_fp8, scale_a = input_a
+            b_fp8, scale_b = input_b
+            dispatch_name, mod = get_deep_gemm_gemm_module(
+                kind="fp8",
+                gemm_type=GEMM_TYPE_M_GROUPED_CONTIGUOUS,
+                config_m=a_fp8.shape[0],
+                alignment_m=alignment_m,
+            )
+            mod.get_function(dispatch_name)(
+                a_fp8,
+                scale_a,
+                b_fp8,
+                scale_b,
+                out,
+                ragged_tokens_info,
+                0,
+                resolve_num_mps(a_fp8.device, num_mp),
+            )
+        else:
+            _get_module().get_function("m_grouped_contig_gemm_8bit")(
+                input_a,
+                input_b,
+                ragged_tokens_info,
+                scale_granularity_mnk,
+                out,
+                major_a_mode,
+                major_b_mode,
+                num_mp,
+            )
     else:
         assert False, "Not supported gemm mode"
 
@@ -288,6 +406,7 @@ def masked_moe_gemm_8bit(
     expect_tokens: Optional[int] = None,
     enable_overlap: bool = False,
     signal: Optional[torch.Tensor] = None,
+    backend: Optional[Literal["auto", "mubin", "mutlass"]] = "auto",
 ):
     """
     Perform 8-bit GEMM operation for MoE (Mixture of Experts) with masked tensor inputs.
@@ -337,6 +456,11 @@ def masked_moe_gemm_8bit(
     if scale_granularity_mnk is None:
         scale_granularity_mnk = (1, 128, 128)
 
+    backend = cast(
+        Literal["auto", "mubin", "mutlass"],
+        resolve_backend(backend, supported=("mubin", "mutlass"), default="auto"),
+    )
+
     if expect_tokens is None:
         expect_tokens = 0
 
@@ -355,6 +479,30 @@ def masked_moe_gemm_8bit(
             dtype=torch.int32,
             device=a.device,
         )
+
+    if backend == "mutlass":
+        if enable_overlap:
+            raise NotImplementedError(
+                'backend="mutlass" does not support enable_overlap'
+            )
+        a_fp8, scale_a = input_a
+        b_fp8, scale_b = input_b
+        dispatch_name, mod = get_deep_gemm_gemm_module(
+            kind="fp8",
+            gemm_type=GEMM_TYPE_M_GROUPED_MASKED,
+            config_m=expect_tokens,
+        )
+        mod.get_function(dispatch_name)(
+            a_fp8,
+            scale_a,
+            b_fp8,
+            scale_b,
+            out,
+            masked_tokens_info,
+            int(expect_tokens),
+            resolve_num_mps(a_fp8.device),
+        )
+        return out
 
     res = _get_module().get_function("masked_moe_gemm_8bit")(
         input_a,

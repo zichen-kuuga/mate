@@ -2,6 +2,7 @@ from . import impl as impl
 from . import layout as layout
 from .impl import get_num_sms as get_num_sms
 from .impl import get_tc_util as get_tc_util
+from .impl import resolve_num_sms as resolve_num_sms
 from .impl import set_num_sms as set_num_sms
 from .impl import set_tc_util as set_tc_util
 from .layout import (
@@ -16,6 +17,7 @@ __all__ = [
     "impl",
     "layout",
     "get_num_sms",
+    "resolve_num_sms",
     "set_num_sms",
     "get_tc_util",
     "set_tc_util",

@@ -380,8 +380,9 @@ def get_deepgemm_group_gemm_contig_cases():
 @pytest.mark.parametrize("b_fp8_type", [torch.float8_e4m3fn])
 @pytest.mark.parametrize("out_dtype", [torch.bfloat16])
 @pytest.mark.parametrize("alignment_m", [128, 256])
+@pytest.mark.parametrize("backend", ["mubin", "mutlass"])
 def test_m_grouped_fp8_gemm_nt_contiguous(
-    ms_per_group, n, k, a_fp8_type, b_fp8_type, out_dtype, alignment_m
+    ms_per_group, n, k, a_fp8_type, b_fp8_type, out_dtype, alignment_m, backend
 ):
     quant_tile = 128
     scale_granularity_mnk = (1, quant_tile, quant_tile)
@@ -426,6 +427,7 @@ def test_m_grouped_fp8_gemm_nt_contiguous(
         m_indices,
         scale_granularity_mnk,
         alignment_m=alignment_m,
+        backend=backend,
     )
 
     d = torch.where((m_indices == -1).unsqueeze(1), torch.zeros_like(d), d)
@@ -438,7 +440,10 @@ def test_m_grouped_fp8_gemm_nt_contiguous(
 @pytest.mark.parametrize("k", [2048])
 @pytest.mark.parametrize("data_type", [torch.bfloat16])
 @pytest.mark.parametrize("alignment_m", [128, 256])
-def test_m_grouped_bf16_gemm_nt_contiguous(ms_per_group, n, k, data_type, alignment_m):
+@pytest.mark.parametrize("backend", ["mubin", "mutlass"])
+def test_m_grouped_bf16_gemm_nt_contiguous(
+    ms_per_group, n, k, data_type, alignment_m, backend
+):
     num_expert = len(ms_per_group)
     aligned_ms = [align(m, alignment_m) for m in ms_per_group]
     m = sum(aligned_ms)
@@ -464,6 +469,7 @@ def test_m_grouped_bf16_gemm_nt_contiguous(ms_per_group, n, k, data_type, alignm
         d,
         m_indices,
         alignment_m=alignment_m,
+        backend=backend,
     )
 
     d = torch.where((m_indices == -1).unsqueeze(1), torch.zeros_like(d), d)
@@ -485,7 +491,8 @@ def get_m_grouped_gemm_nt_masked_cases():
 @pytest.mark.parametrize("a_fp8_type", [torch.float8_e4m3fn])
 @pytest.mark.parametrize("b_fp8_type", [torch.float8_e4m3fn])
 @pytest.mark.parametrize("out_dtype", [torch.bfloat16])
-@pytest.mark.parametrize("enable_overlap", [True])
+@pytest.mark.parametrize("enable_overlap", [False, True])
+@pytest.mark.parametrize("backend", ["mubin", "mutlass"])
 def test_m_grouped_fp8_gemm_nt_masked(
     ms_per_group,
     n,
@@ -495,7 +502,11 @@ def test_m_grouped_fp8_gemm_nt_masked(
     b_fp8_type,
     out_dtype,
     enable_overlap,
+    backend,
 ):
+    if backend == "mutlass" and enable_overlap:
+        pytest.skip('backend="mutlass" does not support enable_overlap')
+
     tile_signal = 64
     quant_tile = 128
     scale_granularity_mnk = (1, quant_tile, quant_tile)
@@ -538,6 +549,7 @@ def test_m_grouped_fp8_gemm_nt_masked(
         scale_granularity_mnk,
         enable_overlap=enable_overlap,
         signal=signal,
+        backend=backend,
     )
 
     d = d.to(torch.float)
@@ -823,7 +835,8 @@ def test_mqa_logits(seq_q, seq_kv, compressed_logits, disable_cp):
 @pytest.mark.parametrize("k", [4096])
 @pytest.mark.parametrize("expected_m", [None, 8192])
 @pytest.mark.parametrize("data_type", [torch.bfloat16])
-@pytest.mark.parametrize("enable_overlap", [True])
+@pytest.mark.parametrize("enable_overlap", [False, True])
+@pytest.mark.parametrize("backend", ["mubin", "mutlass"])
 def test_m_grouped_bf16_gemm_nt_masked(
     ms_per_group,
     n,
@@ -831,7 +844,11 @@ def test_m_grouped_bf16_gemm_nt_masked(
     expected_m,
     data_type,
     enable_overlap,
+    backend,
 ):
+    if backend == "mutlass" and enable_overlap:
+        pytest.skip('backend="mutlass" does not support enable_overlap')
+
     tile_signal = 64
 
     max_m = max(ms_per_group)
@@ -857,6 +874,7 @@ def test_m_grouped_bf16_gemm_nt_masked(
         expected_m,
         enable_overlap=enable_overlap,
         signal=signal,
+        backend=backend,
     )
 
     for i in range(num_expert):

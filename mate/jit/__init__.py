@@ -21,6 +21,15 @@ from .flash_attention_ops import (
 from .flash_attention_ops import (
     get_flash_attention_ops_module as get_flash_attention_ops_module,
 )
+from .gemm.deep_gemm import gen_deep_gemm_gemm_aot as gen_deep_gemm_gemm_aot
+from .gemm.deep_gemm import gen_deep_gemm_gemm_spec as gen_deep_gemm_gemm_spec
+from .gemm.deep_gemm import gen_deep_gemm_gemm_specs as gen_deep_gemm_gemm_specs
+from .gemm.deep_gemm import (
+    get_deep_gemm_gemm_aot_configs as get_deep_gemm_gemm_aot_configs,
+)
+from .gemm.deep_gemm import (
+    get_deep_gemm_gemm_module as get_deep_gemm_gemm_module,
+)
 from .gemm.deep_gemm.hyperconnection import (
     gen_hyperconnection_aot as gen_hyperconnection_aot,
 )
@@ -70,6 +79,11 @@ __all__ = [
     "clear_cache_dir",
     "copy_built_kernels",
     "default_aot_path",
+    "gen_deep_gemm_gemm_aot",
+    "gen_deep_gemm_gemm_spec",
+    "gen_deep_gemm_gemm_specs",
+    "get_deep_gemm_gemm_aot_configs",
+    "get_deep_gemm_gemm_module",
     "gen_flash_attention_ops_aot",
     "gen_flash_attention_ops_spec",
     "get_flash_attention_ops_module",
@@ -116,6 +130,7 @@ def prewarm_modules(
     fmha_fwd_configs=None,
     include_flash_attention: bool = False,
     include_gemm: bool = False,
+    include_deep_gemm: bool = False,
     include_hyperconnection: bool = False,
     include_mqa_logits: bool = False,
     include_paged_mqa_logits: bool = False,
@@ -147,6 +162,10 @@ def prewarm_modules(
         from .gemm_ops import gen_gemm_ops_spec
 
         specs.append(gen_gemm_ops_spec())
+    if include_deep_gemm:
+        from .gemm.deep_gemm import gen_deep_gemm_gemm_aot
+
+        specs.extend(gen_deep_gemm_gemm_aot())
     if include_hyperconnection:
         from .gemm.deep_gemm.hyperconnection import gen_hyperconnection_aot
 
