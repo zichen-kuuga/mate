@@ -763,10 +763,9 @@ def flash_attn_combine(
     out_partial: torch.Tensor,
     lse_partial: torch.Tensor,
     out: Optional[torch.Tensor] = None,
-    lse: Optional[torch.Tensor] = None,
     out_dtype: Optional[torch.dtype] = None,
 ):
-    return _flash_attn_combine(out_partial, lse_partial, out, lse, out_dtype)
+    return _flash_attn_combine(out_partial, lse_partial, out, out_dtype)
 
 
 @mate_api

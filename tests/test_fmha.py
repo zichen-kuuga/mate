@@ -3,6 +3,7 @@
 
 import math
 import random
+import inspect
 
 import pytest
 import torch
@@ -46,6 +47,11 @@ from torch.testing import assert_close as cmp  # noqa: F401
 torch.set_printoptions(sci_mode=False, precision=4)
 
 USE_FAKE_MODE = is_dry_run_enabled()
+
+
+def test_flash_attn_combine_signature_matches_fa3() -> None:
+    params = inspect.signature(flash_attn_combine).parameters
+    assert list(params) == ["out_partial", "lse_partial", "out", "out_dtype"]
 
 
 @supported_musa_compute_capability([31])
@@ -1676,8 +1682,8 @@ def test_combine(
     # Prepare data
     cu_seqlens_q, seqused_q = None, None
     if mode in ("padded", "normal"):
-        shape_oaccum = (max_splits, batch_size, num_head, seqlen_q, headdim_v)  # type: ignore[assignment]
-        shape_lseaccum = (max_splits, batch_size, num_head, seqlen_q)  # type: ignore[assignment]
+        shape_oaccum = (max_splits, batch_size, seqlen_q, num_head, headdim_v)  # type: ignore[assignment]
+        shape_lseaccum = (max_splits, batch_size, seqlen_q, num_head)  # type: ignore[assignment]
     elif mode == "ragged":
         if is_fake_mode():
             total_q = batch_size * seqlen_q
@@ -1692,13 +1698,21 @@ def test_combine(
                 ]
             ).to(torch.int32)
             total_q = cu_seqlens_q[-1].item()
-        shape_oaccum = (max_splits, 1, num_head, total_q, headdim_v)  # type: ignore[assignment]
-        shape_lseaccum = (max_splits, 1, num_head, total_q)  # type: ignore[assignment]
+        shape_oaccum = (max_splits, 1, total_q, num_head, headdim_v)  # type: ignore[assignment]
+        shape_lseaccum = (max_splits, 1, total_q, num_head)  # type: ignore[assignment]
     else:
         raise ValueError(f"Unsupported mode: {mode}")
+    lse_storage_shape = shape_lseaccum[:2] + (
+        shape_lseaccum[3],
+        shape_lseaccum[2],
+    )
     if is_fake_mode():
         out_partial = torch.empty(shape_oaccum, device=device, dtype=torch.float32)
-        lse_partial = torch.empty(shape_lseaccum, device=device, dtype=torch.float32)
+        lse_partial = torch.empty(
+            lse_storage_shape,
+            device=device,
+            dtype=torch.float32,
+        ).transpose(2, 3)
         flash_attn_combine(out_partial, lse_partial, out_dtype=dtype)
         return
 
@@ -1709,13 +1723,17 @@ def test_combine(
         # max_seqlen_q = seqlen_q
 
     out_accum = torch.randn(shape_oaccum, device=device, dtype=torch.float32)
-    lse_accum = torch.randn(shape_lseaccum, device=device, dtype=torch.float32)
+    lse_partial = torch.randn(
+        lse_storage_shape,
+        device=device,
+        dtype=torch.float32,
+    ).transpose(2, 3)
 
     # Mask Seqlen
     if mode == "padded":
         for batch_idx, cur_seqlen_q in enumerate(seqused_q):
-            out_accum[:, batch_idx, :, cur_seqlen_q:, :] = 0
-            lse_accum[:, batch_idx, :, cur_seqlen_q:] = float("-inf")
+            out_accum[:, batch_idx, cur_seqlen_q:, :, :] = 0
+            lse_partial[:, batch_idx, cur_seqlen_q:, :] = float("-inf")
 
     # Mask Splits
     for batch_idx, cur_splits in enumerate(num_splits):
@@ -1726,33 +1744,31 @@ def test_combine(
                 out_accum[
                     cur_splits:,
                     0,
-                    :,
                     cu_seqlens_q[batch_idx] : cu_seqlens_q[batch_idx + 1],
+                    :,
                     :,
                 ] = 0
-                lse_accum[
+                lse_partial[
                     cur_splits:,
                     0,
-                    :,
                     cu_seqlens_q[batch_idx] : cu_seqlens_q[batch_idx + 1],
+                    :,
                 ] = float("-inf")
             else:
                 out_accum[cur_splits:, batch_idx, :, :, :] = 0
-                lse_accum[cur_splits:, batch_idx, :, :] = float("-inf")
+                lse_partial[cur_splits:, batch_idx, :, :] = float("-inf")
 
     out_partial = out_accum.contiguous()
-    lse_partial = lse_accum.contiguous()
     out, lse = flash_attn_combine(out_partial, lse_partial, out_dtype=dtype)
     if mode == "ragged":
         out = out.squeeze(0)
-        lse = lse.squeeze(0).transpose(0, 1)
-    else:
-        lse = lse.transpose(1, 2)
+        lse = lse.squeeze(0)
 
     ref_out, ref_lse = attention_combine_ref(
-        out_accum,
-        lse_accum,
+        out_accum.transpose(2, 3),
+        lse_partial.transpose(2, 3),
     )
+    ref_lse = ref_lse.transpose(1, 2)
 
     if mode == "ragged":
         ref_out.squeeze_(0)
@@ -1761,9 +1777,9 @@ def test_combine(
         for batch_idx, cur_seqlen_q in enumerate(seqused_q):
             cur_seqlen_q = cur_seqlen_q.item()
             ref_out[batch_idx, cur_seqlen_q:] = 0
-            ref_lse[batch_idx, ..., cur_seqlen_q:] = 0
+            ref_lse[batch_idx, cur_seqlen_q:] = 0
             out[batch_idx, cur_seqlen_q:] = 0
-            lse[batch_idx, ..., cur_seqlen_q:] = 0
+            lse[batch_idx, cur_seqlen_q:] = 0
 
     torch.set_printoptions(sci_mode=False)
     atol, rtol = 1.5e-2, 1e-2
@@ -1784,7 +1800,7 @@ def test_combine_high_splits(
     dtype = torch.bfloat16
 
     out_partial = torch.randn(
-        (num_splits, batch_size, num_head, seqlen_q, headdim_v),
+        (num_splits, batch_size, seqlen_q, num_head, headdim_v),
         device=device,
         dtype=torch.float32,
     )
@@ -1792,7 +1808,7 @@ def test_combine_high_splits(
         (num_splits, batch_size, num_head, seqlen_q),
         device=device,
         dtype=torch.float32,
-    )
+    ).transpose(2, 3)
     out_buf = (
         torch.empty(
             (batch_size, seqlen_q, num_head, headdim_v),
@@ -1802,28 +1818,19 @@ def test_combine_high_splits(
         if reuse_outputs
         else None
     )
-    lse_buf = (
-        torch.empty(
-            (batch_size, num_head, seqlen_q),
-            device=device,
-            dtype=torch.float32,
-        ).transpose(1, 2)
-        if reuse_outputs
-        else None
-    )
-
     out, lse = flash_attn_combine(
         out_partial,
         lse_partial,
         out=out_buf,
-        lse=lse_buf,
         out_dtype=dtype,
     )
     if reuse_outputs:
         assert out is out_buf
-        assert lse is lse_buf
 
-    ref_out, ref_lse = attention_combine_ref(out_partial, lse_partial)
+    ref_out, ref_lse = attention_combine_ref(
+        out_partial.transpose(2, 3),
+        lse_partial.transpose(2, 3),
+    )
     ref_lse = ref_lse.transpose(1, 2)
 
     atol, rtol = 1.5e-2, 1e-2

@@ -225,7 +225,6 @@ def _flash_attn_combine(
     out_partial: torch.Tensor,
     lse_partial: torch.Tensor,
     out: Optional[torch.Tensor] = None,
-    lse: Optional[torch.Tensor] = None,
     out_dtype: Optional[torch.dtype] = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     raise_complete_if_dry_run()
@@ -242,16 +241,14 @@ def _flash_attn_combine(
         raise ValueError("out_partial and lse_partial must be on the same device")
     if out_partial.stride(-1) != 1:
         raise ValueError("out_partial must have contiguous last dimension")
-    if lse_partial.stride(-1) != 1:
+    if lse_partial.stride(-2) != 1:
         raise ValueError("lse_partial must be contiguous in the seqlen dimension")
 
-    num_splits, batch_size, num_head, seqlen_q, headdim_v = out_partial.shape
+    num_splits, batch_size, seqlen_q, num_head, headdim_v = out_partial.shape
     if num_splits <= 0:
         raise ValueError("out_partial must have at least one split")
-    if lse_partial.shape != (num_splits, batch_size, num_head, seqlen_q):
+    if lse_partial.shape != (num_splits, batch_size, seqlen_q, num_head):
         raise ValueError("lse_partial has unexpected shape")
-    if headdim_v % 4 != 0:
-        raise ValueError("flash_attn_combine requires headdim to be a multiple of 4")
 
     out_dtype = out_dtype or out_partial.dtype
     if out_dtype not in (torch.float16, torch.bfloat16, torch.float32):
@@ -273,39 +270,48 @@ def _flash_attn_combine(
         if out.stride(-1) != 1:
             raise ValueError("out must have contiguous last dimension")
 
-    if lse is None:
-        lse_storage = torch.empty(
-            (batch_size, num_head, seqlen_q),
-            device=out_partial.device,
-            dtype=torch.float32,
-        )
-        lse = lse_storage.transpose(1, 2)
-    else:
-        if not isinstance(lse, torch.Tensor):
-            raise TypeError("lse must be a torch.Tensor")
-        if lse.shape != (batch_size, seqlen_q, num_head):
-            raise ValueError("lse has unexpected shape")
-        if lse.dtype != torch.float32:
-            raise ValueError("lse must be float32")
-        if lse.device != out_partial.device:
-            raise ValueError("lse must be on the same device as out_partial")
-        if lse.stride(-2) != 1:
-            raise ValueError("lse must be contiguous in the seqlen dimension")
+    lse_storage = torch.empty(
+        (batch_size, num_head, seqlen_q),
+        device=out_partial.device,
+        dtype=torch.float32,
+    )
+    lse = lse_storage.transpose(1, 2)
 
     if num_splits == 1:
-        out.copy_(out_partial[0].transpose(1, 2).to(dtype=out.dtype))
-        lse.copy_(lse_partial[0].transpose(1, 2))
+        out.copy_(out_partial[0].to(dtype=out.dtype))
+        lse.copy_(lse_partial[0])
         return out, lse
     if batch_size == 0 or seqlen_q == 0:
         return out, lse
 
+    out_partial_for_kernel = out_partial.transpose(2, 3)
+    lse_partial_for_kernel = lse_partial.transpose(2, 3)
+    out_for_kernel = out
+    padded_headdim_v = ((headdim_v + 3) // 4) * 4
+    if padded_headdim_v != headdim_v:
+        padded_out_partial = torch.empty(
+            (num_splits, batch_size, num_head, seqlen_q, padded_headdim_v),
+            device=out_partial.device,
+            dtype=out_partial.dtype,
+        )
+        padded_out_partial[..., :headdim_v].copy_(out_partial_for_kernel)
+        padded_out_partial[..., headdim_v:].zero_()
+        out_partial_for_kernel = padded_out_partial
+        out_for_kernel = torch.empty(
+            (batch_size, seqlen_q, num_head, padded_headdim_v),
+            device=out_partial.device,
+            dtype=out.dtype,
+        )
+
     _fmha_fwd_combine(
-        out,
+        out_for_kernel,
         lse,
-        out_partial,
-        lse_partial,
+        out_partial_for_kernel,
+        lse_partial_for_kernel,
         64,
         num_split=num_splits,
         metadata=None,
     )
+    if out_for_kernel is not out:
+        out.copy_(out_for_kernel[..., :headdim_v])
     return out, lse

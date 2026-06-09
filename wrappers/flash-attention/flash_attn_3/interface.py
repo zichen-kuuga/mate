@@ -32,14 +32,12 @@ def flash_attn_combine(
     out_partial: torch.Tensor,
     lse_partial: torch.Tensor,
     out: Optional[torch.Tensor] = None,
-    lse: Optional[torch.Tensor] = None,
     out_dtype: Optional[torch.dtype] = None,
 ):
     return mate_flash_attn_combine(
         out_partial,
         lse_partial,
         out=out,
-        lse=lse,
         out_dtype=out_dtype,
     )
 
