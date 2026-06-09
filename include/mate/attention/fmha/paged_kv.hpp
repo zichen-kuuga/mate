@@ -130,27 +130,31 @@ struct PagedKVManager {
     }
   }
 
-  template <bool FirstIter = false, bool PermuteK = true>
+  // K page offsets must use the same lane grouping as the later K pointer broadcast. Rotary store may use
+  // GmemThreadsPerRow=4 for qk=64, while V keeps the default grouping used by load_V/store_V.
+  template <bool FirstIter = false, bool PermuteK = true, int KThreadsPerRow = GmemThreadsPerRow>
   MUTLASS_DEVICE void load_page_table_for_lsu(int const n_block) {
+    static_assert(NumThreads % KThreadsPerRow == 0);
     if constexpr (IsPagedKV) {
       MUTLASS_PRAGMA_UNROLL
       for (int i = 0; i < PageEntryPerThread; ++i) {
-        int32_t const row = i * NumThreads + (NumThreads / GmemThreadsPerRow) * (thread_idx % GmemThreadsPerRow) +
-                            (thread_idx / GmemThreadsPerRow);
-        int32_t const permute_row = PermuteTile{}(row);
+        int32_t const k_row = i * NumThreads + (NumThreads / KThreadsPerRow) * (thread_idx % KThreadsPerRow) +
+                              (thread_idx / KThreadsPerRow);
+        int32_t const v_row = i * NumThreads + (NumThreads / GmemThreadsPerRow) * (thread_idx % GmemThreadsPerRow) +
+                              (thread_idx / GmemThreadsPerRow);
+        int32_t const k_permute_row = PermuteTile{}(k_row);
 
-        int32_t const row_idx         = n_block * TileN + row;
-        int32_t const permute_row_idx = n_block * TileN + permute_row;
-
-        // printf("tid:%d row:%d permute_row:%d\n", thread_idx, row, permute_row);
+        int32_t const k_row_idx         = n_block * TileN + k_row;
+        int32_t const k_permute_row_idx = n_block * TileN + k_permute_row;
+        int32_t const v_row_idx         = n_block * TileN + v_row;
 
         // K
         {
           int32_t page_idx, page_offset;
           if constexpr (PermuteK) {
-            page_idx = page_size_divmod.divmod(page_offset, permute_row_idx + leftpad_k);
+            page_idx = page_size_divmod.divmod(page_offset, k_permute_row_idx + leftpad_k);
           } else {
-            page_idx = page_size_divmod.divmod(page_offset, row_idx + leftpad_k);
+            page_idx = page_size_divmod.divmod(page_offset, k_row_idx + leftpad_k);
           }
           int32_t page;
           mute::MP31_ROBUST_LOAD<int32_t>::copy(mPageTable(page_idx), page, true, desc_page_table);
@@ -160,7 +164,7 @@ struct PagedKVManager {
         // V
         {
           int32_t page_idx, page_offset;
-          page_idx = page_size_divmod.divmod(page_offset, row_idx + leftpad_k);
+          page_idx = page_size_divmod.divmod(page_offset, v_row_idx + leftpad_k);
           int32_t page;
           mute::MP31_ROBUST_LOAD<int32_t>::copy(mPageTable(page_idx), page, true, desc_page_table);
           tPrPageOffsetV(i) = {page, page_offset};

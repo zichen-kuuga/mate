@@ -59,6 +59,7 @@ ffi::Array<ffi::Any> {{ func_name }} (
   ffi::Optional<ffi::TensorView> cp_tot_seqused_k
 ) {
   // FMHA config
+  constexpr bool HasQv = {{ 'true' if has_qv else 'false' }};
   constexpr bool HasCuseqlensQ = {{ 'true' if has_cu_seqlens_q else 'false' }};
   constexpr bool HasCuseqlensK = {{ 'true' if has_cu_seqlens_k else 'false' }};
   constexpr bool HasSequsedQ = {{ 'true' if has_seqused_q else 'false' }};
@@ -125,6 +126,7 @@ ffi::Array<ffi::Any> {{ func_name }} (
                                                          HasLearnableSink,
                                                          HasSoftcap,
                                                          IsAppendKV,
+                                                         HasQv,
                                                          HeadRatio,
                                                          IsPackGQA,
                                                          IsSplit /*Split*/,
@@ -188,9 +190,9 @@ ffi::Array<ffi::Any> {{ func_name }} (
   // Set Params
   mate::attention::fmha::FmhaFwdParams params {
      // QKV params
-    .q_ptr = q.data_ptr(),
-    .k_ptr = k.data_ptr(),
-    .v_ptr = v.data_ptr(),
+    .q_ptr = static_cast<void*>(q.data_ptr()),
+    .k_ptr = static_cast<void*>(k.data_ptr()),
+    .v_ptr = static_cast<void*>(v.data_ptr()),
     .q_batch_stride = HasCuseqlensQ ? 0 : q.stride(0),
     .k_batch_stride = HasCuseqlensK ? 0 : k.stride(0),
     .v_batch_stride = HasCuseqlensK ? 0 : v.stride(0),
@@ -205,13 +207,13 @@ ffi::Array<ffi::Any> {{ func_name }} (
     .h_k = num_head_kv,
 
     // Output
-    .o_ptr = out.data_ptr(),
+    .o_ptr = static_cast<void*>(out.data_ptr()),
     .o_batch_stride = HasCuseqlensQ ? 0 : out.stride(0),
     .o_row_stride = out.stride(-3),
     .o_head_stride = out.stride(-2),
 
     // LSE
-    .softmax_lse_ptr = lse.data_ptr(),
+    .softmax_lse_ptr = static_cast<void*>(lse.data_ptr()),
     .lse_batch_stride = HasCuseqlensQ ? 0 : lse.stride(0),
     .lse_head_stride = lse.stride(-2),
 
@@ -244,8 +246,8 @@ ffi::Array<ffi::Any> {{ func_name }} (
     .seqused_k = HasSequsedK ? static_cast<uint32_t*>(seqused_k.value().data_ptr()) : nullptr,
 
     // AppendKV
-    .knew_ptr = IsAppendKV ? k_new.value().data_ptr() : nullptr,
-    .vnew_ptr = IsAppendKV ? v_new.value().data_ptr() : nullptr,
+    .knew_ptr = IsAppendKV ? static_cast<void*>(k_new.value().data_ptr()) : nullptr,
+    .vnew_ptr = IsAppendKV ? static_cast<void*>(v_new.value().data_ptr()) : nullptr,
     .knew_batch_stride = IsAppendKV && !is_varlen_k_new ? k_new.value().stride(0) : 0,
     .vnew_batch_stride = IsAppendKV && !is_varlen_k_new ? v_new.value().stride(0) : 0,
     .knew_row_stride = IsAppendKV ? k_new.value().stride(-3) : 0,
@@ -254,20 +256,20 @@ ffi::Array<ffi::Any> {{ func_name }} (
     .vnew_head_stride = IsAppendKV ? v_new.value().stride(-2) : 0,
 
     // Qv
-    // .qv_ptr
-    // .qv_batch_stride
-    // .qv_row_stride
-    // .qv_head_stride
+    .qv_ptr = HasQv ? static_cast<void*>(q_v.value().data_ptr()) : nullptr,
+    .qv_batch_stride = HasQv && !HasCuseqlensQ ? q_v.value().stride(0) : 0,
+    .qv_row_stride = HasQv ? q_v.value().stride(-3) : 0,
+    .qv_head_stride = HasQv ? q_v.value().stride(-2) : 0,
 
     // Rotary
-    .rotary_cos_ptr = IsRotary ? (rotary_cos.value().data_ptr()) : nullptr,
-    .rotary_sin_ptr = IsRotary ? (rotary_sin.value().data_ptr()) : nullptr,
+    .rotary_cos_ptr = IsRotary ? static_cast<void*>(rotary_cos.value().data_ptr()) : nullptr,
+    .rotary_sin_ptr = IsRotary ? static_cast<void*>(rotary_sin.value().data_ptr()) : nullptr,
     .seqlens_rotary = IsRotary && HasSeqlensRotary ? static_cast<uint32_t*>(seqlens_rotary.value().data_ptr()) : nullptr,
 
     .kv_batch_idx = HasKvBatchIdx ? static_cast<uint32_t*>(kv_batch_idx.value().data_ptr()) : nullptr,
 
     // Learnable Sink
-    .learnable_sink_ptr =  HasLearnableSink ? learnable_sink.value().data_ptr() : nullptr,
+    .learnable_sink_ptr =  HasLearnableSink ? static_cast<void*>(learnable_sink.value().data_ptr()) : nullptr,
 
     // Paged params
     .page_table = PagedKV ? static_cast<int*>(page_table.value().data_ptr()) : nullptr,
@@ -353,8 +355,9 @@ ffi::Array<ffi::Any> {{ func_name }} (
     .stride_V_new = {params.vnew_row_stride, _1{}, params.vnew_head_stride, HasCuseqlensKNew ? 0 : params.vnew_batch_stride},
 
     // QV
-    // .ptr_Qv = ,
-    // .stride_Qv = ,
+    .ptr_Qv = static_cast<Element const*>(params.qv_ptr),
+    .shape_Qv = {HasQv ? seqlen_q_mainloop : 0, HasQv ? params.dv : 0, HasQv ? params.h : 0, HasQv ? batch_q_mainloop : 0},
+    .stride_Qv = {HasQv ? params.qv_row_stride : 0, _1{}, HasQv ? params.qv_head_stride : 0, HasQv && !HasCuseqlensQ ? params.qv_batch_stride : 0},
 
     // Rotary
     .ptr_rotary_cos = static_cast<Element const*>(params.rotary_cos_ptr),

@@ -932,7 +932,7 @@ def flash_attn_with_kvcache(
 
     is_mla_decode = qv is not None and qv.shape[-1] == 512 and q.shape[-1] == 64
 
-    if is_mla_decode:
+    if is_mla_decode and isinstance(scheduler_metadata, tuple):
         mla_qv = qv
         mla_q = q
         use_flash_mla_asm = mla_qv.shape[-2] == 128
@@ -1028,6 +1028,7 @@ def get_scheduler_metadata(
     has_softcap=False,
     num_splits=0,  # Can be tuned for speed
     pack_gqa=None,  # Can be tuned for speed
+    has_qv=False,
     mp_margin=0,  # Can be tuned if some MPs are used for communication):
 ):
     if window_size is None:
@@ -1045,6 +1046,7 @@ def get_scheduler_metadata(
         num_heads_kv=num_heads_kv,
         headdim=headdim,
         headdim_v=headdim_v,
+        qkv_dtype=qkv_dtype,
         cu_seqlens_q=cu_seqlens_q,
         cu_seqlens_k=cu_seqlens_k,
         seqused_q=seqused_q,
@@ -1056,6 +1058,7 @@ def get_scheduler_metadata(
         leftpad_k=cache_leftpad,
         num_splits=num_splits,
         packgqa=pack_gqa,
+        has_qv=has_qv,
         mp_margin=mp_margin,
         cu_seqlens_k_new=cu_seqlens_k_new,
     )

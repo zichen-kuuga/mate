@@ -245,6 +245,11 @@ score_mode = [
 ]
 specs_attn = [
     ParamSpec(
+        name="has_qv",
+        domain=[False],
+        default=False,
+    ),
+    ParamSpec(
         name="is_packgqa",
         domain=domain_by_case(config_selector, CONFIG_TABLE, "is_packgqa"),
         depends_on=("config_level",),
@@ -478,13 +483,13 @@ def _fmha_fwd(
     cp_tot_seqused_k: Optional[torch.Tensor] = None,
 ):
     # Feature gates.
-    assert q_v is None, "qv parameter is not supported yet"
     assert not ((k_new is None) ^ (v_new is None)), (
         "k_new and v_new must be provided together"
     )
 
     # Canonicalize tensor layout before deriving runtime metadata.
     q, k, v = [maybe_contiguous(t) for t in (q, k, v)]
+    q_v = maybe_contiguous(q_v)
     if k_new is not None:
         k_new, v_new = [maybe_contiguous(t) for t in (k_new, v_new)]
 
@@ -524,6 +529,7 @@ def _fmha_fwd(
             q,
             k,
             v,
+            q_v,
             cu_seqlens_q,
             cu_seqlens_k,
             cu_seqlens_k_new,
@@ -544,6 +550,8 @@ def _fmha_fwd(
         "inputs must be float16 or bfloat16"
     )
     assert q.dtype == k.dtype == v.dtype, "inputs must have the same dtype"
+    if q_v is not None:
+        assert q_v.dtype == q.dtype, "q_v must have the same dtype as q, k and v"
     if k_new is not None:
         assert k_new.dtype == q.dtype == v_new.dtype, (
             "k_new and v_new must have the same dtype as q, k and v"
@@ -619,6 +627,17 @@ def _fmha_fwd(
             "cu_seqlens_q must have shape (batch_size + 1,)"
         )
 
+    if q_v is not None:
+        assert q_v.stride(-1) == 1, "q_v must have contiguous last dimension"
+        expected_qv_shape = (
+            (batch_size, seqlen_q, num_head, head_dim_v)
+            if cu_seqlens_q is None
+            else (total_q, num_head, head_dim_v)
+        )
+        assert q_v.shape == expected_qv_shape, (
+            f"q_v must have shape {expected_qv_shape}, got {tuple(q_v.shape)}"
+        )
+
     assert seqused_q is None or seqused_q.shape == (batch_size,), (
         "seqused_q must have shape (batch_size,)"
     )
@@ -681,6 +700,13 @@ def _fmha_fwd(
             )
             assert seqlens_rotary.shape == (batch_size,)
 
+    if q_v is not None:
+        assert head_dim_v <= 512, "q_v is only supported for value head dim <= 512"
+        assert head_dim % 8 == 0, "q/k head dim should be a multiple of 8"
+        assert head_dim_v % 8 == 0, "value head dim should be a multiple of 8"
+        assert q.dtype in (torch.float16, torch.bfloat16), (
+            "q_v is only supported for fp16 and bf16 data type"
+        )
     assert num_head % num_head_kv == 0, "num_head must be divisible by num_head_kv"
 
     # Derive execution policy.
@@ -690,7 +716,9 @@ def _fmha_fwd(
         scheduler_metadata = None
 
     if softmax_scale is None:
-        softmax_scale = 1.0 / math.sqrt(head_dim)
+        softmax_scale = 1.0 / math.sqrt(
+            head_dim + (head_dim_v if q_v is not None else 0)
+        )
 
     qhead_per_kvhead = num_head // num_head_kv
     if attention_chunk > 0:
@@ -715,6 +743,7 @@ def _fmha_fwd(
         window_size_right=window_size_right,
         attention_chunk=attention_chunk,
     )
+    kernel_pack_gqa = pack_gqa
 
     # CP sanity checks
     assert cp_world_size > 0, (
@@ -782,9 +811,10 @@ def _fmha_fwd(
         qhead_per_kvhead,
         head_dim,
         head_dim_v,
-        pack_gqa,
+        q.element_size(),
+        kernel_pack_gqa,
+        q_v is not None,
     )
-
     constexpr_dict = {
         "has_cu_seqlens_q": cu_seqlens_q is not None,
         "has_cu_seqlens_k": cu_seqlens_k is not None,
@@ -819,6 +849,7 @@ def _fmha_fwd(
         "is_rotary_interleaved": is_rotary_interleaved and rotary_cos is not None,
         "has_seqlens_rotary": seqlens_rotary is not None,
         "has_attention_chunk": attention_chunk > 0,
+        "has_qv": q_v is not None,
     }
     # print(f"tile_m: {tile_m}, tile_n: {tile_n}")
 

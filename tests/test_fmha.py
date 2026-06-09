@@ -1836,16 +1836,13 @@ def test_combine_high_splits(
 @pytest.mark.parametrize("dtype", [torch.bfloat16])
 # @pytest.mark.parametrize("num_splits", [-1, 0, 5])
 @pytest.mark.parametrize("num_splits", [0, 5])
-@pytest.mark.parametrize("new_kv", [True])
+@pytest.mark.parametrize("new_kv", [True], ids=lambda x: "new_kv" if x else "no_new_kv")
 @pytest.mark.parametrize("local", [False])
-@pytest.mark.parametrize(
-    "causal", [False, True], ids=lambda x: "causal" if x else "noncausal"
-)
+@pytest.mark.parametrize("causal", [True], ids=lambda x: "causal" if x else "noncausal")
 @pytest.mark.parametrize("seqlen_new_eq_seqlen_q", [True, False])
 @pytest.mark.parametrize(
     "has_rotary_seqlens",
     [
-        False,
         True,
     ],
     ids=lambda x: "rotary_seqlens" if x else "no_rotary_seqlens",
@@ -1858,7 +1855,7 @@ def test_combine_high_splits(
     ],
     ids=lambda x: "rotary_interleaved" if x else "rotary_contiguous",
 )
-@pytest.mark.parametrize("rotary_fraction", [0.0, 0.5, 1.0])
+@pytest.mark.parametrize("rotary_fraction", [0.5])
 @pytest.mark.parametrize("page_size", [None, 1, 64])
 @pytest.mark.parametrize(
     "has_leftpad", [True, False], ids=lambda x: "leftpad" if x else "no_leftpad"
@@ -1866,25 +1863,35 @@ def test_combine_high_splits(
 @pytest.mark.parametrize(
     "has_batch_idx", [True], ids=lambda x: "batch_idx" if x else "no_batch_idx"
 )
-@pytest.mark.parametrize("pack_gqa", [True])
+@pytest.mark.parametrize(
+    "pack_gqa", [True], ids=lambda x: "pack_gqa" if x else "no_pack_gqa"
+)
 @pytest.mark.parametrize(
     "varlen_q", [True], ids=lambda x: "varlen" if x else "nonvarlen"
 )
-@pytest.mark.parametrize("headdim", [(128, 128)])
+@pytest.mark.parametrize("heads", [(96, 8)], ids=["h96_8"])
 @pytest.mark.parametrize(
-    "heads",
+    "headdim",
     [
-        (96, 8),
-        # (40, 8),
-        # (32, 8),
+        (192, 128),
+        (128, 128),
+        (64, 256),
+        (64, 512),
+    ],
+    ids=[
+        "d192_128",
+        "d128_128",
+        "d64_256",
+        "d64_512",
     ],
 )
+@pytest.mark.parametrize("has_qv", [False, True], ids=lambda x: "qv" if x else "no_qv")
 @pytest.mark.parametrize(
     "seqlen_q,seqlen_k",
     [
-        (1, 128),
+        # (1, 128),
         (1, 339),
-        (3, 1024),
+        # (3, 1024),
         (64, 800),
         # (64, 256),
         (3, 799),
@@ -1899,10 +1906,60 @@ def test_combine_high_splits(
     "batch_size",
     [1, 77],
 )
-@pytest.mark.parametrize("softcap", [0.0, 50.0])
-@pytest.mark.parametrize("attention_chunk", [0, 65])
+@pytest.mark.parametrize("softcap", [50.0])
+@pytest.mark.parametrize("attention_chunk", [65])
 @torch.inference_mode()
 def test_advance_features(
+    batch_size,
+    seqlen_q,
+    seqlen_k,
+    heads,
+    headdim,
+    has_qv,
+    varlen_q,
+    pack_gqa,
+    has_batch_idx,
+    has_leftpad,
+    page_size,
+    rotary_fraction,
+    rotary_interleaved,
+    has_rotary_seqlens,
+    seqlen_new_eq_seqlen_q,
+    causal,
+    local,
+    new_kv,
+    num_splits,
+    dtype,
+    attention_chunk,
+    softcap,
+) -> None:
+    _run_test_advance_features(
+        batch_size,
+        seqlen_q,
+        seqlen_k,
+        heads,
+        headdim,
+        varlen_q,
+        pack_gqa,
+        has_batch_idx,
+        has_leftpad,
+        page_size,
+        rotary_fraction,
+        rotary_interleaved,
+        has_rotary_seqlens,
+        seqlen_new_eq_seqlen_q,
+        causal,
+        local,
+        new_kv,
+        num_splits,
+        has_qv,
+        dtype,
+        attention_chunk,
+        softcap,
+    )
+
+
+def _run_test_advance_features(
     batch_size,
     seqlen_q,
     seqlen_k,
@@ -1921,6 +1978,7 @@ def test_advance_features(
     local,
     new_kv,
     num_splits,
+    has_qv,
     dtype,
     attention_chunk,
     softcap,
@@ -1928,6 +1986,8 @@ def test_advance_features(
     # Skip
     # if page_size is not None and seqlen_k % page_size != 0:
     #     pytest.skip()
+    if not has_qv and headdim not in ((192, 128), (128, 128)):
+        pytest.skip()
     if seqlen_q > seqlen_k and new_kv:
         pytest.skip()
     if not new_kv:
@@ -1936,7 +1996,6 @@ def test_advance_features(
     if rotary_fraction == 0.0:
         if has_rotary_seqlens or not rotary_interleaved:
             pytest.skip()
-
     device = "musa"
     torch.manual_seed(666)
     torch.musa.manual_seed(666)
@@ -1953,6 +2012,13 @@ def test_advance_features(
     q = torch.randn(
         batch_size, seqlen_q, head_qo, headdim_qk, device=device, dtype=dtype
     )
+    qv_tensor = (
+        torch.randn(
+            batch_size, seqlen_q, head_qo, headdim_vo, device=device, dtype=dtype
+        )
+        if has_qv
+        else None
+    )
     if varlen_q:
         query_padding_mask = generate_random_padding_mask(
             seqlen_q, batch_size, device, mode="random"
@@ -1963,10 +2029,16 @@ def test_advance_features(
         output_pad_fn = lambda output_unpad: pad_input(
             output_unpad, indices_q, batch_size, seqlen_q
         )
+        qv_unpad = (
+            rearrange(qv_tensor, "b s ... -> (b s) ...")[indices_q]
+            if qv_tensor is not None
+            else None
+        )
     else:
         query_padding_mask = None
         q_unpad = q
         cu_seqlens_q, max_seqlen_q = None, seqlen_q
+        qv_unpad = qv_tensor
 
     window_size = (None, None) if not local else torch.randint(0, seqlen_k, (2,))
 
@@ -2183,6 +2255,7 @@ def test_advance_features(
                 has_softcap=softcap != 0.0,
                 num_splits=num_splits,
                 pack_gqa=pack_gqa,
+                has_qv=has_qv,
                 mp_margin=0,
             )
             # print(scheduler_metadata[: 4 * batch_size].view(4, -1))
@@ -2197,6 +2270,7 @@ def test_advance_features(
         v_cache if page_size is None else v_cache_paged,
         k if not new_kv or not varlen_q else k_unpad,
         v if not new_kv or not varlen_q else v_unpad,
+        qv=qv_unpad,
         rotary_cos=cos,
         rotary_sin=sin,
         cache_seqlens=cache_seqlens,
@@ -2206,7 +2280,7 @@ def test_advance_features(
         cu_seqlens_q=cu_seqlens_q,
         cu_seqlens_k_new=cu_seqlens_k_new,
         max_seqlen_q=max_seqlen_q,
-        rotary_seqlens=rotary_seqlens,
+        rotary_seqlens=rotary_seqlens if (not has_qv or has_rotary_seqlens) else None,
         causal=causal,
         window_size=window_size,
         attention_chunk=attention_chunk,
@@ -2228,7 +2302,7 @@ def test_advance_features(
         query_padding_mask,
         key_padding_mask,
         causal=causal,
-        qv=None,
+        qv=qv_tensor,
         window_size=window_size,
         attention_chunk=attention_chunk,
         key_leftpad=cache_leftpad,

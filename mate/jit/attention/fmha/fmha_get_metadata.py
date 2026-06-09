@@ -187,6 +187,11 @@ specs_attn = [
 ]
 specs_metadata = [
     ParamSpec(
+        name="element_size",
+        compute=lambda cfg: torch.bfloat16.itemsize,
+        sweep=False,
+    ),
+    ParamSpec(
         name="sort",
         domain=[True],
         default=True,
@@ -256,6 +261,8 @@ def _fmha_get_metadata(
     num_heads_kv: int,
     headdim: int,
     headdim_v: Optional[int],
+    qkv_dtype: torch.dtype = torch.bfloat16,
+    has_qv: bool = False,
     cu_seqlens_q: Optional[torch.Tensor] = None,
     cu_seqlens_k: Optional[torch.Tensor] = None,
     cu_seqlens_k_new: Optional[torch.Tensor] = None,
@@ -344,6 +351,8 @@ def _fmha_get_metadata(
         attention_chunk=attention_chunk,
     )
     qhead_per_kvhead = num_heads_q // num_heads_kv
+    kernel_packgqa = packgqa
+    element_size = qkv_dtype.itemsize
 
     metadata = torch.empty((batch_size * 4), dtype=torch.int32, device="musa")
 
@@ -362,10 +371,12 @@ def _fmha_get_metadata(
         qhead_per_kvhead,
         headdim,
         headdim_v,
-        packgqa,
+        element_size,
+        kernel_packgqa,
+        has_qv,
     )
 
-    packgqa = enable_packgqa if packgqa is None else packgqa
+    packgqa = enable_packgqa if kernel_packgqa is None else kernel_packgqa
     # num_warps = 1 << (math.ceil(batch_size / 31) - 1).bit_length()
     num_warps = min(math.ceil(batch_size / 31), 32)
     constexpr_dict = {
@@ -379,6 +390,7 @@ def _fmha_get_metadata(
         "is_local": is_local,
         "is_packgqa": packgqa,
         "head_ratio": qhead_per_kvhead,
+        "element_size": element_size,
         "sort": True,
         "num_warps": num_warps,
     }
