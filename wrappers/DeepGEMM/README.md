@@ -1,25 +1,30 @@
-# deep_gemm
+# DeepGEMM Compatibility Wrapper (deep-gemm)
 
-`deep-gemm` is a compatibility wrapper package that preserves the `deep_gemm` import path on top of MATE GEMM operators on MUSA.
+`deep-gemm` is a compatibility wrapper package that preserves the
+`deep_gemm` import path while running on MUSA through MATE GEMM operators.
 
 ## Overview
 
-This wrapper is intended for projects that already target DeepGEMM-style Python APIs and want to run on MUSA through MATE with smaller integration changes.
+This wrapper is designed for projects that already target DeepGEMM-style
+Python APIs. It helps run existing integrations on MUSA through MATE with
+minimal code changes.
+
+The current compatibility scope includes grouped GEMM, dense BF16 / FP8 GEMM,
+FP8 einsum, HyperConnection prenorm GEMM, and MQA (multi-query attention)
+logits APIs.
+
+## Package and import
 
 - Package name: `deep-gemm`
 - Import path: `deep_gemm`
 - Runtime backend: MATE GEMM and logits operators on MUSA
-
-The package currently covers grouped GEMM, dense BF16/FP8 GEMM, FP8 einsum,
-HyperConnection prenorm GEMM, and MQA logits APIs.
-
 ## Requirements
 
-Before using this wrapper, make sure the following are already available:
+Before using this wrapper, make sure the following are available:
 
-- MATE is installed and importable
-- TorchMUSA and the MUSA runtime environment are available
-- The target workload is expected to run on MUSA devices
+- MATE is installed and importable.
+- TorchMUSA is installed and the MUSA runtime environment is configured.
+- The target workload is configured to run on MUSA devices.
 
 ## Build
 

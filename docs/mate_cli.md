@@ -1,4 +1,4 @@
-# MATE CLI
+# MATE CLI Reference
 
 MATE CLI provides command-line utilities for installation checks, configuration inspection, environment diagnostics, guarded-memory debugging, and Level 10 dump replay.
 
@@ -118,7 +118,7 @@ mate env
 ```
 
 This command is a read-only view of the current process environment. It is useful for checking whether shell exports are in place before launching a workload.
-For variable meanings, defaults, and timing details, see [Environment Variables](environment_variables.md).
+For variable meanings, defaults, and timing details, see {doc}`Environment Variables </environment_variables>`.
 
 ### JIT/AOT diagnostics
 
@@ -134,7 +134,7 @@ MATE_MUSA_ARCH_LIST=3.1 mate export-compile-commands
 
 `module-status` reports whether each module is backed by an AOT library, an existing runtime JIT `.so`, or no compiled library. `list-modules MODULE` prints JSON for a single module, including source files and expected AOT/JIT paths. `export-compile-commands` writes `compile_commands.json` by default for clangd/IDE tooling.
 
-Use `MATE_MUSA_ARCH_LIST=3.1` for offline diagnostics when no MUSA device is visible. See [Environment Variables](environment_variables.md) for details.
+Use `MATE_MUSA_ARCH_LIST=3.1` for offline diagnostics when no MUSA device is visible. See {doc}`Environment Variables </environment_variables>` for details.
 
 ### `clear-cache`
 
@@ -224,7 +224,7 @@ Practical notes:
 
 - `--device cpu` is useful for validating dump loading and argument reconstruction, but execution only succeeds if the target API supports CPU tensors
 - Replaying `safetensors` dumps requires `safetensors` to be installed
-- Dumps produced with `MATE_DUMP_SAFETENSORS=1` lose original stride and non-contiguous layout information; see [Environment Variables](environment_variables.md) for dump format details
+- Dumps produced with `MATE_DUMP_SAFETENSORS=1` lose original stride and non-contiguous layout information; see {doc}`Environment Variables </environment_variables>` for dump format details
 - `--guard-alloc` only works with MUSA replay targets and must be enabled before replay starts reconstructing tensors
 
 ### `guard-run`
@@ -304,7 +304,7 @@ Notes:
 ## Environment Variables
 
 Use `mate env` to inspect current values. For the complete list of variables,
-defaults, and detailed behavior, see [Environment Variables](environment_variables.md).
+defaults, and detailed behavior, see {doc}`Environment Variables </environment_variables>`.
 
 ## Usage Examples
 

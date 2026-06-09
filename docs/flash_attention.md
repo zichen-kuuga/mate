@@ -38,4 +38,4 @@ This document is a quick reference for the current FlashAttention-3-compatible *
 - The statement `Any headdim <= 512` refers to the supported forward-path head-dimension range.
 - RoPE is supported only when appending new KV through `k` / `v`; `rotary_dim` must be `<= headdim` and divisible by 16.
 - `Local + attention_chunk` requires MUSA SDK >= 5.1.0.
-- For wrapper-level usage, see the `flash_attn_3` wrapper at [../wrappers/flash-attention/README.md](../wrappers/flash-attention/README.md).
+- For wrapper-level usage, see the {doc}`FlashAttention wrapper page </wrappers/flash_attention_wrapper>`.

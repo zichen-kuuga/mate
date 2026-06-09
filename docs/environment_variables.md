@@ -22,32 +22,28 @@ imported.
 | `MATE_DUMP_INCLUDE` | empty | Comma-separated `fnmatch` patterns to include for dumping |
 | `MATE_DUMP_EXCLUDE` | empty | Comma-separated `fnmatch` patterns to exclude from dumping |
 
-Log-level meanings:
+### Log-Level Meanings
 
-- `0`: disabled
-- `1`: function names only
-- `3`: function names plus structured inputs and outputs, including tensor VA ranges
-- `5`: level 3 plus tensor statistics
-- `10`: level 5 plus on-disk tensor dumping for replay
+- `0`: Disabled.
+- `1`: Function names only.
+- `3`: Function names plus structured inputs and outputs, including tensor VA ranges.
+- `5`: Level 3 plus tensor statistics.
+- `10`: Level 5 plus on-disk tensor dumping for replay.
 
-`MATE_LOGDEST` supports `%i` in file paths. MATE replaces `%i` with the current
-process id.
-
-Dumps produced with `MATE_DUMP_SAFETENSORS=1` lose original stride and
-non-contiguous layout information because tensors are saved as contiguous
-tensors. Use the default `torch.save` format when replay must preserve strides.
-
-Level 10 logging writes full API inputs and outputs to disk. Do not enable it
-for sensitive workloads unless the dump directory is adequately protected.
+```{note}
+- `MATE_LOGDEST` supports `%i` in file paths. MATE replaces it with the current process ID.
+- Dumps produced with `MATE_DUMP_SAFETENSORS=1` do not preserve original stride or non-contiguous layout information. Use the default `torch.save` format when replay must preserve strides.
+- Level 10 logging writes full API inputs and outputs to disk. Do not enable it for sensitive workloads unless the dump directory is appropriately protected.
+```
 
 ## JIT, AOT, and Cache
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `MATE_MUSA_ARCH_LIST` | auto-detect visible devices | MUSA architecture list used by JIT/AOT workflows; accepts space-separated `major.minor` values such as `3.1` or `3.1 4.0` |
-| `MATE_WORKSPACE_BASE` | home directory | Base directory for the MATE cache workspace |
-| `MATE_DISABLE_JIT` | `0` | Disable runtime JIT and require matching AOT modules |
-| `MATE_JIT_VERBOSE` | `0` | Show verbose ninja output for runtime JIT builds |
+| `MATE_MUSA_ARCH_LIST` | auto-detect visible devices | MUSA architecture list used by JIT/AOT workflows; accepts space-separated `major.minor` values such as `3.1` or `3.1 4.0`. |
+| `MATE_WORKSPACE_BASE` | home directory | Base directory for the MATE cache workspace. |
+| `MATE_DISABLE_JIT` | `0` | Disable runtime JIT and require matching AOT modules. |
+| `MATE_JIT_VERBOSE` | `0` | Show verbose ninja output for runtime JIT builds. |
 
 Runtime loading prefers a matching AOT library when one exists.
 `MATE_DISABLE_JIT=1` switches to AOT-only behavior and raises an error if no
@@ -77,10 +73,10 @@ the Python process; the helper reads and caches the value on first use.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `MATE_EXTRA_CFLAGS` | empty | Extra host compiler flags for JIT builds |
-| `MATE_EXTRA_MUSAFLAGS` | empty | Extra `mcc` flags for JIT builds |
-| `MATE_EXTRA_LDFLAGS` | empty | Extra linker flags for JIT builds |
-| `MATE_MCC` | auto-detected | Override the `mcc` compiler path used by JIT builds |
+| `MATE_EXTRA_CFLAGS` | empty | Extra host compiler flags for JIT builds. |
+| `MATE_EXTRA_MUSAFLAGS` | empty | Extra `mcc` flags for JIT builds. |
+| `MATE_EXTRA_LDFLAGS` | empty | Extra linker flags for JIT builds. |
+| `MATE_MCC` | auto-detected | Override the `mcc` compiler path used by JIT builds. |
 
 MATE JIT builds also honor common build-tool variables such as `CXX` for the
 host C++ compiler and `MAX_JOBS` for ninja parallelism.
