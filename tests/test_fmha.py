@@ -339,6 +339,43 @@ def test_varlen_mubin_preserves_noncontiguous_k_stride(
 
 
 @supported_musa_compute_capability([31])
+@torch.inference_mode()
+def test_mubin_accepts_large_singleton_batch_strides():
+    torch.manual_seed(123)
+    torch.musa.manual_seed(123)
+
+    device = "musa"
+    batch = 1
+    seqlen = 128
+    num_heads = 2
+    head_dim = 64
+    dtype = torch.float16
+    large_batch_stride = 2**31 + 1024
+
+    def make_large_batch_stride_view() -> tuple[torch.Tensor, torch.Tensor]:
+        base = torch.randn(seqlen, num_heads, head_dim, device=device, dtype=dtype)
+        view = base.as_strided(
+            (batch, seqlen, num_heads, head_dim),
+            (large_batch_stride, num_heads * head_dim, head_dim, 1),
+        )
+        regular = base.unsqueeze(0).contiguous()
+        return view, regular
+
+    q, q_regular = make_large_batch_stride_view()
+    k, k_regular = make_large_batch_stride_view()
+    v, v_regular = make_large_batch_stride_view()
+
+    assert q.stride(0) > torch.iinfo(torch.int32).max
+
+    out_strided = flash_attn_varlen_func(q, k, v, backend="mubin")
+    out_regular = flash_attn_varlen_func(
+        q_regular, k_regular, v_regular, backend="mubin"
+    )
+
+    torch.testing.assert_close(out_strided, out_regular, atol=1e-3, rtol=1e-3)
+
+
+@supported_musa_compute_capability([31])
 @maybe_fake_tensor_mode(fake=USE_FAKE_MODE)
 @pytest.mark.parametrize("dtype", [torch.bfloat16])
 @pytest.mark.parametrize("num_splits", [-1, 0, 5])
