@@ -61,7 +61,7 @@ tests:
         runCmd: "MATE_DRY_RUN=1 python -m pytest -n auto -v test_sparse_mla.py --max-worker-restart 0 && unset MATE_DRY_RUN && python -m pytest -v ."
         containerImage: "sh-harbor.mthreads.com/qa/ubuntu-22-04-mudnn-test-image:v2"
         cluster: "cdfarm"
-        podNodeSelector: "In=GPU_TYPE=S5000"
+        podNodeSelector: "In=GPU_CHIP=ph1;In=GPU_TYPE=s5000;In=DDK_VERSION=master"
         podResources: "requests=ephemeral-storage=50Gi;limits=ephemeral-storage=50Gi;requests=cpu=12;limits=cpu=12;requests=memory=100Gi;limits=memory=100Gi;requests=mthreads.com/gpu=1;limits=mthreads.com/gpu=1;"
   - job: "test.mate_cts"
     name: "jenkins/test_mate_fmha_ph1"
@@ -90,7 +90,7 @@ tests:
         runCmd: "MATE_DRY_RUN=1 python -m pytest -n auto -v test_fmha.py --max-worker-restart 0 && unset MATE_DRY_RUN && python -m pytest -v ."
         containerImage: "sh-harbor.mthreads.com/qa/ubuntu-22-04-mudnn-test-image:v2"
         cluster: "cdfarm"
-        podNodeSelector: "In=GPU_TYPE=S5000"
+        podNodeSelector: "In=GPU_CHIP=ph1;In=GPU_TYPE=s5000;In=DDK_VERSION=master"
         podResources: "requests=ephemeral-storage=50Gi;limits=ephemeral-storage=50Gi;requests=cpu=64;limits=cpu=64;requests=memory=500Gi;limits=memory=500Gi;requests=mthreads.com/gpu=1;limits=mthreads.com/gpu=1;"
 
 notification:
