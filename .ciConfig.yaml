@@ -11,6 +11,7 @@ builds:
         mcclPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/mccl.PH1.tar.gz"
         muAlgPackageUrl: "https://sh-moss.mthreads.com/sw-build/computeQA/cuda_compatible/newest/master/muAlg.tar"
         muThrustPackageUrl: "https://sh-moss.mthreads.com/sw-build/computeQA/cuda_compatible/newest/master/muThrust.tar"
+        # torchMusaPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/ai_framework/s5000/torch_musa_PH1.tar.gz"
         torchMusaPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/ai_framework/s5000/torch_musa_PH1.tar.gz"
         # tilelangMusaPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/ai_framework/s5000/tilelang_musa.tar.gz"
         tilelangMusaPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/release_musa_5.2.0/2026-06-04/tilelang_musa_0.1.8.tar.gz"

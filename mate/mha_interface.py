@@ -526,58 +526,85 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
     @staticmethod
     def backward(ctx, dout, *args):
         q, k, v, out, softmax_lse, cu_seqlens_q, cu_seqlens_k = ctx.saved_tensors
-
-        # dnn bwd need (b,h max_q) lse but fwd lse is (h, total_q) currently!
-        def lse_varlen_to_padded(lse_flat, cu_seqlen_q, max_q, pad_value=0.0):
-            # lse_flat: [H, total_Q]
-            # lse_padded: [H, b, max_q]
-            H, total_Q = lse_flat.shape
-            # b = cu_seqlen_q.shape[0] - 1
-            device = lse_flat.device
-            seq_ids = torch.arange(max_q, device=device).unsqueeze(0)
-            offsets = cu_seqlen_q[:-1].unsqueeze(1)
-            indices = seq_ids + offsets
-            seqlens = cu_seqlen_q[1:] - cu_seqlen_q[:-1]
-            valid_mask = seq_ids < seqlens.unsqueeze(1)
-            indices = torch.clamp(indices, 0, total_Q - 1)
-            lse_gathered = lse_flat[:, indices]
-            lse_padded = torch.where(
-                valid_mask.unsqueeze(0),
-                lse_gathered,
-                torch.tensor(pad_value, device=device, dtype=lse_flat.dtype),
+        headdim = q.shape[-1]
+        if headdim == 256:
+            from .flash_attention.tilelang.flash_attention_varlen_bwd import (
+                flashattn_varlen_bwd_interface,
             )
-            return lse_padded.permute(1, 0, 2).contiguous()
 
-        softmax_lse = lse_varlen_to_padded(softmax_lse, cu_seqlens_q, ctx.max_seqlen_q)
-        dq, dk, dv = torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
-        head_size_og = dout.size(2)
-        dout_padded = dout
-        if head_size_og % 8 != 0:
-            dout_padded = torch.nn.functional.pad(dout, [0, 8 - head_size_og % 8])
-        _flash_attn_varlen_backward(
-            dout_padded,
-            q,
-            k,
-            v,
-            out,
-            softmax_lse,
-            dq,
-            dk,
-            dv,
-            cu_seqlens_q,
-            cu_seqlens_k,
-            ctx.max_seqlen_q,
-            ctx.max_seqlen_k,
-            dropout_p=0.0,
-            softmax_scale=ctx.softmax_scale,
-            causal=ctx.causal,
-            window_size_left=ctx.window_size[0],
-            window_size_right=ctx.window_size[1],
-            softcap=ctx.softcap,
-            alibi_slopes=None,
-            deterministic=ctx.deterministic,
-            rng_state=None,
-        )
+            dq, dk, dv = flashattn_varlen_bwd_interface(
+                q,
+                k,
+                v,
+                out,
+                dout,
+                softmax_lse,
+                ctx.max_seqlen_q,
+                ctx.max_seqlen_k,
+                cu_seqlens_q=cu_seqlens_q,
+                cu_seqlens_k=cu_seqlens_k,
+                is_causal=ctx.causal,
+                smscale=ctx.softmax_scale,
+                dtype=None,
+                block_M=64,
+                block_N=64,
+                threads=640,
+                is_bhsd=False,
+            )
+        else:
+            # dnn bwd need (b,h max_q) lse but fwd lse is (h, total_q) currently!
+            def lse_varlen_to_padded(lse_flat, cu_seqlen_q, max_q, pad_value=0.0):
+                # lse_flat: [H, total_Q]
+                # lse_padded: [H, b, max_q]
+                H, total_Q = lse_flat.shape
+                # b = cu_seqlen_q.shape[0] - 1
+                device = lse_flat.device
+                seq_ids = torch.arange(max_q, device=device).unsqueeze(0)
+                offsets = cu_seqlen_q[:-1].unsqueeze(1)
+                indices = seq_ids + offsets
+                seqlens = cu_seqlen_q[1:] - cu_seqlen_q[:-1]
+                valid_mask = seq_ids < seqlens.unsqueeze(1)
+                indices = torch.clamp(indices, 0, total_Q - 1)
+                lse_gathered = lse_flat[:, indices]
+                lse_padded = torch.where(
+                    valid_mask.unsqueeze(0),
+                    lse_gathered,
+                    torch.tensor(pad_value, device=device, dtype=lse_flat.dtype),
+                )
+                return lse_padded.permute(1, 0, 2).contiguous()
+
+            softmax_lse = lse_varlen_to_padded(
+                softmax_lse, cu_seqlens_q, ctx.max_seqlen_q
+            )
+            dq, dk, dv = torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
+            head_size_og = dout.size(2)
+            dout_padded = dout
+            if head_size_og % 8 != 0:
+                dout_padded = torch.nn.functional.pad(dout, [0, 8 - head_size_og % 8])
+            _flash_attn_varlen_backward(
+                dout_padded,
+                q,
+                k,
+                v,
+                out,
+                softmax_lse,
+                dq,
+                dk,
+                dv,
+                cu_seqlens_q,
+                cu_seqlens_k,
+                ctx.max_seqlen_q,
+                ctx.max_seqlen_k,
+                dropout_p=0.0,
+                softmax_scale=ctx.softmax_scale,
+                causal=ctx.causal,
+                window_size_left=ctx.window_size[0],
+                window_size_right=ctx.window_size[1],
+                softcap=ctx.softcap,
+                alibi_slopes=None,
+                deterministic=ctx.deterministic,
+                rng_state=None,
+            )
         # dq = dq[..., : dout.shape[-1]]
         # dk = dk[..., : dout.shape[-1]]
         # dv = dv[..., : dout.shape[-1]]
