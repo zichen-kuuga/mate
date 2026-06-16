@@ -24,10 +24,6 @@ FMHA_EXTRA_CUDA_CFLAGS = [
     "-mtgpu-load-cluster-mutation=1",
     "-mllvm",
     "--num-dwords-of-load-in-mutation=64",
-    "-mllvm",
-    "--slp-max-reg-size=128",
-    "-mllvm",
-    "--slp-max-vf=4",
 ]
 
 
