@@ -77,7 +77,8 @@ ffi::Array<ffi::Any> {{ func_name }} (
   constexpr bool IsCausal = {{ 'true' if is_causal else 'false' }};
   constexpr bool IsLocal = {{ 'true' if is_local else 'false' }};
   constexpr int HeadRatio = {{ head_ratio }};
-  constexpr bool ForceLsuKV = {{ 'true' if force_lsu_kv else 'false' }};
+  constexpr bool UseLsuLoadK = {{ 'true' if use_lsu_load_k else 'false' }};
+  constexpr bool UseLsuLoadV = {{ 'true' if use_lsu_load_v else 'false' }};
   constexpr bool IsRotary = {{ 'true' if is_rotary else 'false' }};
   constexpr bool IsRotaryInterleaved = {{ 'true' if is_rotary_interleaved else 'false' }};
   constexpr bool HasSeqlensRotary = {{ 'true' if has_seqlens_rotary else 'false' }};
@@ -130,7 +131,8 @@ ffi::Array<ffi::Any> {{ func_name }} (
                                                          HasKDescale,
                                                          HasVDescale,
                                                          PagedKV,
-                                                         ForceLsuKV,
+                                                         UseLsuLoadK,
+                                                         UseLsuLoadV,
                                                          IsCausal,
                                                          IsLocal,
                                                          HasLearnableSink,

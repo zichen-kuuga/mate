@@ -61,9 +61,57 @@ def config_selector(cfg):
     return cfg["config_level"]
 
 
+@functools.cache
+def _dtype_bits(dtype: torch.dtype) -> int:
+    return dtype.itemsize * 8
+
+
+@functools.cache
+def _paged_kv_tme_page_size(dtype: torch.dtype) -> int:
+    return 128 if _dtype_bits(dtype) == 8 else 64
+
+
+@functools.cache
+def _select_lsu_load_kv(
+    *,
+    paged_kv: bool,
+    page_size: int,
+    has_leftpad_k: bool,
+    has_qv: bool,
+    dtype: torch.dtype,
+) -> tuple[bool, bool]:
+    tme_page_size = _paged_kv_tme_page_size(dtype)
+    use_lsu_load_k = (
+        (not paged_kv) or (paged_kv and page_size != tme_page_size) or has_leftpad_k
+    )
+    use_lsu_load_v = (
+        (paged_kv and page_size != tme_page_size)
+        or has_leftpad_k
+        or (has_qv and not paged_kv)
+    )
+    return use_lsu_load_k, use_lsu_load_v
+
+
+def _dtype_from_config(cfg: Mapping[str, object]) -> torch.dtype:
+    dtype = cfg["dtype"]
+    assert isinstance(dtype, torch.dtype)
+    return dtype
+
+
+def _select_lsu_load_kv_for_config(cfg: Mapping[str, object]) -> tuple[bool, bool]:
+    dtype = _dtype_from_config(cfg)
+    return _select_lsu_load_kv(
+        paged_kv=bool(cfg["paged_kv"]),
+        page_size=_paged_kv_tme_page_size(dtype),
+        has_leftpad_k=bool(cfg["has_leftpad_k"]),
+        has_qv=bool(cfg["has_qv"]),
+        dtype=dtype,
+    )
+
+
 CONFIG_TABLE: Dict[int, Dict[str, Any]] = {
     1: {
-        "element": [dtype_torch2mutlass_map[dtype] for dtype in [torch.bfloat16]],
+        "dtype": [torch.bfloat16],
         "headdim": [(128, 128), (256, 256)],
         "head_ratio": [1, 4, 5, 8, 12, 16],
         "mode_q": ["ragged"],
@@ -76,7 +124,7 @@ CONFIG_TABLE: Dict[int, Dict[str, Any]] = {
         "has_softcap": [False],
     },
     2: {
-        "element": [dtype_torch2mutlass_map[dtype] for dtype in [torch.bfloat16]],
+        "dtype": [torch.bfloat16],
         "headdim": [(128, 128), (192, 128), (256, 256)],
         "head_ratio": [1, 4, 5, 8, 12, 16],
         "mode_q": ["ragged"],
@@ -147,11 +195,26 @@ mode_k = [
         depends_on=("has_seqused_k",),
     ),
     ParamSpec(
-        name="force_lsu_kv",
-        domain=[False, True],
-        default=False,
-        meaningful_if=lambda cfg: bool(cfg["paged_kv"]),
-        depends_on=("paged_kv",),
+        name="use_lsu_load_k",
+        compute=lambda cfg: _select_lsu_load_kv_for_config(cfg)[0],
+        depends_on=(
+            "dtype",
+            "paged_kv",
+            "has_leftpad_k",
+            "has_qv",
+        ),
+        sweep=False,
+    ),
+    ParamSpec(
+        name="use_lsu_load_v",
+        compute=lambda cfg: _select_lsu_load_kv_for_config(cfg)[1],
+        depends_on=(
+            "dtype",
+            "paged_kv",
+            "has_leftpad_k",
+            "has_qv",
+        ),
+        sweep=False,
     ),
     ParamSpec(
         name="is_append_kv",  # AppendKV not in AOT
@@ -256,9 +319,16 @@ specs_attn = [
         depends_on=("config_level",),
     ),
     ParamSpec(
-        name="element",
-        domain=domain_by_case(config_selector, CONFIG_TABLE, "element"),
+        name="dtype",
+        domain=domain_by_case(config_selector, CONFIG_TABLE, "dtype"),
         depends_on=("config_level",),
+        export=False,
+    ),
+    ParamSpec(
+        name="element",
+        compute=lambda cfg: dtype_torch2mutlass_map[_dtype_from_config(cfg)],
+        depends_on=("dtype",),
+        sweep=False,
     ),
     ParamSpec(
         name="head_ratio",
@@ -834,6 +904,13 @@ def _fmha_fwd(
     #     f"{tile_m=}, {tile_n=}, {stages_k=}, {stages_v=}, {headdim_rounded=}, {headdim_v_rounded=}, {consumers_qk=}, {consumers_pv=}, {enable_packgqa=}"
     # )
 
+    use_lsu_load_k, use_lsu_load_v = _select_lsu_load_kv(
+        paged_kv=page_table is not None,
+        page_size=page_size,
+        has_leftpad_k=leftpad_k is not None,
+        has_qv=q_v is not None,
+        dtype=q.dtype,
+    )
     constexpr_dict = {
         "has_cu_seqlens_q": cu_seqlens_q is not None,
         "has_cu_seqlens_k": cu_seqlens_k is not None,
@@ -854,8 +931,8 @@ def _fmha_fwd(
         "is_packgqa": enable_packgqa,
         "head_ratio": qhead_per_kvhead,
         "element": dtype_torch2mutlass_map[q.dtype],
-        "force_lsu_kv": (page_table is not None and page_size != tile_n)
-        or leftpad_k is not None,
+        "use_lsu_load_k": use_lsu_load_k,
+        "use_lsu_load_v": use_lsu_load_v,
         "tile_m": tile_m,
         "tile_n": tile_n,
         "stages_k": stages_k,

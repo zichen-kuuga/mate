@@ -46,7 +46,8 @@ template <class Element_,
           bool HasKDscale_,
           bool HasVDscale_,
           bool IsPagedKV_,
-          bool ForceLSULoadKV_,
+          bool UseLSULoadK_,
+          bool UseLSULoadV_,
           bool IsCausal_,
           bool IsLocal_,
           bool HasLearnableSink_,
@@ -132,19 +133,13 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
   static constexpr bool UseTMELoadQ = !IsPackGQA_ || UsePackGQATMELoad;
   static constexpr bool UseLSULoadQ = !UseTMELoadQ;
 
-  static constexpr bool ForceLSULoadKV = ForceLSULoadKV_ && IsPagedKV;
-  // Since K is permuted, non-paged K must be loaded by LSU
-  static constexpr bool UseLSULoadK = ForceLSULoadKV || !IsPagedKV;
-  // V also need to be permuted in case of Qv.
-  static constexpr bool UseLSULoadV = ForceLSULoadKV || (HasQv && !IsPagedKV && (HasCuseqlensK || HasLeftpadK));
+  static constexpr bool UseLSULoadK = UseLSULoadK_;
+  static constexpr bool UseLSULoadV = UseLSULoadV_;
 
-  static_assert(IsPagedKV || (!IsPagedKV && !ForceLSULoadKV), "ForceLSULoadKV is only supported for paged KV");
   static_assert(!IsPagedKV || (UseLSULoadK && UseLSULoadV) || (!UseLSULoadK && !UseLSULoadV),
                 "KV Load methods must be same if paged KV is enabled!");
   static_assert(IsPagedKV || ((HasCuseqlensK || HasLeftpadK) && UseLSULoadK) || !HasCuseqlensK,
                 "Load K support LSU Only if ragged KV or leftpad_k is enabled!");
-  static_assert(IsPagedKV || !UseLSULoadV || (HasQv && (HasCuseqlensK || HasLeftpadK)),
-                "Load V supports LSU for non-paged KV only on Qv ragged/leftpad path!");
 
   static constexpr int NumProducerThreads =
       UseLSULoadQ || UseLSULoadK || UseLSULoadV ? mutlass::NumThreadsPerWarpSquad : mutlass::NumThreadsPerWarp;
@@ -380,10 +375,19 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
   using LsuKTile       = typename LsuLoadKeyBuilder::LsuKTile;
   using PermuteTileK   = Tile<Underscore, typename LsuLoadKeyBuilder::PermuteTileN, Underscore>;
   using FragmentTypeK  = typename LsuLoadKeyBuilder::FragmentType;
-  using LsuLoadVBuilder =
-      Mp31FmhaLsuLoadKeyBuilder<Element, TileShapeQvD, SmemAtomLayoutV, NumProducerThreads, StrideQKV>;
-  using GmemTiledCopyV = typename LsuLoadVBuilder::GmemTiledCopy;
-  using LsuVTile       = typename LsuLoadVBuilder::LsuKTile;
+  using StrideNoQvV    = decltype(select<1, 0, 2, 3>(StrideQKV{}));
+  using LsuLoadVBuilderQv =
+      Mp31FmhaLsuLoadKeyBuilder<Element, TileShapeQvD, SmemAtomLayoutV, NumProducerThreads, StrideQKV, KLoadVectorBits>;
+  using LsuLoadVBuilderNoQv = Mp31FmhaLsuLoadKeyBuilder<Element,
+                                                        TileShapePDV,
+                                                        SmemAtomLayoutVt,
+                                                        NumProducerThreads,
+                                                        StrideNoQvV,
+                                                        KLoadVectorBits>;
+  using LsuLoadVBuilder     = std::conditional_t<HasQv, LsuLoadVBuilderQv, LsuLoadVBuilderNoQv>;
+  using GmemTiledCopyV      = typename LsuLoadVBuilder::GmemTiledCopy;
+  using LsuVTileNoQv        = decltype(make_tile(make_layout(Shape<Int<HeadDimVO>>{}), Int<TileN>{}));
+  using LsuVTile            = std::conditional_t<HasQv, typename LsuLoadVBuilder::LsuKTile, LsuVTileNoQv>;
 
   using TransTiledCopy =
       decltype(mutlass::gemm::collective::detail::make_simt_tiled_copy<NumTransThreads,
@@ -1051,13 +1055,24 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
         if constexpr (UseLSULoadV) {
           GmemTiledCopyV tiled_copy_v;
           auto           thr_copy_v = tiled_copy_v.get_thread_slice(threadIdx.x);
-          Tensor         mV_lsu     = make_tensor(make_gmem_ptr(params.ptr_V), params.shape_V, params.stride_V)(
-              _, _, bidh_kv, HasCuseqlensK ? 0 : bidb_kv);
-          Tensor gV_lsu = local_tile(
-              domain_offset(make_coord(seqlen_info.offset_k, _0{}), mV_lsu), LsuVTile{}, make_coord(_, _0{}));
-          Tensor tVgV_lsu = group_modes<0, 3>(thr_copy_v.partition_S(gV_lsu(_, _, n_block)));
-          Tensor tVsV_lsu = group_modes<0, 3>(thr_copy_v.partition_D(sV));
-          copy(tiled_copy_v.with(params.desc_V), tVgV_lsu, tVsV_lsu(_, smem_pipe_write.index()));
+          if constexpr (HasQv) {
+            Tensor mV_lsu = make_tensor(make_gmem_ptr(params.ptr_V), params.shape_V, params.stride_V)(
+                _, _, bidh_kv, HasCuseqlensK ? 0 : bidb_kv);
+            Tensor gV_lsu = local_tile(
+                domain_offset(make_coord(seqlen_info.offset_k, _0{}), mV_lsu), LsuVTile{}, make_coord(_, _0{}));
+            Tensor tVgV_lsu = group_modes<0, 3>(thr_copy_v.partition_S(gV_lsu(_, _, n_block)));
+            Tensor tVsV_lsu = group_modes<0, 3>(thr_copy_v.partition_D(sV));
+            copy(tiled_copy_v.with(params.desc_V), tVgV_lsu, tVsV_lsu(_, smem_pipe_write.index()));
+          } else {
+            Tensor mV_lsu =
+                make_tensor(make_gmem_ptr(params.ptr_V), params.shape_V, select<1, 0, 2, 3>(params.stride_V))(
+                    _, _, bidh_kv, HasCuseqlensK ? 0 : bidb_kv);
+            Tensor gV_lsu = local_tile(
+                domain_offset(make_coord(_0{}, seqlen_info.offset_k), mV_lsu), LsuVTile{}, make_coord(_0{}, _));
+            Tensor tVgV_lsu = group_modes<0, 3>(thr_copy_v.partition_S(gV_lsu(_, _, n_block)));
+            Tensor tVsV_lsu = group_modes<0, 3>(thr_copy_v.partition_D(sV));
+            copy(tiled_copy_v.with(params.desc_V), tVgV_lsu, tVsV_lsu(_, smem_pipe_write.index()));
+          }
 
           mute::ldgsts_wait();
           pipeline_v.producer_commit(smem_pipe_write);
