@@ -7,7 +7,7 @@ import torch
 
 from ... import env as jit_env
 from ...core import JitSpec, gen_jit_spec
-from ...utils import EXPORT_FUNC, TVM_HEADER
+from ...utils import EXPORT_FUNC, TVM_HEADER, dtype_torch2mutlass_map
 from ...configs import KernelConfigGraph, ParamSpec, domain_by_case
 from .fmha_utils import (
     FMHA_EXTRA_CUDA_CFLAGS,
@@ -15,6 +15,7 @@ from .fmha_utils import (
     fmha_extra_include_paths,
     get_fmha_template,
     _resolve_mask,
+    round_multiple,
 )
 from ....execution_context import raise_complete_if_dry_run
 
@@ -24,6 +25,13 @@ def _fmha_get_metadata_encode(config: Mapping[str, object]) -> str:
     head_ratio = config["head_ratio"]
     num_warps = config["num_warps"]
     name_list.append(f"{head_ratio}x{num_warps}")
+    name_list.append(
+        "fp8"
+        if config["element"] in ("mutlass::float_e4m3_t",)
+        else "bf16"
+        if config["element"] in ("mutlass::bfloat16_t",)
+        else "fp16"
+    )
 
     if config["has_seqused_q"]:
         mode_q = "padded_q"
@@ -183,6 +191,10 @@ specs_attn = [
     ParamSpec(
         name="head_ratio",
         domain=[1, 2, 4, 5, 8, 12, 16],
+    ),
+    ParamSpec(
+        name="element",
+        domain=["mutlass::half_t", "mutlass::bfloat16_t"],
     ),
 ]
 specs_metadata = [
@@ -354,7 +366,8 @@ def _fmha_get_metadata(
     kernel_packgqa = packgqa
     element_size = qkv_dtype.itemsize
 
-    metadata = torch.empty((batch_size * 4), dtype=torch.int32, device="musa")
+    batch_rounded = round_multiple(batch_size, 4)
+    metadata = torch.empty((batch_rounded * 4), dtype=torch.int32, device="musa")
 
     (
         tile_m,
@@ -374,6 +387,7 @@ def _fmha_get_metadata(
         element_size,
         kernel_packgqa,
         has_qv,
+        qkv_dtype in [torch.float8_e4m3fn, torch.float8_e5m2],
     )
 
     packgqa = enable_packgqa if kernel_packgqa is None else kernel_packgqa
@@ -393,6 +407,7 @@ def _fmha_get_metadata(
         "element_size": element_size,
         "sort": True,
         "num_warps": num_warps,
+        "element": dtype_torch2mutlass_map[qkv_dtype],
     }
 
     dispatch_name, mod = _fmha_metadata_module(constexpr_dict)

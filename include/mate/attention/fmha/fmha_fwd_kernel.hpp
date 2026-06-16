@@ -19,6 +19,7 @@ struct FmhaFwdKernelWarpSpecialized {
 
   static constexpr bool IsAppendKV = CollectiveMainloop::IsAppendKV;
   static constexpr bool HasQv      = CollectiveMainloop::HasQv;
+  static constexpr bool Split      = CollectiveMainloop::Split;
 
   static constexpr int NumLoadWarpSquads = CollectiveMainloop::NumLoadWarpSquads;
   static constexpr int NumMmaWarpSquads  = CollectiveMainloop::NumMmaWarpSquads;
@@ -131,10 +132,6 @@ struct FmhaFwdKernelWarpSpecialized {
 
   MUTLASS_DEVICE
   void operator()(Params const& params, char* smem_buf) {
-    // if (thread0()) {
-    //   printf("hello world JIT attention\n");
-    // }
-
     int            thread_idx               = threadIdx.x;
     int            warp_idx                 = mutlass::canonical_warp_idx();
     int            lane_idx                 = thread_idx % mutlass::NumThreadsPerWarp;
@@ -235,7 +232,7 @@ struct FmhaFwdKernelWarpSpecialized {
         reinterpret_cast<uint64_t>(&barrier_storage->NamedBarriers[static_cast<int32_t>(FwdNamedBarriers::RotaryQ)]));
     if (warp_idx == 0) {
       if constexpr (IsAppendKV) {
-        barrier_kv.init(NumLoadWarps + NumQKMmaWarps);  // QK Warps == PV Warps
+        barrier_kv.init(NumLoadWarps + NumQKMmaWarps);
       } else {
         barrier_kv.init(NumQKMmaWarps);
       }
@@ -279,6 +276,16 @@ struct FmhaFwdKernelWarpSpecialized {
         }
 
         auto block_coord = make_shape(block_idx, head_idx, batch_idx, split_idx);
+
+        // if (threadIdx.x == 0) {
+        //   printf("[MP %02d], tile %2d, bidb %d bidm %d bidh %d bids %d\n",
+        //          blockIdx.x,
+        //          work_tile_info.tile_idx,
+        //          batch_idx,
+        //          block_idx,
+        //          head_idx,
+        //          split_idx);
+        // }
 
         SeqlenInfo seqlen_info{
             static_cast<uint32_t>(get<2>(block_coord)) /* batch_idx */,

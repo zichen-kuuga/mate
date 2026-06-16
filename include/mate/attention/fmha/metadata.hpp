@@ -480,11 +480,14 @@ inline int num_splits_heuristic(int  total_mblocks,
   return chosen;
 }
 
-inline int get_num_splits(FmhaFwdParams const& params, int tile_m, int tile_n) {
+inline int get_num_splits(FmhaFwdParams const& params, int tile_m, int tile_n, bool verbose = false) {
   // TODO: leftpad_k
   bool varlen = params.cu_seqlens_q || params.cu_seqlens_k || params.seqused_q || params.seqused_k;
 
   int seqlen_q_packgqa = params.seqlen_q * (params.h / params.h_k);
+  if (verbose) {
+    printf("varlen: %d, seqlen_q_packgqa: %d\n", varlen, seqlen_q_packgqa);
+  }
   // metadata kernel need to set params for local.
   // int const seqlen_k_loaded = params.seqlen_k;
   int const seqlen_k_loaded =
@@ -493,10 +496,16 @@ inline int get_num_splits(FmhaFwdParams const& params, int tile_m, int tile_n) {
           : std::max(0, std::min(params.seqlen_k, params.window_size_right + params.window_size_left + 1 + tile_m));
   int const num_n_blocks = (seqlen_k_loaded + tile_n - 1) / tile_n;
   int const num_m_blocks = (seqlen_q_packgqa + tile_m - 1) / tile_m;
-  // TODO: Other dtype size (fp8, etc.)
-  int const size_one_kv_head = params.seqlen_k * (params.d + params.dv) * (2);
+  if (verbose) {
+    printf("tile_n: %d, tile_m: %d\n", tile_n, tile_m);
+    printf("seqlen_k_loaded: %d, num_n_blocks: %d, num_m_blocks: %d\n", seqlen_k_loaded, num_n_blocks, num_m_blocks);
+  }
+  int const size_one_kv_head = params.seqlen_k * (params.d + params.dv) * (params.is_fp8 ? 1 : 2);
   // TODO: for non-scheduled, this should be batch
   int total_mblocks = params.b * params.h_k * num_m_blocks;
+  if (verbose) {
+    printf("size_one_kv_head: %d, total_mblocks: %d\n", size_one_kv_head, total_mblocks);
+  }
 
   return num_splits_heuristic(total_mblocks,
                               params.num_mp,

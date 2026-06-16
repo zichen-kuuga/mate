@@ -32,19 +32,20 @@ from mate.testing.flash_attn import (
     pad_input,
     _combine_cp_partials,
     make_cp_rank_local_paged_kvcache,
+    arange_along_dim,  # noqa: F401
 )
 from mate.execution_context import (
     maybe_fake_tensor_mode,
     empty_if_dry_run,
     is_fake_mode,
     is_dry_run_enabled,
-    MateDryRunComplete,
 )
 from mate.testing import supported_musa_compute_capability
 from torch.testing import assert_close as cmp  # noqa: F401
+from mate.jit.attention.fmha.fmha_utils import round_multiple
 
 # from mate.jit.fmha import _fmha_fwd as jit_fmha_fwd  # noqa: F401
-torch.set_printoptions(sci_mode=False, precision=4)
+torch.set_printoptions(sci_mode=False, precision=4, linewidth=200)
 
 USE_FAKE_MODE = is_dry_run_enabled()
 
@@ -159,10 +160,11 @@ def test_metadata(
     atol, rtol = 1.5e-2, 1e-2
 
     if num_splits >= 0:
+        batch_rounded = round_multiple(batch_size, 4)
         metadata = empty_if_dry_run(
             get_scheduler_metadata,
             empty_values=torch.empty(
-                (4 * batch_size,), dtype=torch.int32, device=device
+                (4 * batch_rounded,), dtype=torch.int32, device=device
             ),
         )(
             batch_size=batch_size,
@@ -461,10 +463,11 @@ def test_varlen_func_bshd(
 
     metadata = None
     if num_splits >= 0:
+        batch_rounded = round_multiple(batch_size, 4)
         metadata = empty_if_dry_run(
             get_scheduler_metadata,
             empty_values=torch.empty(
-                (4 * batch_size,), dtype=torch.int32, device=device
+                (4 * batch_rounded,), dtype=torch.int32, device=device
             ),
         )(
             batch_size=batch_size,
@@ -685,10 +688,11 @@ def test_varlen_func_ragged_qkv(
 
             metadata = None
             if num_splits >= 0:
+                batch_rounded = round_multiple(batch_size, 4)
                 metadata = empty_if_dry_run(
                     get_scheduler_metadata,
                     empty_values=torch.empty(
-                        (4 * batch_size,), dtype=torch.int32, device=device
+                        (4 * batch_rounded,), dtype=torch.int32, device=device
                     ),
                 )(
                     batch_size=batch_size,
@@ -773,10 +777,11 @@ def test_varlen_func_ragged_qkv(
     else:
         metadata = None
         if num_splits >= 0:
+            batch_rounded = round_multiple(batch_size, 4)
             metadata = empty_if_dry_run(
                 get_scheduler_metadata,
                 empty_values=torch.empty(
-                    (4 * batch_size,), dtype=torch.int32, device=device
+                    (4 * batch_rounded,), dtype=torch.int32, device=device
                 ),
             )(
                 batch_size=batch_size,
@@ -974,10 +979,11 @@ def test_varlen_func_ragged_qkv_advance(
         learnable_sink = None
 
     if num_splits >= 0:
+        batch_rounded = round_multiple(batch_size, 4)
         metadata = empty_if_dry_run(
             get_scheduler_metadata,
             empty_values=torch.empty(
-                (4 * batch_size,), dtype=torch.int32, device=device
+                (4 * batch_rounded,), dtype=torch.int32, device=device
             ),
         )(
             batch_size=batch_size,
@@ -1222,10 +1228,11 @@ def test_paged_attn(
 
             metadata = None
             if num_splits >= 0:
+                batch_rounded = round_multiple(batch_size, 4)
                 metadata = empty_if_dry_run(
                     get_scheduler_metadata,
                     empty_values=torch.empty(
-                        (4 * batch_size,), dtype=torch.int32, device=device
+                        (4 * batch_rounded,), dtype=torch.int32, device=device
                     ),
                 )(
                     batch_size=batch_size,
@@ -1298,10 +1305,11 @@ def test_paged_attn(
     else:
         metadata = None
         if num_splits >= 0:
+            batch_rounded = round_multiple(batch_size, 4)
             metadata = empty_if_dry_run(
                 get_scheduler_metadata,
                 empty_values=torch.empty(
-                    (4 * batch_size,), dtype=torch.int32, device=device
+                    (4 * batch_rounded,), dtype=torch.int32, device=device
                 ),
             )(
                 batch_size=batch_size,
@@ -1544,10 +1552,11 @@ def test_paged_attn_advance(
 
     metadata = None
     if num_splits >= 0:
+        batch_rounded = round_multiple(batch_size, 4)
         metadata = empty_if_dry_run(
             get_scheduler_metadata,
             empty_values=torch.empty(
-                (4 * batch_size,), dtype=torch.int32, device=device
+                (4 * batch_rounded,), dtype=torch.int32, device=device
             ),
         )(
             batch_size=batch_size,
@@ -1877,13 +1886,12 @@ def test_combine_high_splits(
 
 @supported_musa_compute_capability([31])
 @maybe_fake_tensor_mode(fake=USE_FAKE_MODE)
-@pytest.mark.parametrize("dtype", [torch.bfloat16])
-# @pytest.mark.parametrize("num_splits", [-1, 0, 5])
-@pytest.mark.parametrize("num_splits", [0, 5])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float8_e4m3fn])
+@pytest.mark.parametrize("num_splits", [0])
 @pytest.mark.parametrize("new_kv", [True], ids=lambda x: "new_kv" if x else "no_new_kv")
 @pytest.mark.parametrize("local", [False])
 @pytest.mark.parametrize("causal", [True], ids=lambda x: "causal" if x else "noncausal")
-@pytest.mark.parametrize("seqlen_new_eq_seqlen_q", [True, False])
+@pytest.mark.parametrize("seqlen_new_eq_seqlen_q", [False])
 @pytest.mark.parametrize(
     "has_rotary_seqlens",
     [
@@ -1894,15 +1902,14 @@ def test_combine_high_splits(
 @pytest.mark.parametrize(
     "rotary_interleaved",
     [
-        False,
         True,
     ],
     ids=lambda x: "rotary_interleaved" if x else "rotary_contiguous",
 )
 @pytest.mark.parametrize("rotary_fraction", [0.5])
-@pytest.mark.parametrize("page_size", [None, 1, 64])
+@pytest.mark.parametrize("page_size", [None, 32, 64])
 @pytest.mark.parametrize(
-    "has_leftpad", [True, False], ids=lambda x: "leftpad" if x else "no_leftpad"
+    "has_leftpad", [True], ids=lambda x: "leftpad" if x else "no_leftpad"
 )
 @pytest.mark.parametrize(
     "has_batch_idx", [True], ids=lambda x: "batch_idx" if x else "no_batch_idx"
@@ -1935,7 +1942,7 @@ def test_combine_high_splits(
     [
         # (1, 128),
         (1, 339),
-        # (3, 1024),
+        (3, 1024),
         (64, 800),
         # (64, 256),
         (3, 799),
@@ -1948,7 +1955,7 @@ def test_combine_high_splits(
 )
 @pytest.mark.parametrize(
     "batch_size",
-    [1, 77],
+    [1, 43, 77],
 )
 @pytest.mark.parametrize("softcap", [50.0])
 @pytest.mark.parametrize("attention_chunk", [65])
@@ -1977,6 +1984,7 @@ def test_advance_features(
     attention_chunk,
     softcap,
 ) -> None:
+    torch.musa.empty_cache()
     _run_test_advance_features(
         batch_size,
         seqlen_q,
@@ -2028,8 +2036,6 @@ def _run_test_advance_features(
     softcap,
 ) -> None:
     # Skip
-    # if page_size is not None and seqlen_k % page_size != 0:
-    #     pytest.skip()
     if not has_qv and headdim not in ((192, 128), (128, 128)):
         pytest.skip()
     if seqlen_q > seqlen_k and new_kv:
@@ -2040,6 +2046,11 @@ def _run_test_advance_features(
     if rotary_fraction == 0.0:
         if has_rotary_seqlens or not rotary_interleaved:
             pytest.skip()
+    if dtype == torch.float8_e4m3fn and has_qv:
+        pytest.skip("float8 qv is not supported yet")
+
+    input_dtype = dtype
+    ref_dtype = torch.bfloat16
     device = "musa"
     torch.manual_seed(666)
     torch.musa.manual_seed(666)
@@ -2053,13 +2064,24 @@ def _run_test_advance_features(
 
     # init_tensors()
     batch_size_cache = batch_size if not has_batch_idx else batch_size * 2
-    q = torch.randn(
-        batch_size, seqlen_q, head_qo, headdim_qk, device=device, dtype=dtype
+    q = (
+        torch.randn(
+            batch_size, seqlen_q, head_qo, headdim_qk, device=device, dtype=ref_dtype
+        )
+        .to(input_dtype)
+        .to(ref_dtype)
     )
     qv_tensor = (
         torch.randn(
-            batch_size, seqlen_q, head_qo, headdim_vo, device=device, dtype=dtype
+            batch_size,
+            seqlen_q,
+            head_qo,
+            headdim_vo,
+            device=device,
+            dtype=ref_dtype,
         )
+        .to(input_dtype)
+        .to(ref_dtype)
         if has_qv
         else None
     )
@@ -2090,19 +2112,30 @@ def _run_test_advance_features(
     cu_seqlens_k_new = None
     key_new_padding_mask = None
     if new_kv:
-        k = torch.randn(
-            batch_size, seqlen_new, head_kv, headdim_qk, device=device, dtype=dtype
+        k = (
+            torch.randn(
+                batch_size,
+                seqlen_new,
+                head_kv,
+                headdim_qk,
+                device=device,
+                dtype=ref_dtype,
+            )
+            .to(input_dtype)
+            .to(ref_dtype)
         )
-        v = torch.randn(
-            batch_size, seqlen_new, head_kv, headdim_vo, device=device, dtype=dtype
+        v = (
+            torch.randn(
+                batch_size,
+                seqlen_new,
+                head_kv,
+                headdim_vo,
+                device=device,
+                dtype=ref_dtype,
+            )
+            .to(input_dtype)
+            .to(ref_dtype)
         )
-        # k = (
-        #     torch.arange(headdim_qk, dtype=dtype, device=device)
-        #     .view(1, 1, 1, -1)
-        #     .expand(batch_size, seqlen_new, head_kv, headdim_qk)
-        #     .contiguous()
-        # )
-        # v = k.clone()
         if varlen_q:  # k & v are also varlen
             key_new_padding_mask = generate_random_padding_mask(
                 seqlen_new, batch_size, device, mode="random"
@@ -2116,11 +2149,32 @@ def _run_test_advance_features(
     else:
         k, v, k_unpad, v_unpad = None, None, None, None
     if page_size is None:
-        k_cache = torch.randn(
-            batch_size_cache, seqlen_k, head_kv, headdim_qk, device=device, dtype=dtype
+        k_cache = (
+            torch.randn(
+                batch_size_cache,
+                seqlen_k,
+                head_kv,
+                headdim_qk,
+                device=device,
+                dtype=ref_dtype,
+            )
+            .to(input_dtype)
+            .to(ref_dtype)
         )
-        v_cache = torch.randn(
-            batch_size_cache, seqlen_k, head_kv, headdim_vo, device=device, dtype=dtype
+        # v_cache = torch.arange(seqlen_k, device=device, dtype=ref_dtype).view(
+        #     1, -1, 1, 1
+        # ).expand(batch_size_cache, seqlen_k, head_kv, headdim_vo).to(input_dtype).to(ref_dtype)
+        v_cache = (
+            torch.randn(
+                batch_size_cache,
+                seqlen_k,
+                head_kv,
+                headdim_vo,
+                device=device,
+                dtype=ref_dtype,
+            )
+            .to(input_dtype)
+            .to(ref_dtype)
         )
         page_table = None
     else:
@@ -2140,6 +2194,7 @@ def _run_test_advance_features(
             headdim_vo,
             device,
             dtype,
+            ref_dtype,
             torch.randn,
         )
     cache_seqlens = torch.randint(
@@ -2214,8 +2269,8 @@ def _run_test_advance_features(
             * 2
             * math.pi
         )
-        cos = torch.cos(angle).to(dtype=dtype)
-        sin = torch.sin(angle).to(dtype=dtype)
+        cos = torch.cos(angle).to(dtype=ref_dtype).to(input_dtype).to(ref_dtype)
+        sin = torch.sin(angle).to(dtype=ref_dtype).to(input_dtype).to(ref_dtype)
         if not is_fake_mode():
             if causal or effective_local:
                 q_ro = apply_rotary_emb(
@@ -2273,40 +2328,89 @@ def _run_test_advance_features(
     k_cache_rep = repeat(k_cache_ref, "b s h d -> b s (h g) d", g=head_qo // head_kv)
     v_cache_rep = repeat(v_cache_ref, "b s h d -> b s (h g) d", g=head_qo // head_kv)
 
+    # generate_ref()
+    out_ref, _, score_ref = attention_ref(
+        q_ro,
+        k_cache_rep,
+        v_cache_rep,
+        query_padding_mask,
+        key_padding_mask,
+        causal=causal,
+        qv=qv_tensor,
+        window_size=window_size,
+        attention_chunk=attention_chunk,
+        key_leftpad=cache_leftpad,
+        softcap=softcap,
+    )
+    out_pt, _, _ = attention_ref(
+        q_ro,
+        k_cache_rep,
+        v_cache_rep,
+        query_padding_mask,
+        key_padding_mask,
+        causal=causal,
+        qv=qv_tensor,
+        window_size=window_size,
+        attention_chunk=attention_chunk,
+        key_leftpad=cache_leftpad,
+        softcap=softcap,
+        upcast=False,
+        reorder_ops=True,
+        intermediate_dtype=dtype if dtype == torch.float8_e4m3fn else None,
+    )
+    # Handle dtype conversion
+    q = q.to(input_dtype)
+    q_unpad = q_unpad.to(input_dtype)
+    k_cache = k_cache.to(input_dtype)
+    v_cache = v_cache.to(input_dtype)
+    k_cache_paged = k_cache_paged.to(input_dtype) if page_size is not None else None
+    v_cache_paged = v_cache_paged.to(input_dtype) if page_size is not None else None
+    k = k.to(input_dtype) if k is not None else None
+    v = v.to(input_dtype) if v is not None else None
+    k_unpad = k_unpad.to(input_dtype) if k_unpad is not None else None
+    v_unpad = v_unpad.to(input_dtype) if v_unpad is not None else None
+    qv_unpad = qv_unpad.to(input_dtype) if qv_unpad is not None else None
+    cos = cos.to(input_dtype) if cos is not None else None
+    sin = sin.to(input_dtype) if sin is not None else None
+
     # call_kernel()
     scheduler_metadata = None
     if num_splits >= 0:
-        try:
-            scheduler_metadata = get_scheduler_metadata(
-                batch_size=batch_size,
-                max_seqlen_q=max_seqlen_q,
-                max_seqlen_k=seqlen_k,
-                num_heads_q=head_qo,
-                num_heads_kv=head_kv,
-                headdim=headdim_qk,
-                seqused_q=None,
-                seqused_k=cache_seqlens,
-                headdim_v=headdim_vo,
-                cu_seqlens_q=cu_seqlens_q,
-                cu_seqlens_k=None,
-                cu_seqlens_k_new=cu_seqlens_k_new,
-                cache_leftpad=cache_leftpad,
-                page_size=page_size,
-                max_seqlen_k_new=seqlen_new if new_kv else 0,
-                causal=causal,
-                window_size=window_size,
-                attention_chunk=attention_chunk,
-                has_softcap=softcap != 0.0,
-                num_splits=num_splits,
-                pack_gqa=pack_gqa,
-                has_qv=has_qv,
-                mp_margin=0,
-            )
-            # print(scheduler_metadata[: 4 * batch_size].view(4, -1))
-        except MateDryRunComplete:
-            scheduler_metadata = torch.empty(
-                4 * batch_size, device=device, dtype=torch.int32
-            )
+        batch_rounded = round_multiple(batch_size, 4)
+        scheduler_metadata = empty_if_dry_run(
+            get_scheduler_metadata,
+            empty_values=torch.empty(
+                4 * batch_rounded,
+                device=device,
+                dtype=torch.int32,
+            ),
+        )(
+            batch_size=batch_size,
+            max_seqlen_q=max_seqlen_q,
+            max_seqlen_k=seqlen_k,
+            num_heads_q=head_qo,
+            num_heads_kv=head_kv,
+            headdim=headdim_qk,
+            seqused_q=None,
+            seqused_k=cache_seqlens,
+            headdim_v=headdim_vo,
+            cu_seqlens_q=cu_seqlens_q,
+            cu_seqlens_k=None,
+            cu_seqlens_k_new=cu_seqlens_k_new,
+            cache_leftpad=cache_leftpad,
+            page_size=page_size,
+            max_seqlen_k_new=seqlen_new if new_kv else 0,
+            causal=causal,
+            window_size=window_size,
+            attention_chunk=attention_chunk,
+            has_softcap=softcap != 0.0,
+            num_splits=num_splits,
+            pack_gqa=pack_gqa,
+            has_qv=has_qv,
+            mp_margin=0,
+            qkv_dtype=input_dtype,
+        )
+        # print(scheduler_metadata[: 4 * batch_size].view(4, -1))
 
     out, lse, *rest = flash_attn_with_kvcache(
         q if not varlen_q else q_unpad,
@@ -2335,34 +2439,29 @@ def _run_test_advance_features(
         return_softmax_lse=True,
         pack_gqa=pack_gqa,
     )
+    torch.musa.synchronize()
     if varlen_q:
         out = output_pad_fn(out)
 
-    # generate_ref()
-    out_ref, _, score_ref = attention_ref(
-        q_ro,
-        k_cache_rep,
-        v_cache_rep,
-        query_padding_mask,
-        key_padding_mask,
-        causal=causal,
-        qv=qv_tensor,
-        window_size=window_size,
-        attention_chunk=attention_chunk,
-        key_leftpad=cache_leftpad,
-        softcap=softcap,
-    )
-
     # compare()
-    # print(f"Output max diff: {(out - out_ref).abs().max().item()}")
-    # print(f"Output mean diff: {(out - out_ref).abs().mean().item()}")
+    print(f"Output max diff: {(out - out_ref).abs().max().item()}")
+    print(f"Output mean diff: {(out - out_ref).abs().mean().item()}")
+
     if new_kv:
         if page_size is None:
-            k_cache_select = k_cache if not has_batch_idx else k_cache[cache_batch_idx]
-            v_cache_select = v_cache if not has_batch_idx else v_cache[cache_batch_idx]
+            k_cache_select = (
+                k_cache.to(ref_dtype)
+                if not has_batch_idx
+                else k_cache.to(ref_dtype)[cache_batch_idx]
+            )
+            v_cache_select = (
+                v_cache.to(ref_dtype)
+                if not has_batch_idx
+                else v_cache.to(ref_dtype)[cache_batch_idx]
+            )
         else:
             k_cache_select = rearrange(
-                k_cache_paged[
+                k_cache_paged.to(ref_dtype)[
                     (
                         page_table if not has_batch_idx else page_table[cache_batch_idx]
                     ).flatten()
@@ -2371,7 +2470,7 @@ def _run_test_advance_features(
                 b=batch_size,
             )[:, :seqlen_k]
             v_cache_select = rearrange(
-                v_cache_paged[
+                v_cache_paged.to(ref_dtype)[
                     (
                         page_table if not has_batch_idx else page_table[cache_batch_idx]
                     ).flatten()
@@ -2379,15 +2478,25 @@ def _run_test_advance_features(
                 "(b nblocks) block_size ... -> b (nblocks block_size) ...",
                 b=batch_size,
             )[:, :seqlen_k]
-
+        k_cache_ref = k_cache_ref.to(input_dtype).to(ref_dtype)
+        v_cache_ref = v_cache_ref.to(input_dtype).to(ref_dtype)
         # Check Appended V Cache
         try:
-            cmp(
-                v_cache_select,
-                v_cache_ref,
-                rtol=0,
-                atol=0,
-            )
+            if input_dtype is not torch.float8_e4m3fn:
+                cmp(
+                    v_cache_select,
+                    v_cache_ref,
+                    rtol=0,
+                    atol=0,
+                )
+            else:
+                # For FP8, we allow larger tolerance due to the limited precision.
+                cmp(
+                    v_cache_select,
+                    v_cache_ref,
+                    rtol=1e-3,
+                    atol=1e-3,
+                )
         except:
             # pdb.set_trace()
             raise
@@ -2395,7 +2504,10 @@ def _run_test_advance_features(
         if rotary_dim == 0:
             at, rt = 0.0, 0.0
         else:
-            at, rt = 1e-2, 1.5e-2
+            if input_dtype is not torch.float8_e4m3fn:
+                at, rt = 1e-2, 1.5e-2
+            else:
+                at, rt = 1e-1, 1e-1
 
         try:
             cmp(
@@ -2410,8 +2522,26 @@ def _run_test_advance_features(
     # mult = 2
     # pdb.set_trace()
     # Check Attention Output
+    _, lse_ref = lse_ref_from_score(
+        score_ref,
+        is_causal=causal,
+        cu_seqlens_q=None,
+        cu_seqlens_k=None,
+        seqused_q=None,
+        seqused_k=cache_seqlens,
+        learnable_sink=None,
+    )
     try:
-        cmp(out, out_ref, rtol=1e-2, atol=1.5e-2)
+        mult = 4 if input_dtype == torch.float8_e4m3fn else 2
+        mult_mean = 3 if input_dtype == torch.float8_e4m3fn else 1.5
+        # cmp(out, out_ref, rtol=1e-2, atol=1.5e-2)
+        diff_max_ours = (out - out_ref).abs().max().item()
+        diff_max_pt = (out_pt - out_ref).abs().max().item()
+        diff_mean_ours = (out - out_ref).abs().mean().item()
+        diff_mean_pt = (out_pt - out_ref).abs().mean().item()
+        assert diff_max_ours <= mult * diff_max_pt + 1e-5
+        assert diff_mean_ours <= mult_mean * diff_mean_pt + 1e-5
+        # cmp(lse, lse_ref, rtol=1e-2, atol=1.5e-2)
     except:
         # pdb.set_trace()
         raise

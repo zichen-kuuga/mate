@@ -24,6 +24,10 @@ FMHA_EXTRA_CUDA_CFLAGS = [
     "-mtgpu-load-cluster-mutation=1",
     "-mllvm",
     "--num-dwords-of-load-in-mutation=64",
+    "-mllvm",
+    "--slp-max-reg-size=128",
+    "-mllvm",
+    "--slp-max-vf=4",
 ]
 
 
@@ -160,6 +164,10 @@ def _get_qv_stages_by_smem(
     return (2, 2) if estimate(2) <= smem_limit else (1, 1)
 
 
+def round_multiple(x, m):
+    return (x + m - 1) // m * m
+
+
 @lru_cache
 def _get_fwd_kernel_config(
     m: int,
@@ -169,6 +177,7 @@ def _get_fwd_kernel_config(
     element_size: int,
     enable_packgqa: bool = None,
     has_qv: bool = False,
+    is_fp8: bool = False,
 ):
     headdim, headdim_v = _roundup_headdim(headdim, headdim_v)
 
@@ -179,7 +188,7 @@ def _get_fwd_kernel_config(
     decode_mode = enable_packgqa
     if has_qv:
         tile_m = 32
-        tile_n = 64
+        tile_n = 128 if is_fp8 else 64
         stages_k, stages_v = _get_qv_stages_by_smem(
             tile_m, tile_n, headdim, headdim_v, element_size
         )
@@ -220,6 +229,31 @@ def _get_fwd_kernel_config(
         stages_v = 1
     else:
         assert False, f"Add config for headdim {headdim}-{headdim_v}"
+
+    if is_fp8 and not has_qv:
+        match (headdim, headdim_v):
+            case (64, 64) | (128, 128) | (192, 128) | (192, 192):
+                tile_m = 256
+                tile_n = 128
+                stages_k = 2
+                stages_v = 2
+            case (256, 256):
+                tile_m = 192
+                tile_n = 128
+                stages_k = 1
+                stages_v = 1
+            case (384, 384):
+                tile_m = 128
+                tile_n = 128
+                stages_k = 1
+                stages_v = 1
+            case (512, 512):
+                tile_m = 32
+                tile_n = 128
+                stages_k = 1
+                stages_v = 1
+            case _:
+                assert has_qv, f"Add FP8 config for headdim {headdim}-{headdim_v}"
 
     consumers_qk = ceil_div(tile_m, 64)
     consumers_pv = consumers_qk

@@ -15,7 +15,7 @@ using namespace mute;
 
 using f4 = float __attribute__((ext_vector_type(4)));
 
-MUTLASS_DEVICE inline f4 bst4_relu(f4 v) {
+MUTLASS_DEVICE f4 bst4_relu(f4 v) {
 #if defined(MUTE_ARCH_SIMD_MATH_ENABLED)
   return __musa_max_f_bst4_sv(0.0f, v);
 #else
@@ -28,7 +28,7 @@ MUTLASS_DEVICE inline f4 bst4_relu(f4 v) {
 #endif
 }
 
-MUTLASS_DEVICE inline f4 bst4_mul_vv(f4 a, f4 b) {
+MUTLASS_DEVICE f4 bst4_mul_vv(f4 a, f4 b) {
 #if defined(MUTE_ARCH_SIMD_MATH_ENABLED)
   return __musa_mul_f_bst4_vv(a, b);
 #else
@@ -36,7 +36,7 @@ MUTLASS_DEVICE inline f4 bst4_mul_vv(f4 a, f4 b) {
 #endif
 }
 
-MUTLASS_DEVICE inline f4 bst4_mul_sv(float s, f4 v) {
+MUTLASS_DEVICE f4 bst4_mul_sv(float s, f4 v) {
 #if defined(MUTE_ARCH_SIMD_MATH_ENABLED)
   return __musa_mul_f_bst4_sv(s, v);
 #else
@@ -44,7 +44,7 @@ MUTLASS_DEVICE inline f4 bst4_mul_sv(float s, f4 v) {
 #endif
 }
 
-MUTLASS_DEVICE inline f4 bst4_fma_vvv(f4 a, f4 b, f4 c) {
+MUTLASS_DEVICE f4 bst4_fma_vvv(f4 a, f4 b, f4 c) {
 #if defined(MUTE_ARCH_SIMD_MATH_ENABLED)
   return __musa_fma_f_bst4_vvv(a, b, c);
 #else
@@ -57,7 +57,7 @@ MUTLASS_DEVICE inline f4 bst4_fma_vvv(f4 a, f4 b, f4 c) {
 #endif
 }
 
-MUTLASS_DEVICE inline f4 bst4_fma_svv(float w, f4 v, f4 acc) {
+MUTLASS_DEVICE f4 bst4_fma_svv(float w, f4 v, f4 acc) {
 #if defined(MUTE_ARCH_SIMD_MATH_ENABLED)
   return __musa_fma_f_bst4_svv(w, v, acc);
 #else
@@ -70,11 +70,11 @@ MUTLASS_DEVICE inline f4 bst4_fma_svv(float w, f4 v, f4 acc) {
 #endif
 }
 
-MUTLASS_DEVICE inline float hsum4(f4 v) {
+MUTLASS_DEVICE float hsum4(f4 v) {
   return v[0] + v[1] + v[2] + v[3];
 }
 
-MUTLASS_DEVICE inline f4 bst4_add_vv(f4 a, f4 b) {
+MUTLASS_DEVICE f4 bst4_add_vv(f4 a, f4 b) {
 #if defined(MUTE_ARCH_SIMD_MATH_ENABLED)
   return __musa_fma_f_bst4_svv(1.0f, b, a);
 #else
@@ -82,7 +82,7 @@ MUTLASS_DEVICE inline f4 bst4_add_vv(f4 a, f4 b) {
 #endif
 }
 
-MUTLASS_DEVICE inline f4 shfl_xor_f4(f4 v, int lane_mask) {
+MUTLASS_DEVICE f4 shfl_xor_f4(f4 v, int lane_mask) {
 #if defined(__MUSA_ARCH__)
   return f4{
       __shfl_xor_sync(0xffffffffu, v[0], lane_mask),
@@ -96,7 +96,7 @@ MUTLASS_DEVICE inline f4 shfl_xor_f4(f4 v, int lane_mask) {
 }
 
 template <int kRT>
-MUTLASS_DEVICE inline f4 warp_group_reduce_sum_f4(f4 v) {
+MUTLASS_DEVICE f4 warp_group_reduce_sum_f4(f4 v) {
   MUTE_UNROLL
   for (int off = 1; off < kRT; off <<= 1) {
     f4 t = shfl_xor_f4(v, off);

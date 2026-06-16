@@ -16,6 +16,7 @@ from .fmha_utils import (
     fmha_extra_include_paths,
     get_fmha_template,
     _resolve_mask,
+    round_multiple,
 )
 from .fmha_combine import _fmha_fwd_combine
 from ...utils import (
@@ -543,11 +544,14 @@ def _fmha_fwd(
             rotary_sin,
             leftpad_k,
             kv_batch_idx,
+            q_descale,
+            k_descale,
+            v_descale,
         )
     ), "inputs must be on MUSA device"
 
-    assert q.dtype in [torch.float16, torch.bfloat16], (
-        "inputs must be float16 or bfloat16"
+    assert q.dtype in [torch.float16, torch.bfloat16, torch.float8_e4m3fn], (
+        "inputs must be float16, bfloat16, or float8_e4m3fn"
     )
     assert q.dtype == k.dtype == v.dtype, "inputs must have the same dtype"
     if q_v is not None:
@@ -704,9 +708,18 @@ def _fmha_fwd(
         assert head_dim_v <= 512, "q_v is only supported for value head dim <= 512"
         assert head_dim % 8 == 0, "q/k head dim should be a multiple of 8"
         assert head_dim_v % 8 == 0, "value head dim should be a multiple of 8"
-        assert q.dtype in (torch.float16, torch.bfloat16), (
-            "q_v is only supported for fp16 and bf16 data type"
-        )
+        # assert q.dtype in (torch.float16, torch.bfloat16), (
+        #     "q_v is only supported for fp16 and bf16 data type"
+        # )
+    # FP8
+    if q.dtype == torch.float8_e4m3fn:
+        if q_descale is not None:
+            assert q_descale.shape == (batch_size, num_head_kv)
+        if k_descale is not None:
+            assert k_descale.shape == (batch_size, num_head_kv)
+        if v_descale is not None:
+            assert v_descale.shape == (batch_size, num_head_kv)
+
     assert num_head % num_head_kv == 0, "num_head must be divisible by num_head_kv"
 
     # Derive execution policy.
@@ -759,7 +772,7 @@ def _fmha_fwd(
         "Local attention (sliding window) is not currently supported with context parallelism (cp_world_size > 1)."
     )
 
-    out_torch_dtype = q.dtype
+    out_torch_dtype = torch.bfloat16 if q.dtype == torch.float8_e4m3fn else q.dtype
     q_batch_seqlen_shape = (
         (batch_size, seqlen_q) if cu_seqlens_q is None else (total_q,)
     )
@@ -789,10 +802,11 @@ def _fmha_fwd(
         assert lse.dtype == torch.float32
         assert lse.device == q.device
 
+    batch_rounded = round_multiple(batch_size, 4)
     # Metadata
     # If not provided, fallback to SingleTileScheduler.
     if scheduler_metadata is not None:
-        assert scheduler_metadata.shape[0] >= batch_size * 4, (
+        assert scheduler_metadata.shape[0] >= batch_rounded * 4, (
             "metadata buffer is too small"
         )
 
@@ -814,7 +828,12 @@ def _fmha_fwd(
         q.element_size(),
         kernel_pack_gqa,
         q_v is not None,
+        q.dtype in [torch.float8_e4m3fn, torch.float8_e5m2],
     )
+    # print(
+    #     f"{tile_m=}, {tile_n=}, {stages_k=}, {stages_v=}, {headdim_rounded=}, {headdim_v_rounded=}, {consumers_qk=}, {consumers_pv=}, {enable_packgqa=}"
+    # )
+
     constexpr_dict = {
         "has_cu_seqlens_q": cu_seqlens_q is not None,
         "has_cu_seqlens_k": cu_seqlens_k is not None,
@@ -823,6 +842,9 @@ def _fmha_fwd(
         "has_cu_seqlens_k_new": cu_seqlens_k_new is not None,
         "has_kv_batch_idx": kv_batch_idx is not None,
         "has_leftpad_k": leftpad_k is not None,
+        "has_q_descale": q_descale is not None,
+        "has_k_descale": k_descale is not None,
+        "has_v_descale": v_descale is not None,
         "paged_kv": page_table is not None,
         "has_softcap": softcap != 0.0,
         "is_append_kv": k_new is not None,
@@ -832,7 +854,7 @@ def _fmha_fwd(
         "is_packgqa": enable_packgqa,
         "head_ratio": qhead_per_kvhead,
         "element": dtype_torch2mutlass_map[q.dtype],
-        "force_lsu_kv": (page_table is not None and page_size != 64)
+        "force_lsu_kv": (page_table is not None and page_size != tile_n)
         or leftpad_k is not None,
         "tile_m": tile_m,
         "tile_n": tile_n,

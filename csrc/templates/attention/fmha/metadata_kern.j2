@@ -55,6 +55,7 @@ void {{ func_name }} (
   int mp_count = mutlass::KernelHardwareInfo::query_device_multiprocessor_count();
   int num_mp = mp_count - mp_margin;
 
+  using Element = {{ element }};
   // Schedule Config
   constexpr bool Sort = {{ 'true' if sort else 'false' }};
   constexpr bool L2Swizzle = true;
@@ -65,11 +66,12 @@ void {{ func_name }} (
   int element_size = {{ element_size }};
   int const size_one_kvblock = TileN * (headdim + headdim_v) * element_size;
   int max_kvblocks_in_l2 = size_l2 / size_one_kvblock;
+  int b_rounded = (batch_size + 4 - 1) / 4 * 4; // round up to multiple of 4
   int32_t* metadata_ptr = static_cast<int32_t*>(metadata.data_ptr());
   int32_t* num_splits_dynamic_ptr = metadata_ptr;
-  int32_t* batch_table_ptr = metadata_ptr + batch_size;
-  int32_t* num_m_blocks_ptr = metadata_ptr + batch_size * 2;
-  int32_t* num_nheads_in_l2_ptr = metadata_ptr + batch_size * 3;
+  int32_t* batch_table_ptr = metadata_ptr + b_rounded;
+  int32_t* num_m_blocks_ptr = metadata_ptr + b_rounded * 2;
+  int32_t* num_nheads_in_l2_ptr = metadata_ptr + b_rounded * 3;
 
   // Set Params
   mate::attention::fmha::FmhaFwdParams params {
@@ -84,7 +86,6 @@ void {{ func_name }} (
     .seqlen_knew = seqlen_k_new,
     .d = headdim,
     .dv = headdim_v,
-
     .b_k = batch_size,
 
     // Ragged params
@@ -104,9 +105,11 @@ void {{ func_name }} (
     .is_local = IsLocal,
     .window_size_left = window_size_left,
     .window_size_right = window_size_right,
+
+    .is_fp8 = std::is_same_v<Element, mutlass::float_e4m3_t> || std::is_same_v<Element, mutlass::float_e5m2_t>,
   };
   if (params.num_splits <= 0) {
-    params.num_splits = mate::attention::fmha::get_num_splits(params, TileM, TileN);
+    params.num_splits = mate::attention::fmha::get_num_splits(params, TileM, TileN, false);
     // std::cout << "Metadata heristic sets num_splits=" << params.num_splits << std::endl;
   }
   // std::cout << "Metadata final sets num_splits=" << params.num_splits << std::endl;

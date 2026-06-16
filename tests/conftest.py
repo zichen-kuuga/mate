@@ -152,7 +152,8 @@ def _is_musa_oom(excinfo) -> bool:
         return True
 
     # TVM-FFI/DLPack allocation failures can surface as a plain MemoryError.
-    if excinfo.errisinstance(MemoryError):
+    # Some torch_musa paths surface OOM as RuntimeError: "MUSA error: out of memory".
+    if excinfo.errisinstance((MemoryError, RuntimeError)):
         message = str(excinfo.value).lower()
         return "musa" in message and "out of memory" in message
 

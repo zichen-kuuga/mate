@@ -67,6 +67,9 @@ ffi::Array<ffi::Any> {{ func_name }} (
   constexpr bool HasCuseqlensKNew = {{ 'true' if has_cu_seqlens_k_new else 'false' }};
   constexpr bool HasKvBatchIdx = {{ 'true' if has_kv_batch_idx else 'false' }};
   constexpr bool HasLeftpadK = {{ 'true' if has_leftpad_k else 'false' }};
+  constexpr bool HasQDescale = {{ 'true' if has_q_descale else 'false' }};
+  constexpr bool HasKDescale = {{ 'true' if has_k_descale else 'false' }};
+  constexpr bool HasVDescale = {{ 'true' if has_v_descale else 'false' }};
   constexpr bool PagedKV = {{ 'true' if paged_kv else 'false' }};
   constexpr bool HasSoftcap = {{ 'true' if has_softcap else 'false' }};
   constexpr bool IsAppendKV = {{ 'true' if is_append_kv else 'false' }};
@@ -98,6 +101,10 @@ ffi::Array<ffi::Any> {{ func_name }} (
   int num_split = IsSplit ? num_splits : 1;
 
   using Element = {{ element }};
+  using ElementOut = std::conditional_t<
+      std::is_same_v<Element, mutlass::float_e4m3_t> || std::is_same_v<Element, mutlass::float_e5m2_t>,
+      mutlass::bfloat16_t,
+      Element>;
   using ElementAccumulator = float;
   using ElementPartial = float;
   using ElementSink = mutlass::bfloat16_t;
@@ -119,6 +126,9 @@ ffi::Array<ffi::Any> {{ func_name }} (
                                                          HasSequsedQ,
                                                          HasSequsedK,
                                                          HasLeftpadK,
+                                                         HasQDescale,
+                                                         HasKDescale,
+                                                         HasVDescale,
                                                          PagedKV,
                                                          ForceLsuKV,
                                                          IsCausal,
@@ -137,7 +147,7 @@ ffi::Array<ffi::Any> {{ func_name }} (
                                                          HasAttentionChunk,
                                                          NumPVConsumers>;
   using CollectiveEpilogue =
-    mate::attention::fmha::CollectiveEpilogueFwd<Element,
+    mate::attention::fmha::CollectiveEpilogueFwd<ElementOut,
                                                  CollectiveMainloop::TileShapePDV,
                                                  HasCuseqlensQ,
                                                  HasSequsedQ,
@@ -182,10 +192,11 @@ ffi::Array<ffi::Any> {{ func_name }} (
                                                                 : static_cast<int>(k_new.value().size(0)));
   int mp_count = mutlass::KernelHardwareInfo::query_device_multiprocessor_count();
   int num_mp = mp_count - mp_margin;
+  int b_rounded = (batch_size + 4 - 1) / 4 * 4; // round up to multiple of 4
   int32_t* metadata_ptr = HasMetadata ? static_cast<int32_t*>(metadata.value().data_ptr()) : nullptr;
   int32_t* num_splits_dynamic_ptr = metadata_ptr;
-  int32_t* batch_table_ptr = HasMetadata ? metadata_ptr + batch_size : nullptr;
-  int32_t* num_m_blocks_ptr = HasMetadata ? metadata_ptr + batch_size * 2 : nullptr;
+  int32_t* batch_table_ptr = HasMetadata ? metadata_ptr + b_rounded : nullptr;
+  int32_t* num_m_blocks_ptr = HasMetadata ? metadata_ptr + b_rounded * 2 : nullptr;
 
   // Set Params
   mate::attention::fmha::FmhaFwdParams params {
@@ -217,6 +228,16 @@ ffi::Array<ffi::Any> {{ func_name }} (
     .lse_batch_stride = HasCuseqlensQ ? 0 : lse.stride(0),
     .lse_head_stride = lse.stride(-2),
 
+    // FP8
+    .q_descale_ptr          = HasQDescale ? static_cast<float*>(q_descale.value().data_ptr()) : nullptr,
+    .k_descale_ptr          = HasKDescale ? static_cast<float*>(k_descale.value().data_ptr()) : nullptr,
+    .v_descale_ptr          = HasVDescale ? static_cast<float*>(v_descale.value().data_ptr()) : nullptr,
+    .q_descale_batch_stride = HasQDescale ? q_descale.value().stride(0) : 0,
+    .q_descale_head_stride  = HasQDescale ? q_descale.value().stride(1) : 0,
+    .k_descale_batch_stride = HasKDescale ? k_descale.value().stride(0) : 0,
+    .k_descale_head_stride  = HasKDescale ? k_descale.value().stride(1) : 0,
+    .v_descale_batch_stride = HasVDescale ? v_descale.value().stride(0) : 0,
+    .v_descale_head_stride  = HasVDescale ? v_descale.value().stride(1) : 0,
 
     // Shape params
     .b = batch_size,
@@ -236,6 +257,7 @@ ffi::Array<ffi::Any> {{ func_name }} (
 
     // Scale factor
     .scale_softmax = softmax_scale,
+    .softcap        = softcap,
 
     // Ragged params
     .cu_seqlens_q = HasCuseqlensQ ? static_cast<uint32_t*>(cu_seqlens_q.value().data_ptr()) : nullptr,
@@ -288,9 +310,11 @@ ffi::Array<ffi::Any> {{ func_name }} (
     .window_size_left = window_size_left,
     .window_size_right = window_size_right,
     .attention_chunk = attention_chunk,
+
+    .is_fp8 = std::is_same_v<Element, mutlass::float_e4m3_t> || std::is_same_v<Element, mutlass::float_e5m2_t>,
   };
   if (params.num_splits <= 0) {
-    params.num_splits = mate::attention::fmha::get_num_splits(params, TileM, TileN);
+    params.num_splits = mate::attention::fmha::get_num_splits(params, TileM, TileN, false);
     // std::cout << "Fwd heristic sets num_splits=" << params.num_splits << std::endl;
   }
   // std::cout << "Fwd final sets num_splits=" << params.num_splits << std::endl;
@@ -383,7 +407,7 @@ ffi::Array<ffi::Any> {{ func_name }} (
     // Sink Tensor
     .ptr_learnable_sink = static_cast<ElementSink const*>(params.learnable_sink_ptr),
 
-    .softcap_val = softcap,
+    .softcap_val = params.softcap,
 
     .num_splits = params.num_splits,
     .kv_batch_idx = static_cast<uint32_t const*>(params.kv_batch_idx),
@@ -404,7 +428,7 @@ ffi::Array<ffi::Any> {{ func_name }} (
   };
 
   typename CollectiveEpilogue::Arguments epilogue_args {
-    .ptr_O = static_cast<Element*>(params.o_ptr),
+    .ptr_O = static_cast<ElementOut*>(params.o_ptr),
     .shape_O = {HasCuseqlensQ ? params.total_q : params.seqlen_q, params.dv, params.h, HasCuseqlensQ ? 1 : params.b, params.num_splits},
     .stride_O = {params.o_row_stride, _1{}, params.o_head_stride, HasCuseqlensQ ? 0 : params.o_batch_stride, 0},
     .ptr_O_partial = static_cast<ElementPartial*>(params.oaccum_ptr),

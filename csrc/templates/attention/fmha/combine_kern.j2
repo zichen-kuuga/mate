@@ -52,10 +52,11 @@ void {{ func_name }} (
   int const num_head    = HasMetadata ? out_accum.size(1) : out_accum.size(2);
   int32_t* num_splits_dynamic_ptr = nullptr;
   int32_t* batch_table_ptr = nullptr;
+  int b_rounded = (batch_size + 4 - 1) / 4 * 4; // round up to multiple of 4
   if constexpr (HasMetadata) {
     int32_t* metadata_ptr = static_cast<int32_t*>(metadata.value().data_ptr());
     num_splits_dynamic_ptr = metadata_ptr;
-    batch_table_ptr = metadata_ptr + batch_size;
+    batch_table_ptr = metadata_ptr + b_rounded;
   }
 
   using CombineKernel = mate::attention::fmha::FmhaFwdCombine<TileShape_MK, MaxSplits,
