@@ -1357,6 +1357,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     float effective_scale      = HasSoftcap ? 1.0f : params.softmax_scale;
     float effective_scale_log2 = HasSoftcap ? static_cast<float>(M_LOG2E) : params.softmax_scale_log2;
     float softcap_val          = params.softcap_val;
+    float softcap_scale        = params.softmax_scale / params.softcap_val;
     if constexpr (IsFP8) {
       float const q_descale = [&] {
         if constexpr (!HasQDescale) {
@@ -1375,10 +1376,12 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
         }
       }();
 
+      float qk_descale = q_descale * k_descale;
       if constexpr (HasSoftcap) {
-        softcap_val *= q_descale * k_descale;
+        softcap_scale *= qk_descale;
       } else {
-        effective_scale_log2 *= q_descale * k_descale;
+        effective_scale *= qk_descale;
+        effective_scale_log2 *= qk_descale;
       }
     }
 
@@ -1424,10 +1427,10 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
     auto apply_softcap = [&](auto& acc_qk) {
       if constexpr (HasSoftcap) {
-        float const scale_times_inv_softcap = params.softmax_scale / softcap_val;
+        // float const scale_times_inv_softcap = params.softmax_scale / softcap_val;
         MUTLASS_PRAGMA_UNROLL
         for (int i = 0; i < size(acc_qk); ++i) {
-          acc_qk(i) = softcap_val * mutlass::fast_tanh(acc_qk(i) * scale_times_inv_softcap);
+          acc_qk(i) = softcap_val * mutlass::fast_tanh(acc_qk(i) * softcap_scale);
         }
       }
     };

@@ -2325,18 +2325,28 @@ def _run_test_advance_features(
             v_to_update = v_to_update[indices_k]
         k_cache_ref[update_mask] = k_to_update
         v_cache_ref[update_mask] = v_to_update
-    k_cache_rep = repeat(k_cache_ref, "b s h d -> b s (h g) d", g=head_qo // head_kv)
-    v_cache_rep = repeat(v_cache_ref, "b s h d -> b s (h g) d", g=head_qo // head_kv)
+    is_fp8 = input_dtype == torch.float8_e4m3fn
+    if is_fp8:
+        q_descale, k_descale, v_descale = [
+            torch.rand(batch_size, head_kv, device=device, dtype=torch.float32) * 2
+            for _ in range(3)
+        ]
+    else:
+        q_descale, k_descale, v_descale = None, None, None
+    assert all(x is not None for x in (q_descale, k_descale, v_descale)) == is_fp8
 
     # generate_ref()
     out_ref, _, score_ref = attention_ref(
         q_ro,
-        k_cache_rep,
-        v_cache_rep,
+        k_cache_ref,
+        v_cache_ref,
         query_padding_mask,
         key_padding_mask,
         causal=causal,
         qv=qv_tensor,
+        q_descale=q_descale,
+        k_descale=k_descale,
+        v_descale=v_descale,
         window_size=window_size,
         attention_chunk=attention_chunk,
         key_leftpad=cache_leftpad,
@@ -2344,12 +2354,15 @@ def _run_test_advance_features(
     )
     out_pt, _, _ = attention_ref(
         q_ro,
-        k_cache_rep,
-        v_cache_rep,
+        k_cache_ref,
+        v_cache_ref,
         query_padding_mask,
         key_padding_mask,
         causal=causal,
         qv=qv_tensor,
+        q_descale=q_descale,
+        k_descale=k_descale,
+        v_descale=v_descale,
         window_size=window_size,
         attention_chunk=attention_chunk,
         key_leftpad=cache_leftpad,
@@ -2429,6 +2442,9 @@ def _run_test_advance_features(
         cu_seqlens_k_new=cu_seqlens_k_new,
         max_seqlen_q=max_seqlen_q,
         rotary_seqlens=rotary_seqlens if (not has_qv or has_rotary_seqlens) else None,
+        q_descale=q_descale,
+        k_descale=k_descale,
+        v_descale=v_descale,
         causal=causal,
         window_size=window_size,
         attention_chunk=attention_chunk,

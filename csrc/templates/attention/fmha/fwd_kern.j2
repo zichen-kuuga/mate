@@ -400,6 +400,12 @@ ffi::Array<ffi::Any> {{ func_name }} (
 
     // Scale
     .softmax_scale = params.scale_softmax,
+    .ptr_q_descale = static_cast<float const*>(params.q_descale_ptr),
+    .stride_q_descale = {params.q_descale_batch_stride, params.q_descale_head_stride},
+    .ptr_k_descale = static_cast<float const*>(params.k_descale_ptr),
+    .stride_k_descale = {params.k_descale_batch_stride, params.k_descale_head_stride},
+    .ptr_v_descale = static_cast<float const*>(params.v_descale_ptr),
+    .stride_v_descale = {params.v_descale_batch_stride, params.v_descale_head_stride},
 
     // LocalMask
     .window_size_left = window_size_left,
