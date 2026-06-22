@@ -25,8 +25,8 @@ package.
 From a local wheel:
 
 ```bash
-python -m pip install --no-deps /abs/path/mate-0.1.3+mu436-cp310-cp310-linux_x86_64.whl
-python -m pip install --force-reinstall --no-deps /abs/path/mate-0.1.3+mu436-cp310-cp310-linux_x86_64.whl
+python -m pip install --no-deps /abs/path/mate-0.1.3-cp310-cp310-linux_x86_64.whl
+python -m pip install --force-reinstall --no-deps /abs/path/mate-0.1.3-cp310-cp310-linux_x86_64.whl
 ```
 
 If you plan to load or replay dumps written in `safetensors` format, install the CLI extra or install `safetensors` directly.
@@ -40,7 +40,7 @@ pip install "mate[cli]"
 If you only have a local wheel, use the standard direct-reference syntax instead of `./wheel.whl[cli]`:
 
 ```bash
-python -m pip install "mate[cli] @ file:///abs/path/mate-0.1.3+mu436-cp310-cp310-linux_x86_64.whl"
+python -m pip install "mate[cli] @ file:///abs/path/mate-0.1.3-cp310-cp310-linux_x86_64.whl"
 ```
 
 If preserving an existing MUSA PyTorch stack matters more than resolving extras
@@ -48,7 +48,7 @@ through pip metadata, install the wheel with `--no-deps` first and then install
 `safetensors` explicitly:
 
 ```bash
-python -m pip install --force-reinstall --no-deps /abs/path/mate-0.1.3+mu436-cp310-cp310-linux_x86_64.whl
+python -m pip install --force-reinstall --no-deps /abs/path/mate-0.1.3-cp310-cp310-linux_x86_64.whl
 python -m pip install safetensors
 ```
 
