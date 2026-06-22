@@ -120,11 +120,19 @@ MQA logits APIs:
 
 Utility helpers re-exported from `deep_gemm.utils`:
 
+- `bench`, `bench_kineto`, `calc_diff`
 - `get_num_sms`, `set_num_sms`
 - `get_tc_util`, `set_tc_util`
 - `get_mk_alignment_for_contiguous_layout`
 - `get_col_major_tma_aligned_tensor`
 - `get_mn_major_tma_aligned_tensor`
+
+Testing helpers are implemented in `mate.testing.deep_gemm` and are also
+available from the upstream-style path:
+
+- `deep_gemm.testing.bench`
+- `deep_gemm.testing.bench_kineto`
+- `deep_gemm.testing.calc_diff`
 
 ## Contiguous Grouped GEMM Alignment
 

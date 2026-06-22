@@ -16,6 +16,7 @@ from .interface import (
     m_grouped_fp8_gemm_nt_contiguous,
     m_grouped_fp8_gemm_nt_masked,
 )
+from . import testing as testing
 from . import utils as utils
 from .utils import (
     get_col_major_tma_aligned_tensor as get_col_major_tma_aligned_tensor,
@@ -71,6 +72,8 @@ __version__ = _load_version()
 __all__ = [
     "__git_version__",
     "__version__",
+    "testing",
+    "utils",
     # GEMM
     "bf16_gemm_nt",
     "m_grouped_bf16_gemm_nt_contiguous",

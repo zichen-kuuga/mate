@@ -1,5 +1,8 @@
 from . import impl as impl
 from . import layout as layout
+from ..testing import bench as bench
+from ..testing import bench_kineto as bench_kineto
+from ..testing import calc_diff as calc_diff
 from .impl import get_num_sms as get_num_sms
 from .impl import get_tc_util as get_tc_util
 from .impl import resolve_num_sms as resolve_num_sms
@@ -16,6 +19,9 @@ from .layout import get_mn_major_tma_aligned_tensor as get_mn_major_tma_aligned_
 __all__ = [
     "impl",
     "layout",
+    "bench",
+    "bench_kineto",
+    "calc_diff",
     "get_num_sms",
     "resolve_num_sms",
     "set_num_sms",
