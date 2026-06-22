@@ -5,7 +5,8 @@ MATE (**M**USA **A**I **T**ensor **E**ngine) is a centralized library for Genera
 ## Highlights
 
 - High-performance attention and GEMM operators for MUSA
-- Compatibility wrappers for `flash_attn_3`, `sageattention`, `flash_mla`, and `deep_gemm`
+- Compatibility wrappers for `flash_attn_3`, `sageattention`, `flash_mla`,
+  `flash_kda`, and `deep_gemm`
 - CLI tools for environment checks, configuration inspection, and replay
 
 ## Requirements
@@ -75,6 +76,7 @@ expected Python package surface.
 | --- | --- | --- | --- |
 | `wrappers/flash-attention` | `flash_attn_3` | `flash_attn_interface` | FlashAttention-3 style integration |
 | `wrappers/FlashMLA` | `flash_mla` | `flash_mla` | FlashMLA style integration |
+| `wrappers/FlashKDA` | `flash_kda` | `flash_kda` | FlashKDA style integration |
 | `wrappers/DeepGEMM` | `deep-gemm` | `deep_gemm` | DeepGEMM style integration |
 | `wrappers/SageAttention` | `sageattention` | `sageattention` | SageAttention style integration |
 
@@ -93,8 +95,9 @@ python -m build --wheel
 pip install dist/flash_attn_3-*.whl
 ```
 
-Repeat the same workflow for `wrappers/FlashMLA`, `wrappers/DeepGEMM`, or
-`wrappers/SageAttention` when those package surfaces match your framework.
+Repeat the same workflow for `wrappers/FlashMLA`, `wrappers/FlashKDA`,
+`wrappers/DeepGEMM`, or `wrappers/SageAttention` when those package surfaces
+match your framework.
 
 ### Verify and Diagnose
 
@@ -159,6 +162,7 @@ For the guided wrapper-first documentation path, start with [docs/source/overvie
 | `wrappers/flash-attention` | `flash_attn_3` | `flash_attn_interface` | FlashAttention-3-compatible APIs on top of MATE attention operators on MUSA | [wrapper README](wrappers/flash-attention/README.md), [compatibility summary](docs/source/wrappers/flash_attention_forward_compatibility.md) |
 | `wrappers/SageAttention` | `sageattention` | `sageattention` | SageAttention-compatible dense quantized attention wrapper on top of MATE on MUSA | [wrapper README](wrappers/SageAttention/README.md) |
 | `wrappers/FlashMLA` | `flash_mla` | `flash_mla` | FlashMLA-compatible MLA dense/sparse decode and sparse prefill APIs on top of MATE MLA operators on MUSA | [wrapper README](wrappers/FlashMLA/README.md) |
+| `wrappers/FlashKDA` | `flash_kda` | `flash_kda` | FlashKDA-compatible KDA forward APIs on top of MATE KDA operators on MUSA | [wrapper README](wrappers/FlashKDA/README.md) |
 | `wrappers/DeepGEMM` | `deep-gemm` | `deep_gemm` | DeepGEMM-compatible APIs on top of MATE GEMM operators on MUSA | [wrapper README](wrappers/DeepGEMM/README.md) |
 
 ## Repository Layout
@@ -190,6 +194,7 @@ make html
 - FlashAttention-3 wrapper: [wrappers/flash-attention/README.md](wrappers/flash-attention/README.md)
 - SageAttention wrapper: [wrappers/SageAttention/README.md](wrappers/SageAttention/README.md)
 - FlashMLA wrapper: [wrappers/FlashMLA/README.md](wrappers/FlashMLA/README.md)
+- FlashKDA wrapper: [wrappers/FlashKDA/README.md](wrappers/FlashKDA/README.md)
 - DeepGEMM wrapper: [wrappers/DeepGEMM/README.md](wrappers/DeepGEMM/README.md)
 
 ## Acknowledgement

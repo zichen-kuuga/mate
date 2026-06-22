@@ -42,3 +42,11 @@ Hyperconnection
 ---------------
 
 Direct :doc:`Hyperconnection <api/hyperconnection>` APIs exposed through ``mate.hyperconnection``.
+
+KDA
+---
+
+Direct :doc:`KDA <api/kda>` entrypoints for fused chunked KDA when the
+``flash_kda`` wrapper is not the right integration surface.
+
+- ``mate.kda.chunk_kda``

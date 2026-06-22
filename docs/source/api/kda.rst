@@ -5,6 +5,10 @@ KDA
 
 .. currentmodule:: mate.kda
 
+For framework integrations that already target FlashKDA Python APIs, prefer
+the ``flash_kda`` wrapper package first. Use the MATE API below when wrapper
+coverage is not enough or when direct operator-level control is required.
+
 ``chunk_kda`` is MATE's fused chunked KDA operator on MUSA.
 
 At a glance

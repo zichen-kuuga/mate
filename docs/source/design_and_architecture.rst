@@ -17,7 +17,7 @@ high-level inference frameworks and MUSA-native execution backends.
    <pre class="mermaid">
    flowchart TB
        frameworks["1. Framework Integration Layer<br/>vLLM, SGLang"]
-       compat["2. CUDA Ecosystem Compatibility Layer<br/>FlashAttention-3, SageAttention, FlashMLA, DeepGEMM"]
+       compat["2. CUDA Ecosystem Compatibility Layer<br/>FlashAttention-3, SageAttention, FlashMLA, FlashKDA, DeepGEMM"]
        core["3. MATE Core<br/>mha_interface.py, flashmla.py, gemm.py, deep_gemm.py"]
        kernels["4. Native MUSA Kernels and Compiled Modules<br/>TileLang, JIT modules, AOT libraries, MUTLASS"]
 
@@ -48,6 +48,7 @@ interfaces by mapping them onto MUSA-backed execution paths.
 - FlashAttention-3
 - SageAttention
 - FlashMLA
+- FlashKDA
 - DeepGEMM
 
 .. note::
@@ -88,6 +89,7 @@ MATE focuses optimization on these core generative AI operator families:
 - Attention and FMHA
 - GEMM
 - MLA
+- KDA
 - GDN
 - Hyperconnection
 - MoE-adjacent routing-related paths

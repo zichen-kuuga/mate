@@ -114,6 +114,10 @@ the Python package surface your framework already expects.
      - ``flash_mla``
      - ``flash_mla``
      - FlashMLA style integration
+   * - ``wrappers/FlashKDA``
+     - ``flash_kda``
+     - ``flash_kda``
+     - FlashKDA style integration
    * - ``wrappers/DeepGEMM``
      - ``deep-gemm``
      - ``deep_gemm``
@@ -138,8 +142,9 @@ Wheel install pattern:
    python -m build --wheel
    pip install dist/flash_attn_3-*.whl
 
-Repeat the same workflow for ``wrappers/FlashMLA``, ``wrappers/DeepGEMM``, or
-``wrappers/SageAttention`` when those package surfaces match your framework.
+Repeat the same workflow for ``wrappers/FlashMLA``, ``wrappers/FlashKDA``,
+``wrappers/DeepGEMM``, or ``wrappers/SageAttention`` when those package
+surfaces match your framework.
 
 Optional Step 6. Pre-Build AOT Kernels
 --------------------------------------

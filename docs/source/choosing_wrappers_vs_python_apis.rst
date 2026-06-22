@@ -30,7 +30,7 @@ Decision Guide
      - :doc:`Wrappers <wrapper_tutorials>`
      - Wrappers preserve familiar package names and route supported execution
        paths to MATE on MUSA.
-   * - A supported FlashAttention-3, SageAttention, FlashMLA, or DeepGEMM-style surface
+   * - A supported FlashAttention-3, SageAttention, FlashMLA, FlashKDA, or DeepGEMM-style surface
      - :doc:`Wrappers <wrapper_tutorials>`
      - Wrapper pages define the supported scope and provide quickstart steps.
    * - Direct control over callable MATE entrypoints
@@ -81,7 +81,8 @@ Next Steps
   and the relevant wrapper quickstart.
 - If you need direct entrypoints, go to :doc:`Python APIs <api_reference>` and
   the operator family reference for :doc:`Attention <api/attention>`,
-  :doc:`GEMM <api/gemm>`, or :doc:`HyperConnection <api/hyperconnection>`.
+  :doc:`GEMM <api/gemm>`, :doc:`HyperConnection <api/hyperconnection>`, or
+  :doc:`KDA <api/kda>`.
 - If runtime validation fails, start with
   :doc:`CLI & Diagnostics <diagnostics>` using ``mate check``,
   ``mate show-config``, and ``mate env``.

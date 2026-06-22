@@ -56,6 +56,10 @@ Select a wrapper package to open its documentation page.
      - ``flash_mla``
      - FlashMLA style APIs
      - MLA metadata, decode, sparse prefill
+   * - :doc:`flash_kda <wrappers/flash_kda_wrapper>`
+     - ``flash_kda``
+     - FlashKDA style APIs
+     - KDA forward, workspace-size compatibility helper
    * - :doc:`deep-gemm <wrappers/deep_gemm_wrapper>`
      - ``deep_gemm``
      - DeepGEMM style APIs

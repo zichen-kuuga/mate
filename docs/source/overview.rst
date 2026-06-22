@@ -44,8 +44,8 @@ Typical Workflow
 
 3. Choose the matching wrapper.
 
-   Start with FlashAttention-3, SageAttention, FlashMLA, or DeepGEMM when one
-   matches your framework surface.
+   Start with FlashAttention-3, SageAttention, FlashMLA, FlashKDA, or DeepGEMM
+   when one matches your framework surface.
 
 4. Verify the runtime.
 
