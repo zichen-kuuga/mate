@@ -58,6 +58,12 @@ from .gemm_ops import gen_gemm_ops_spec as gen_gemm_ops_spec
 from .gemm_ops import get_gemm_ops_module as get_gemm_ops_module
 from .guard_allocator import gen_guard_allocator_aot as gen_guard_allocator_aot
 from .guard_allocator import gen_guard_allocator_spec as gen_guard_allocator_spec
+from .kda_ops import (
+    gen_kda_fused_ops_spec as gen_kda_fused_ops_spec,
+)
+from .kda_ops import (
+    get_kda_fused_ops_module as get_kda_fused_ops_module,
+)
 from .mla_ops import gen_mla_ops_aot as gen_mla_ops_aot
 from .mla_ops import gen_mla_ops_spec as gen_mla_ops_spec
 from .mla_ops import get_mla_ops_module as get_mla_ops_module
@@ -92,6 +98,8 @@ __all__ = [
     "gen_guard_allocator_aot",
     "gen_guard_allocator_spec",
     "get_gemm_ops_module",
+    "gen_kda_fused_ops_spec",
+    "get_kda_fused_ops_module",
     "gen_hyperconnection_aot",
     "gen_hyperconnection_spec",
     "get_hyperconnection_module",
@@ -134,6 +142,7 @@ def prewarm_modules(
     include_hyperconnection: bool = False,
     include_mqa_logits: bool = False,
     include_paged_mqa_logits: bool = False,
+    include_kda: bool = False,
     include_mla: bool = False,
     include_moe_fused_gate: bool = False,
     include_sage_attention: bool = False,
@@ -178,6 +187,10 @@ def prewarm_modules(
         from .gemm.deep_gemm.paged_mqa_logits import gen_paged_mqa_logits_aot
 
         specs.extend(gen_paged_mqa_logits_aot())
+    if include_kda:
+        from .kda_ops import gen_kda_fused_ops_spec
+
+        specs.append(gen_kda_fused_ops_spec())
     if include_mla:
         from .mla_ops import gen_mla_ops_spec
 

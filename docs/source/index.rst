@@ -70,3 +70,4 @@ comprehensive logging, and environment inspection tools.
    Attention <api/attention>
    GEMM <api/gemm>
    HyperConnection <api/hyperconnection>
+   KDA <api/kda>
