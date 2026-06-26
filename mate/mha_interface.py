@@ -1057,6 +1057,80 @@ def get_scheduler_metadata(
     has_qv=False,
     mp_margin=0,  # Can be tuned if some MPs are used for communication):
 ):
+    r"""
+    Build scheduler metadata for ``flash_attn_with_kvcache``.
+
+    Use this helper to precompute the tensor passed through the
+    ``scheduler_metadata`` argument of ``flash_attn_with_kvcache``. This is the
+    direct top-level API exposed as ``mate.get_scheduler_metadata``.
+
+    Parameters
+    ----------
+    batch_size : int
+        Batch size for the scheduled attention workload.
+    max_seqlen_q : int
+        Maximum query sequence length used by the target
+        ``flash_attn_with_kvcache`` call.
+    max_seqlen_k : int
+        Maximum key sequence length already present in the cache.
+    num_heads_q : int
+        Number of query heads.
+    num_heads_kv : int
+        Number of key / value heads.
+    headdim : int
+        Query and key head dimension.
+    seqused_q : Optional[Tensor]
+        Optional per-batch query lengths with shape ``(batch_size,)``.
+    seqused_k : Optional[Tensor]
+        Optional per-batch key lengths with shape ``(batch_size,)``.
+    qkv_dtype : torch.dtype
+        Data type of the scheduled QKV path. Default ``torch.bfloat16``.
+    headdim_v : Optional[int]
+        Value head dimension. Defaults to ``headdim``.
+    cu_seqlens_q : Optional[Tensor]
+        Optional cumulative query sequence lengths with shape
+        ``(batch_size + 1,)``.
+    cu_seqlens_k : Optional[Tensor]
+        Optional cumulative cached key sequence lengths with shape
+        ``(batch_size + 1,)``.
+    cu_seqlens_k_new : Optional[Tensor]
+        Optional cumulative new-KV sequence lengths with shape
+        ``(batch_size + 1,)``.
+    cache_leftpad : Optional[Tensor]
+        Optional per-batch left padding offsets for the KV cache.
+    page_size : Optional[int]
+        Page size for paged KV-cache scheduling.
+    max_seqlen_k_new : int
+        Maximum number of newly appended KV tokens.
+    causal : bool
+        Whether the target attention call uses causal masking.
+    window_size : Tuple[int, int]
+        Sliding-window attention bounds. ``(-1, -1)`` means full context.
+    attention_chunk : int
+        Chunk size used by chunked attention scheduling.
+    has_softcap : bool
+        Whether the target attention call enables softcapping.
+    num_splits : int
+        Requested split count for key / value scheduling.
+    pack_gqa : Optional[bool]
+        Optional GQA packing mode.
+    has_qv : bool
+        Whether the target attention call includes the optional ``qv`` input.
+    mp_margin : int
+        Number of MPs reserved for communication or other work.
+
+    Returns
+    -------
+    Tensor
+        Scheduler metadata tensor to pass to
+        ``flash_attn_with_kvcache(..., scheduler_metadata=...)``.
+
+    Notes
+    -----
+    Keep the scheduling-related arguments aligned with the corresponding
+    ``flash_attn_with_kvcache`` call so the generated metadata matches the
+    actual workload.
+    """
     if window_size is None:
         window_size = (-1, -1)
     seqused_q = maybe_contiguous(seqused_q)

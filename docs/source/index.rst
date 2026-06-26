@@ -62,6 +62,7 @@ comprehensive logging, and environment inspection tools.
    Command Line Interface <cli>
    Logging <logging_debugging>
    Environment Variables <environment_variables>
+   Guard Allocator Debugging <guard_allocator>
 
 .. toctree::
    :maxdepth: 1

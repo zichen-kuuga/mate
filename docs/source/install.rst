@@ -29,6 +29,12 @@ MATE currently requires the following runtime baseline:
 | Architecture   | ``Pinghu (MP31)``    |
 +----------------+----------------------+
 
+The table above shows the repository-wide baseline. Some feature paths need
+newer toolchains. When a wrapper or API page lists a stricter requirement,
+follow that page. For example, FlashKDA currently builds on MUSA SDK / MTCC
+5.1.0+, and FlashAttention ``Local + attention_chunk`` requires MUSA SDK
+5.1.0+.
+
 Before continuing, make sure the MUSA-enabled ``torch`` / ``torch_musa`` stack
 is already installed and working in your environment.
 

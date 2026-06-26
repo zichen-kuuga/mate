@@ -283,15 +283,13 @@ def ragged_m_moe_gemm_8bit(
         **fp8_tensor** has shape ``(num_expert, out_hidden_size, hidden_size)`` and should be of fp8 (e4m3/e5m2) type.
         **scale_tensor** has shape ``(num_expert, out_hidden_size // scale_granularity_n, hidden_size // scale_granularity_k)`` and should be of fp32 type.
     ragged_tokens_info : Tensor
-        Tensor indicating which expert each token belongs to, with shape ``(total_tokens,)``.
-        Values represent expert indices, with -1 for unused positions.
-            If gemm_mode is `per_token`:
-            Tensor indicating which expert each token belongs to, with shape ``(total_tokens,)``.
-            Values represent expert indices, with -1 for unused positions.
-        If gemm_mode is `psum_expert`
-            Tensor with shape `(num_expert, )`, indicating how many tokens that first few experts have.
-        If gemm_mode is `per_expert`
-            Tensor with shape `(num_expert, )`, indicating how many tokens that every expert has.
+        Metadata tensor whose meaning depends on ``gemm_mode``.
+        For ``per_token``, it has shape ``(total_tokens,)`` and stores the
+        expert index for each token, with ``-1`` for unused positions.
+        For ``psum_expert``, it has shape ``(num_expert,)`` and stores how many
+        tokens the leading experts have in prefix-sum form.
+        For ``per_expert``, it has shape ``(num_expert,)`` and stores the token
+        count for each expert.
     out : Tensor
         Output tensor with shape ``(total_tokens, out_hidden_size)``.
     major_a_mode : Optional[str]
@@ -439,7 +437,9 @@ def masked_moe_gemm_8bit(
     enable_overlap : Optional[bool]
         Whether to enable Single-Batch Overlap (SBO). Default is False.
     signal : Optional[Tensor]
-        Signal tensor with shape ``(num_expert * ceil_div(max_m, 64))``for SBO. Required if enable_overlap is True. If None, a new tensor will be created if needed.
+        Signal tensor with shape ``(num_expert * ceil_div(max_m, 64))`` for
+        SBO. Required if ``enable_overlap`` is ``True``. If ``None``, a new
+        tensor is created when needed.
 
     Returns
     -------

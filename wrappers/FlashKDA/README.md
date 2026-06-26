@@ -28,6 +28,8 @@ Before using this wrapper, make sure the following are available:
 - MATE is installed and importable.
 - TorchMUSA is installed and the MUSA runtime environment is configured.
 - The target workload is configured to run on MUSA devices.
+- Use MUSA Toolkit / MTCC 5.1.0 or newer to build the current fused chunk KDA
+  path. The 4.3.6 toolchain may fail to compile these kernels.
 
 ## Build
 
