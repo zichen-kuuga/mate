@@ -81,14 +81,9 @@ def _select_lsu_load_kv(
     dtype: torch.dtype,
 ) -> tuple[bool, bool]:
     tme_page_size = _paged_kv_tme_page_size(dtype)
-    use_lsu_load_k = (
-        (not paged_kv) or (paged_kv and page_size != tme_page_size) or has_leftpad_k
-    )
-    use_lsu_load_v = (
-        (paged_kv and page_size != tme_page_size)
-        or has_leftpad_k
-        or (has_qv and not paged_kv)
-    )
+    paged_tme_ok = paged_kv and page_size == tme_page_size and not has_leftpad_k
+    use_lsu_load_k = not paged_tme_ok
+    use_lsu_load_v = (paged_kv and not paged_tme_ok) or (has_qv and not paged_kv)
     return use_lsu_load_k, use_lsu_load_v
 
 

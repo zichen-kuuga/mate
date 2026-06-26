@@ -236,7 +236,7 @@ struct PagedKVManager {
     }
   }
 
-  template <bool SwapDestinationRowPair = false, class TensorV>
+  template <class TensorV>
   MUTLASS_DEVICE void load_V(int const n_block, TensorV&& sV) {
     Tensor cV   = make_identity_tensor(Shape<Int<TileN>, Int<HeadDimVO>>{});
     Tensor tVcV = gmem_thr_copy_kv.partition_S(cV);
