@@ -154,9 +154,6 @@ def flash_mla_sparse_fwd(
     seq_len_q, _, head_dim_q = q.shape
     _, h_k, _ = kv.shape
     _, _, topk = indices.shape
-    assert q.stride(-1) == 1, "q last dimension must be contiguous"
-    assert kv.stride(-1) == 1, "kv last dimension must be contiguous"
-    assert indices.stride(-1) == 1, "indices last dimension must be contiguous"
     assert head_dim_q == kv.shape[-1]
     assert seq_len_q == indices.shape[0]
     assert h_k == indices.shape[1]

@@ -46,6 +46,23 @@ SCHEDULED_DECODE_COMPILE_FLAGS = [
 ]
 
 
+def check_sparse_mla_decode_strides(
+    name: str, tensor: torch.Tensor, multiple: Optional[int] = None
+) -> None:
+    if tensor.is_contiguous():
+        return
+    if tensor.shape[-1] != 1:
+        assert tensor.stride(-1) == 1, f"{name} last dimension must be contiguous"
+    for dim, (size, stride) in enumerate(zip(tensor.shape[:-1], tensor.stride()[:-1])):
+        if size == 1:
+            continue
+        assert stride > 0, f"{name} stride({dim}) must be positive, got {stride}"
+        if multiple is not None:
+            assert stride % multiple == 0, (
+                f"{name} stride({dim}) must be divisible by {multiple}, got {stride}"
+            )
+
+
 def make_scheduled_decode_combine(
     *,
     batch,
@@ -681,6 +698,8 @@ def require_batch_lengths(
         return torch.full((batch,), fill, dtype=torch.int32, device=device)
     assert lengths.dtype == torch.int32, f"{name} must be int32"
     assert lengths.shape == (batch,), f"{name} must have shape [batch]"
+    if lengths.shape[-1] != 1:
+        assert lengths.stride(-1) == 1, f"{name} last dimension must be contiguous"
     return lengths.contiguous()
 
 
@@ -690,6 +709,8 @@ def optional_attn_sink(attn_sink: Optional[torch.Tensor], heads: int, device):
         attn_sink = torch.empty((heads,), dtype=torch.float32, device=device)
     assert attn_sink.dtype == torch.float32
     assert attn_sink.shape == (heads,)
+    if attn_sink.shape[-1] != 1:
+        assert attn_sink.stride(-1) == 1, "attn_sink last dimension must be contiguous"
     return attn_sink.contiguous(), has_attn_sink
 
 

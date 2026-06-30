@@ -1190,7 +1190,7 @@ def _prefill_cases(
     quick: bool, case_set: str, include_large: bool
 ) -> Iterable[PrefillCase]:
     skvs = [8192]
-    templates = [(512, 64, 512), (512, 64, 2048)]
+    templates = [(512, 64, 512), (512, 64, 2048), (576, 64, 512), (576, 64, 2048)]
     for d_qk, heads, topk in templates:
         for skv in skvs:
             yield PrefillCase(
@@ -1203,8 +1203,18 @@ def _decode_cases(
 ) -> Iterable[DecodeCase]:
     batches = [128]
     for bsz in batches:
-        yield DecodeCase(f"v32_b{bsz}", 512, 64, bsz, 1, 8192, 2048, 64)
-        yield DecodeCase(f"v32_b{bsz}", 512, 64, bsz, 1, 8192, 512, 64)
+        yield DecodeCase(
+            f"b{bsz}_d{512}_heads{64}_topk{2048}", 512, 64, bsz, 1, 8192, 2048, 64
+        )
+        yield DecodeCase(
+            f"b{bsz}_d{512}_heads{64}_topk{512}", 512, 64, bsz, 1, 8192, 512, 64
+        )
+        yield DecodeCase(
+            f"b{bsz}_d{576}_heads{64}_topk{2048}", 576, 64, bsz, 1, 8192, 2048, 64
+        )
+        yield DecodeCase(
+            f"b{bsz}_d{576}_heads{64}_topk{512}", 576, 64, bsz, 1, 8192, 512, 64
+        )
 
 
 def main() -> None:

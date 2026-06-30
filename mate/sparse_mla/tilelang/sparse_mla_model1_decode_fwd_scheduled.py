@@ -314,6 +314,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
         T.ptx_commit_group()
         T.ptx_wait_group(0)
         T.barrier_arrive(bar_kv1_ready)
+        T.sync_threads(1, 128)
 
     @T.prim_func
     def dsa_decode(

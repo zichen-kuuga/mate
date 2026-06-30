@@ -59,8 +59,8 @@ def sparse_attention_fwd_kernel(
     seq_len_kv = T.dynamic("seq_len_kv")
 
     head_kv = num_heads // kv_group
-    # Keep the hot V3.2 path contiguous: StridedTensor lowers q/kv copies
-    # to scalar robust_loads here and is much slower than the temp perf kernel.
+    # Keep the hot V3.2 path on the dense Tensor ABI; non-contiguous q/kv
+    # lowering is much slower than the temp perf kernel.
     q_shape = [seq_len, num_heads, dim + tail_dim]
     kv_shape = [seq_len_kv, kv_group, dim + tail_dim]
     o_shape = [seq_len, num_heads, dim]
@@ -703,6 +703,7 @@ def sparse_attention_fwd_kernel(
                     T.ptx_commit_group()
                     T.ptx_wait_group(0)
                     T.barrier_arrive(bar_kv1_ready)
+                    T.sync_threads(1, 128)
 
     return dsa_prefill
 
