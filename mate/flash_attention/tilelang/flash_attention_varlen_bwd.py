@@ -583,24 +583,6 @@ def flashattn_bwd_ws(
                         )
                     T.ptx_commit_group()
                     T.ptx_wait_group(0)
-                    # if oob_n
-                    if (block_kv_end + begin_seq_kv) > end_seq_kv:
-                        for i, j in T.Parallel(block_N, dim // 2):
-                            valid = permuted_kv_valid(
-                                begin_seq_kv, block_kv_start, i, end_seq_kv
-                            )
-                            Kt_shared_0[i, j] = T.if_then_else(
-                                valid, Kt_shared_0[i, j], 0.0
-                            )
-                            Kt_shared_1[i, j] = T.if_then_else(
-                                valid, Kt_shared_1[i, j], 0.0
-                            )
-                            Vt_shared_0[i, j] = T.if_then_else(
-                                valid, Vt_shared_0[i, j], 0.0
-                            )
-                            Vt_shared_1[i, j] = T.if_then_else(
-                                valid, Vt_shared_1[i, j], 0.0
-                            )
                     T.lma_wait()
                     T.barrier_arrive(bar_kt)
                     T.barrier_arrive(bar_vt)
@@ -678,6 +660,8 @@ def flashattn_bwd_ws(
                             barrier=bar_qb1_ready,
                         )
                         T.barrier_arrive(bar_qb1_ready)
+
+                        T.sync_threads(1, producer_threads)
                         phase_producer = phase_producer ^ 1
                     if begin_seq_q > total_seq_q:
                         debug[0] = 0
@@ -739,6 +723,14 @@ def flashattn_bwd_ws(
                             clear_accum=True,
                             policy=T.GemmWarpPolicy.FullCol,
                         )
+                        T.wait_wgmma(0)
+                        local_q_start = q_start - begin_seq_q
+                        for i, j in T.Parallel(block_M, dim // 2):
+                            T.atomic_add(
+                                dQ_accum[bz, by, local_q_start + i, j],
+                                dq_accum_0[i, j],
+                            )
+
                         T.gemm(
                             dS_shared,
                             K_shared_1,
@@ -750,17 +742,12 @@ def flashattn_bwd_ws(
                         T.wait_wgmma(0)
                         T.barrier_arrive(bar_ds_free)
 
-                        local_q_start = q_start - begin_seq_q
                         for i, j in T.Parallel(block_M, dim // 2):
-                            if local_q_start + i < local_seq_q:
-                                T.atomic_add(
-                                    dQ_accum[bz, by, local_q_start + i, j],
-                                    dq_accum_0[i, j],
-                                )
-                                T.atomic_add(
-                                    dQ_accum[bz, by, local_q_start + i, dim // 2 + j],
-                                    dq_accum_1[i, j],
-                                )
+                            T.atomic_add(
+                                dQ_accum[bz, by, local_q_start + i, dim // 2 + j],
+                                dq_accum_1[i, j],
+                            )
+                        T.sync_threads(1, consumer1_threads)
                         phase_consumer1 = phase_consumer1 ^ 1
                     if heads_q_eq_heads_kv:
                         T.copy(dv_accum_0, dv_cast_0)
@@ -1024,6 +1011,7 @@ def flashattn_bwd_ws(
                         T.barrier_arrive(bar_doa0_free)
                         T.barrier_arrive(bar_doa1_free)
                         T.barrier_arrive(bar_dst_free)
+                        T.sync_threads(1, consumer0_threads)
                         phase_consumer0 = phase_consumer0 ^ 1
                     if heads_q_eq_heads_kv:
                         T.copy(dk_accum_0, dk_cast_0)
