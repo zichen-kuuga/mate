@@ -527,7 +527,8 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
     def backward(ctx, dout, *args):
         q, k, v, out, softmax_lse, cu_seqlens_q, cu_seqlens_k = ctx.saved_tensors
         headdim = q.shape[-1]
-        if headdim == 256:
+        use_tilelang_bwd = headdim == v.shape[-1] and headdim in (128, 256)
+        if use_tilelang_bwd:
             from .flash_attention.tilelang.flash_attention_varlen_bwd import (
                 flashattn_varlen_bwd_interface,
             )
@@ -546,10 +547,8 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
                 is_causal=ctx.causal,
                 smscale=ctx.softmax_scale,
                 dtype=None,
-                block_M=64,
-                block_N=64,
-                threads=640,
                 is_bhsd=False,
+                deterministic=ctx.deterministic,
             )
         else:
             # dnn bwd need (b,h max_q) lse but fwd lse is (h, total_q) currently!
@@ -573,28 +572,42 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
                 )
                 return lse_padded.permute(1, 0, 2).contiguous()
 
-            softmax_lse = lse_varlen_to_padded(
+            is_varlen = cu_seqlens_q is not None and cu_seqlens_k is not None
+            if not is_varlen:
+                raise ValueError("DNN fallback backward currently supports varlen only")
+            q_bwd, k_bwd, v_bwd = q, k, v
+            out_bwd, dout_bwd = out, dout
+            cu_seqlens_q_bwd = cu_seqlens_q
+            cu_seqlens_k_bwd = cu_seqlens_k
+            max_seqlen_q_bwd = ctx.max_seqlen_q
+            max_seqlen_k_bwd = ctx.max_seqlen_k
+            softmax_lse_bwd = lse_varlen_to_padded(
                 softmax_lse, cu_seqlens_q, ctx.max_seqlen_q
             )
             dq, dk, dv = torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
-            head_size_og = dout.size(2)
-            dout_padded = dout
+            dq_bwd = dq
+            dk_bwd = dk
+            dv_bwd = dv
+            head_size_og = dout_bwd.size(2)
+            dout_padded = dout_bwd
             if head_size_og % 8 != 0:
-                dout_padded = torch.nn.functional.pad(dout, [0, 8 - head_size_og % 8])
+                dout_padded = torch.nn.functional.pad(
+                    dout_bwd, [0, 8 - head_size_og % 8]
+                )
             _flash_attn_varlen_backward(
                 dout_padded,
-                q,
-                k,
-                v,
-                out,
-                softmax_lse,
-                dq,
-                dk,
-                dv,
-                cu_seqlens_q,
-                cu_seqlens_k,
-                ctx.max_seqlen_q,
-                ctx.max_seqlen_k,
+                q_bwd,
+                k_bwd,
+                v_bwd,
+                out_bwd,
+                softmax_lse_bwd,
+                dq_bwd,
+                dk_bwd,
+                dv_bwd,
+                cu_seqlens_q_bwd,
+                cu_seqlens_k_bwd,
+                max_seqlen_q_bwd,
+                max_seqlen_k_bwd,
                 dropout_p=0.0,
                 softmax_scale=ctx.softmax_scale,
                 causal=ctx.causal,
