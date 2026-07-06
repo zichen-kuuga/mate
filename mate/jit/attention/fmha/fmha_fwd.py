@@ -11,7 +11,6 @@ from ... import env as jit_env
 from ...core import JitSpec, gen_jit_spec
 from ....utils import ceil_div
 from .fmha_utils import (
-    FMHA_EXTRA_CUDA_CFLAGS,
     _get_fwd_kernel_config,
     fmha_extra_include_paths,
     get_fmha_template,
@@ -30,6 +29,19 @@ from ....execution_context import raise_complete_if_dry_run, is_fake_mode
 
 
 kern_fwd = get_fmha_template("fwd_kern.j2")
+
+FMHA_FWD_EXTRA_CUDA_CFLAGS = [
+    "-Od3",
+    "-O2",
+    "-DNDEBUG",
+    "-fno-strict-aliasing",
+    "-fno-signed-zeros",
+    "-fmusa-flush-denormals-to-zero",
+    "-mllvm",
+    "-mtgpu-load-cluster-mutation=1",
+    "-mllvm",
+    "--num-dwords-of-load-in-mutation=64",
+]
 
 
 def _fmha_fwd_encode(config: Mapping[str, object]) -> str:
@@ -496,7 +508,7 @@ def gen_fmha_fwd_spec(config: Mapping[str, object]) -> JitSpec:
         name=dispatch_name,
         sources=[source_file],
         generated_sources={source_file: _render_fmha_fwd_source(config)},
-        extra_cuda_cflags=list(FMHA_EXTRA_CUDA_CFLAGS),
+        extra_cuda_cflags=list(FMHA_FWD_EXTRA_CUDA_CFLAGS),
         extra_include_paths=fmha_extra_include_paths(),
     )
 

@@ -155,6 +155,23 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
   static constexpr int StagesVt = StagesV;
   static constexpr int StagesQv = 1;
 
+  static constexpr int MaxBarPerStageRatio = 4;
+
+  static constexpr int AdditionalBarrier = static_cast<int>(FwdNamedBarriers::NumFwdNamedBarriers) +
+                                           static_cast<int>(mutlass::arch::AsyncBarrier::ReservedAsyncBarrierCount);
+
+  using BarPerStageRatioHelper = mutlass::Mp31PipelineWarpSpecializedBarrierRatio<MaxBarPerStageRatio,
+                                                                                  AdditionalBarrier,
+                                                                                  StagesQ,
+                                                                                  HasQv ? StagesQv : 0,
+                                                                                  StagesK,
+                                                                                  StagesV,
+                                                                                  InKernelTranspose ? StagesVt : 0,
+                                                                                  2 * (IsAppendKV ? StagesK : 0)>;
+
+  static constexpr int BarPerStageRatio = BarPerStageRatioHelper::value;
+  static_assert(BarPerStageRatio > 0, "FMHA async barrier storage exceeds hardware limit even with BarPerStageRatio=1");
+
   static constexpr int Alignment = 32 / sizeof_bits_v<Element>;
 
   using ShapeQKV  = Shape<int32_t, int32_t, int32_t, int32_t>;  // (seqlen, d, head, batch)
@@ -421,21 +438,24 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
   using GmemTiledCopyAppendKV = decltype(make_tiled_copy(
       GmemCopyAtomAppendKV{}, GmemLayoutAtomAppendKV{}, Layout<Shape<_1, Int<GmemElemsPerLoad>>>{}));
 
-  using MainloopPipelineQ  = std::conditional_t<!UseTMELoadQ,
-                                                mutlass::Mp31PipelineAsyncWarpsepcialized<StagesQ>,
-                                                mutlass::Mp31PipelineTmeAsyncWarpsepcialized<StagesQ>>;
-  using MainloopPipelineQv = std::conditional_t<!UseTMELoadQ,
-                                                mutlass::Mp31PipelineAsyncWarpsepcialized<HasQv ? StagesQv : 0>,
-                                                mutlass::Mp31PipelineTmeAsyncWarpsepcialized<HasQv ? StagesQv : 0>>;
-  using MainloopPipelineK  = std::conditional_t<UseLSULoadK,
-                                                mutlass::Mp31PipelineAsyncWarpsepcialized<StagesK>,
-                                                mutlass::Mp31PipelineTmeAsyncWarpsepcialized<StagesK>>;
-  using MainloopPipelineV  = std::conditional_t<UseLSULoadV,
-                                                mutlass::Mp31PipelineAsyncWarpsepcialized<StagesV>,
-                                                mutlass::Mp31PipelineTmeAsyncWarpsepcialized<StagesV>>;
-  using MainloopPipelineVt = mutlass::Mp31PipelineAsyncWarpsepcialized<InKernelTranspose ? StagesVt : 0>;
+  using MainloopPipelineQ = std::conditional_t<!UseTMELoadQ,
+                                               mutlass::Mp31PipelineAsyncWarpSpecialized<StagesQ, BarPerStageRatio>,
+                                               mutlass::Mp31PipelineTmeAsyncWarpSpecialized<StagesQ, BarPerStageRatio>>;
+  using MainloopPipelineQv =
+      std::conditional_t<!UseTMELoadQ,
+                         mutlass::Mp31PipelineAsyncWarpSpecialized<HasQv ? StagesQv : 0, BarPerStageRatio>,
+                         mutlass::Mp31PipelineTmeAsyncWarpSpecialized<HasQv ? StagesQv : 0, BarPerStageRatio>>;
+  using MainloopPipelineK = std::conditional_t<UseLSULoadK,
+                                               mutlass::Mp31PipelineAsyncWarpSpecialized<StagesK, BarPerStageRatio>,
+                                               mutlass::Mp31PipelineTmeAsyncWarpSpecialized<StagesK, BarPerStageRatio>>;
+  using MainloopPipelineV = std::conditional_t<UseLSULoadV,
+                                               mutlass::Mp31PipelineAsyncWarpSpecialized<StagesV, BarPerStageRatio>,
+                                               mutlass::Mp31PipelineTmeAsyncWarpSpecialized<StagesV, BarPerStageRatio>>;
+  using MainloopPipelineVt =
+      mutlass::Mp31PipelineAsyncWarpSpecialized<InKernelTranspose ? StagesVt : 0, BarPerStageRatio>;
   using MainloopPipelineKVNew =
-      mutlass::Mp31PipelineTmeAsyncWarpsepcialized<IsAppendKV ? StagesK : 0>;  // Always use TME for new KV
+      mutlass::Mp31PipelineTmeAsyncWarpSpecialized<IsAppendKV ? StagesK : 0,
+                                                   BarPerStageRatio>;  // Always use TME for new KV
 
   using PipelineQState     = typename MainloopPipelineQ::PipelineState;
   using PipelineQvState    = typename MainloopPipelineQv::PipelineState;
