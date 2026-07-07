@@ -82,8 +82,12 @@ struct ScalingAccumulation {
     static_assert(mute::is_rmem<TensorScaleA>::value, "ScaleA tensor must be rmem resident.");
     static_assert(mute::is_rmem<TensorScaleB>::value, "ScaleB tensor must be rmem resident.");
 
-    static_assert(LayoutAccum{}.shape() == LayoutScaleA{}.shape(), "Accumulator and scaleA must have same shape.");
-    static_assert(LayoutAccum{}.shape() == LayoutScaleB{}.shape(), "Accumulator and scaleB must have same shape.");
+    // MegaMoE uses broadcast/zero-stride scale layouts whose shape can differ
+    // from the accumulator layout. The accumulation loop below indexes these
+    // tensors linearly, so matching register element counts is the real
+    // requirement.
+    static_assert(size(LayoutAccum{}) == size(LayoutScaleA{}), "Accumulator and scaleA size mismatch.");
+    static_assert(size(LayoutAccum{}) == size(LayoutScaleB{}), "Accumulator and scaleB size mismatch.");
 
     warpsquad_wait();
     MUTLASS_PRAGMA_UNROLL
