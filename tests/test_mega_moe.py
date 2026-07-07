@@ -14,11 +14,14 @@ import triton
 import triton.language as tl
 
 from mate import deep_gemm
+from mate.testing import supported_musa_compute_capability
 from utils import dist_print, init_dist
 
 
 DEFAULT_TOKEN_SWEEP = (1, 2, 4, 8, 16, 32, 64, 128)
 DEFAULT_TOKEN_SWEEP_STR = ",".join(str(token) for token in DEFAULT_TOKEN_SWEEP)
+DEFAULT_NUM_EXPERTS_PER_RANK = 32
+PYTEST_PROCESS_COUNTS = (1, 8)
 
 
 def _parse_token_values(text: str) -> list[int]:
@@ -522,36 +525,109 @@ def _worker(local_rank: int, num_local_ranks: int, args: argparse.Namespace):
     cleanup()
 
 
-def _default_token_values() -> list[int]:
+def _filter_supported_token_values(
+    token_values: list[int], num_processes: int | None
+) -> list[int]:
+    if num_processes is None:
+        return token_values
+    return [token for token in token_values if (token * num_processes) % 4 == 0]
+
+
+def _default_token_values(num_processes: int | None = None) -> list[int]:
     if "MATE_MEGA_MOE_TEST_TOKENS" in os.environ:
         return _parse_token_values(os.environ["MATE_MEGA_MOE_TEST_TOKENS"])
     if "MATE_MEGA_MOE_TEST_NUM_TOKENS" in os.environ:
         return [int(os.environ["MATE_MEGA_MOE_TEST_NUM_TOKENS"])]
-    return list(DEFAULT_TOKEN_SWEEP)
+    return _filter_supported_token_values(list(DEFAULT_TOKEN_SWEEP), num_processes)
 
 
-def _default_args() -> argparse.Namespace:
+def _default_args(num_processes: int | None = None) -> argparse.Namespace:
+    if num_processes is None:
+        num_processes = int(os.getenv("MATE_MEGA_MOE_TEST_NUM_PROCESSES", "8"))
+    default_num_experts = DEFAULT_NUM_EXPERTS_PER_RANK * num_processes
     return argparse.Namespace(
-        num_processes=int(os.getenv("MATE_MEGA_MOE_TEST_NUM_PROCESSES", "8")),
+        num_processes=num_processes,
         num_max_tokens_per_rank=int(os.getenv("MATE_MEGA_MOE_TEST_MAX_TOKENS", "1024")),
-        token_values=_default_token_values(),
+        token_values=_default_token_values(num_processes),
         hidden=int(os.getenv("MATE_MEGA_MOE_TEST_HIDDEN", "4096")),
         intermediate_hidden=int(os.getenv("MATE_MEGA_MOE_TEST_INTERMEDIATE", "2048")),
         activation_clamp=float(os.getenv("MATE_MEGA_MOE_TEST_ACTIVATION_CLAMP", "10")),
-        num_experts=int(os.getenv("MATE_MEGA_MOE_TEST_NUM_EXPERTS", "256")),
+        num_experts=int(
+            os.getenv("MATE_MEGA_MOE_TEST_NUM_EXPERTS", str(default_num_experts))
+        ),
         num_topk=int(os.getenv("MATE_MEGA_MOE_TEST_NUM_TOPK", "6")),
         fast_math=int(os.getenv("MATE_MEGA_MOE_TEST_FAST_MATH", "1")),
     )
 
 
+def _get_available_musa_device_count() -> int:
+    if not hasattr(torch, "musa"):
+        pytest.skip("torch.musa is not available")
+    try:
+        if not torch.musa.is_available():
+            pytest.skip("MUSA is not available")
+        return int(torch.musa.device_count())
+    except Exception as exc:
+        pytest.skip(f"Unable to query MUSA device count: {exc}")
+
+
+def _resolve_pytest_num_processes(device_count: int) -> int:
+    if device_count <= 0:
+        pytest.skip("No visible MUSA devices are available")
+    if "MATE_MEGA_MOE_TEST_NUM_PROCESSES" in os.environ:
+        num_processes = int(os.environ["MATE_MEGA_MOE_TEST_NUM_PROCESSES"])
+        if num_processes > device_count:
+            pytest.skip(
+                f"MATE_MEGA_MOE_TEST_NUM_PROCESSES={num_processes} requires "
+                f"{num_processes} visible MUSA devices, found {device_count}"
+            )
+        return num_processes
+    if device_count >= 8:
+        return 8
+    return 1
+
+
+def _validate_pytest_args(args: argparse.Namespace, device_count: int) -> None:
+    if args.num_processes not in PYTEST_PROCESS_COUNTS:
+        pytest.skip(
+            "MegaMoE pytest coverage runs only single-card or 8-card configs; "
+            f"got num_processes={args.num_processes}"
+        )
+    if args.num_processes > device_count:
+        pytest.skip(
+            f"MegaMoE pytest config requires {args.num_processes} visible MUSA "
+            f"devices, found {device_count}"
+        )
+    if args.num_experts % args.num_processes != 0:
+        pytest.skip(
+            f"MegaMoE pytest config requires num_experts ({args.num_experts}) to "
+            f"be divisible by num_processes ({args.num_processes})"
+        )
+    if args.num_topk > args.num_experts:
+        pytest.skip(
+            f"MegaMoE pytest config requires num_topk ({args.num_topk}) <= "
+            f"num_experts ({args.num_experts})"
+        )
+    invalid_token_values = [
+        token for token in args.token_values if (token * args.num_processes) % 4 != 0
+    ]
+    if invalid_token_values:
+        pytest.skip(
+            "DeepEP low-latency reference requires num_processes * num_tokens "
+            f"to be divisible by 4; got num_processes={args.num_processes}, "
+            f"invalid token values={invalid_token_values}"
+        )
+
+
+@supported_musa_compute_capability([31])
 def test_mate_mega_moe_deepep_deepgemm_exact_and_profile():
+    pytest.importorskip("torch_musa")
     pytest.importorskip("deep_ep")
     pytest.importorskip("tilelang")
-    if os.getenv("MATE_RUN_MEGA_MOE_DISTRIBUTED_TEST", "0") != "1":
-        pytest.skip(
-            "Set MATE_RUN_MEGA_MOE_DISTRIBUTED_TEST=1 to run the distributed MegaMoE test."
-        )
-    args = _default_args()
+    device_count = _get_available_musa_device_count()
+    num_processes = _resolve_pytest_num_processes(device_count)
+    args = _default_args(num_processes)
+    _validate_pytest_args(args, device_count)
     torch.multiprocessing.spawn(
         _worker, args=(args.num_processes, args), nprocs=args.num_processes
     )
