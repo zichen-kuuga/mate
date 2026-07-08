@@ -5,7 +5,7 @@ import pytest
 import torch
 import torch_musa  # noqa: F401
 from mate import flash_attn_varlen_func
-from typing import Optional  # noqa: F401
+from typing import NamedTuple, Optional  # noqa: F401
 from mate.testing import supported_musa_compute_capability
 
 
@@ -89,6 +89,13 @@ def clone_with_grad(t: torch.Tensor) -> torch.Tensor:
     return t.clone().detach().requires_grad_(True)
 
 
+class FmhaRunResult(NamedTuple):
+    out: torch.Tensor
+    dq: torch.Tensor
+    dk: torch.Tensor
+    dv: torch.Tensor
+
+
 def strided_last_dim_tensor(
     shape: tuple[int, ...],
     *,
@@ -148,6 +155,142 @@ def fa_error_limit(
     return multiplier * pt_err + atol_floor
 
 
+def _detach_result(
+    out: torch.Tensor,
+    dq: torch.Tensor,
+    dk: torch.Tensor,
+    dv: torch.Tensor,
+) -> FmhaRunResult:
+    return FmhaRunResult(
+        out.detach().clone(),
+        dq.detach().clone(),
+        dk.detach().clone(),
+        dv.detach().clone(),
+    )
+
+
+def _run_fmha_case(
+    query: torch.Tensor,
+    key_cache: torch.Tensor,
+    value_cache: torch.Tensor,
+    grad_out: torch.Tensor,
+    *,
+    cu_query_lens: Optional[torch.Tensor],
+    cu_kv_lens: Optional[torch.Tensor],
+    max_query_len: Optional[int],
+    max_kv_len: Optional[int],
+    is_causal: bool,
+    deterministic: bool,
+) -> FmhaRunResult:
+    q_fa, k_fa, v_fa = map(clone_with_grad, (query, key_cache, value_cache))
+    out_fa = flash_attn_varlen_func(
+        q=q_fa,
+        k=k_fa,
+        v=v_fa,
+        cu_seqlens_q=cu_query_lens,
+        cu_seqlens_k=cu_kv_lens,
+        max_seqlen_q=max_query_len,
+        max_seqlen_k=max_kv_len,
+        causal=is_causal,
+        deterministic=deterministic,
+    )
+    out_fa.backward(gradient=grad_out.detach().clone())
+    torch.musa.synchronize()
+    return _detach_result(out_fa, q_fa.grad, k_fa.grad, v_fa.grad)
+
+
+def _assert_bitwise_equal(
+    actual: torch.Tensor,
+    expected: torch.Tensor,
+    name: str,
+    iteration: int,
+) -> None:
+    if torch.equal(actual, expected):
+        return
+    max_abs = (actual.float() - expected.float()).abs().max().item()
+    raise AssertionError(
+        f"{name} changed at DNN FMHA stress iteration {iteration}: "
+        f"max_abs_diff={max_abs}"
+    )
+
+
+def _stress_dnn_fmha_case(
+    pytestconfig: pytest.Config,
+    query: torch.Tensor,
+    key_cache: torch.Tensor,
+    value_cache: torch.Tensor,
+    grad_out: torch.Tensor,
+    *,
+    cu_query_lens: Optional[torch.Tensor],
+    cu_kv_lens: Optional[torch.Tensor],
+    max_query_len: Optional[int],
+    max_kv_len: Optional[int],
+    is_causal: bool,
+    deterministic: bool,
+    ref_result: FmhaRunResult,
+    pt_result: FmhaRunResult,
+) -> None:
+    iterations = pytestconfig.getoption("dnn_fmha_stress_iters")
+    if iterations < 0:
+        raise pytest.UsageError("--dnn-fmha-stress-iters must be >= 0")
+    if iterations <= 0:
+        return
+    mode = pytestconfig.getoption("dnn_fmha_stress_mode")
+    progress_interval = pytestconfig.getoption("dnn_fmha_stress_progress_interval")
+    if progress_interval < 0:
+        raise pytest.UsageError("--dnn-fmha-stress-progress-interval must be >= 0")
+    baseline: Optional[FmhaRunResult] = None
+
+    for iteration in range(1, iterations + 1):
+        try:
+            current = _run_fmha_case(
+                query,
+                key_cache,
+                value_cache,
+                grad_out,
+                cu_query_lens=cu_query_lens,
+                cu_kv_lens=cu_kv_lens,
+                max_query_len=max_query_len,
+                max_kv_len=max_kv_len,
+                is_causal=is_causal,
+                deterministic=deterministic,
+            )
+        except Exception as exc:
+            layout = "varlen" if cu_query_lens is not None else "bshd"
+            raise RuntimeError(
+                "DNN FMHA stress failed "
+                f"at iteration {iteration}/{iterations}, "
+                f"mode={mode}, layout={layout}, causal={is_causal}, "
+                f"deterministic={deterministic}"
+            ) from exc
+        if progress_interval and iteration % progress_interval == 0:
+            print(
+                f"DNN FMHA stress progress: iteration {iteration}/{iterations}, "
+                f"mode={mode}, deterministic={deterministic}",
+                flush=True,
+            )
+        if mode == "kernel-only":
+            continue
+
+        if not deterministic:
+            assert_fa_error_within_pt(
+                current.dq,
+                ref_result.dq,
+                pt_result.dq,
+                f"dq stress iter {iteration}",
+            )
+
+        if baseline is None:
+            baseline = current
+            continue
+
+        _assert_bitwise_equal(current.out, baseline.out, "out", iteration)
+        _assert_bitwise_equal(current.dk, baseline.dk, "dk", iteration)
+        _assert_bitwise_equal(current.dv, baseline.dv, "dv", iteration)
+        if deterministic:
+            _assert_bitwise_equal(current.dq, baseline.dq, "dq", iteration)
+
+
 @supported_musa_compute_capability([31])
 @pytest.mark.parametrize(
     "seq_lens",
@@ -178,6 +321,7 @@ def test_varlen_fast_attn(
     is_causal: bool,
     is_varlen: bool,
     deterministic: bool,
+    pytestconfig: pytest.Config,
 ) -> None:
     torch.set_default_device("musa")
     torch.manual_seed(42)
@@ -286,6 +430,22 @@ def test_varlen_fast_attn(
     assert_fa_error_within_pt(dv_fa, dv_t, dv_pt, "dv")
     assert_fa_error_within_pt(dq_fa, dq_t, dq_pt, "dq")
 
+    _stress_dnn_fmha_case(
+        pytestconfig,
+        query,
+        key_cache,
+        value_cache,
+        grad_out,
+        cu_query_lens=cu_query_lens,
+        cu_kv_lens=cu_kv_lens,
+        max_query_len=max_query_len,
+        max_kv_len=max_kv_len,
+        is_causal=is_causal,
+        deterministic=deterministic,
+        ref_result=_detach_result(ref_output, dq_t, dk_t, dv_t),
+        pt_result=_detach_result(pt_output, dq_pt, dk_pt, dv_pt),
+    )
+
 
 @supported_musa_compute_capability([31])
 @pytest.mark.parametrize("seq_lens", [[(511, 511)], [(63, 63)]])
@@ -303,6 +463,7 @@ def test_bshd_fast_attn(
     is_causal: bool,
     is_varlen: bool,
     deterministic: bool,
+    pytestconfig: pytest.Config,
 ) -> None:
     torch.set_default_device("musa")
     torch.manual_seed(42)
@@ -405,3 +566,19 @@ def test_bshd_fast_attn(
     assert_fa_error_within_pt(dk_fa, dk_t, dk_pt, "dk")
     assert_fa_error_within_pt(dv_fa, dv_t, dv_pt, "dv")
     assert_fa_error_within_pt(dq_fa, dq_t, dq_pt, "dq")
+
+    _stress_dnn_fmha_case(
+        pytestconfig,
+        query,
+        key_cache,
+        value_cache,
+        grad_out,
+        cu_query_lens=None,
+        cu_kv_lens=None,
+        max_query_len=None,
+        max_kv_len=None,
+        is_causal=is_causal,
+        deterministic=deterministic,
+        ref_result=_detach_result(ref_output, dq_t, dk_t, dv_t),
+        pt_result=_detach_result(pt_output, dq_pt, dk_pt, dv_pt),
+    )

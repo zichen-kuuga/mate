@@ -193,6 +193,8 @@ def flashattn_bwd_ws_unsplit_dq(
                 T.address_of(Delta[0, 0]), (total_seq_q * heads_q * 4)
             )
             bar_producer_protect = T.alloc_barrier(arrive_count=producer_threads)
+            bar_consumer0_protect = T.alloc_barrier(arrive_count=consumer0_threads)
+            bar_consumer1_protect = T.alloc_barrier(arrive_count=consumer1_threads)
             bar_q_ready = T.alloc_barrier(arrive_count=producer_threads)
             bar_do_ready = T.alloc_barrier(arrive_count=producer_threads)
             bar_kt0_ready = T.alloc_barrier(arrive_count=producer_threads)
@@ -356,6 +358,8 @@ def flashattn_bwd_ws_unsplit_dq(
                 T.barrier_wait(bar_q_ready, 0)
                 T.barrier_wait(bar_do_ready, 0)
                 for kv_start in range(kv_loop_start, kv_loop_end, block_N):
+                    T.barrier_arrive(bar_consumer0_protect)
+
                     if (kv_start + block_N) > end_seq_kv:
                         for i, j in T.Parallel(block_M, block_N):
                             accs_accum[i, j] = T.if_then_else(
@@ -416,6 +420,7 @@ def flashattn_bwd_ws_unsplit_dq(
                         ds_shared[i, t * L + l] = accs_cast[i, l * 8 + t]
                     T.lma_wait()
                     T.barrier_arrive(bar_ds_ready)
+                    T.barrier_wait(bar_consumer0_protect, phase_consumer0)
                     phase_consumer0 = phase_consumer0 ^ 1
 
             else:
@@ -425,6 +430,8 @@ def flashattn_bwd_ws_unsplit_dq(
                 dq_cast0 = T.alloc_fragment([block_M, dim], dtype)
                 T.fill(accum_dq0, 0.0)
                 for kv_start in range(kv_loop_start, kv_loop_end, block_N):
+                    T.barrier_arrive(bar_consumer1_protect)
+
                     T.barrier_wait(bar_k0_ready, phase_consumer1)
                     T.barrier_wait(bar_ds_ready, phase_consumer1)
                     T.gemm(
@@ -438,6 +445,7 @@ def flashattn_bwd_ws_unsplit_dq(
                     T.wait_wgmma(0)
                     T.barrier_arrive(bar_ds_free)
                     T.barrier_arrive(bar_k0_free)
+                    T.barrier_wait(bar_consumer1_protect, phase_consumer1)
                     phase_consumer1 = phase_consumer1 ^ 1
 
                 T.copy(accum_dq0, dq_cast0)

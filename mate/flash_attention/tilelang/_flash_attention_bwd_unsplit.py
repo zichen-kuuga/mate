@@ -366,18 +366,6 @@ def flashattn_bwd_ws_unsplit(
                         )
                     T.ptx_commit_group()
                     T.ptx_wait_group(0)
-                    # if (block_kv_end + begin_seq_kv) > end_seq_kv:
-                    #     for i, j in T.Parallel(block_N, dim):
-                    #         valid = permuted_kv_valid(
-                    #             begin_seq_kv, block_kv_start, i, end_seq_kv
-                    #         )
-                    #         Kt_shared[i, j] = T.if_then_else(
-                    #             valid, Kt_shared[i, j], 0.0
-                    #         )
-                    #         Vt_shared[i, j] = T.if_then_else(
-                    #             valid, Vt_shared[i, j], 0.0
-                    #         )
-                    # T.lma_wait()
                     T.barrier_arrive(bar_kt)
                     T.barrier_arrive(bar_vt)
                     for q_start in range(
@@ -617,8 +605,8 @@ def flashattn_bwd_ws_unsplit(
                             transpose_B=True,
                             policy=T.GemmWarpPolicy.FullCol,
                         )
-                        T.wait_wgmma(0)
-                        T.barrier_arrive(bar_dob_free)
+                        T.warpgroup_commit_batch()
+
                         T.barrier_wait(bar_doa_ready, phase_consumer0)
                         _annotate_sqmma(dOa_shared, k_major=True)
                         T.gemm(
@@ -630,6 +618,9 @@ def flashattn_bwd_ws_unsplit(
                             transpose_B=True,
                             policy=T.GemmWarpPolicy.FullCol,
                         )
+                        T.warpgroup_commit_batch()
+                        T.warpgroup_wait(1)
+                        T.barrier_arrive(bar_dob_free)
                         # for i, j in T.Parallel(block_M, block_N):
                         #     accs_accum[i, j] = accs_accum[i, j] * rln2_scale
                         for i, j in T.Parallel(block_M, block_N):
@@ -639,7 +630,8 @@ def flashattn_bwd_ws_unsplit(
                         T.copy(accs_accum, accs_cast)
                         for i, t, l in T.Parallel(block_M, 8, L):
                             Pt_shared[i, t * L + l] = accs_cast[i, l * 8 + t]
-                        T.wait_wgmma(0)
+                        # T.wait_wgmma(0)
+                        T.warpgroup_wait(0)
                         T.barrier_arrive(bar_qb_free)
                         T.sync_warp()
                         T.barrier_arrive(bar_p_ready)
