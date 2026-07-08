@@ -1,9 +1,14 @@
 {
-  "latest": "0.2.3",
+  "latest": "0.2.4",
   "versions": [
     {
-      "version": "0.2.3",
+      "version": "0.2.4",
       "aliases": ["latest"]
+    },
+    {
+      "version": "0.2.3",
+      "ref": "v0.2.3",
+      "overlay_current_ui": true
     },
     {
       "version": "0.2.2",

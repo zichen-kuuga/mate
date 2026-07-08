@@ -44,17 +44,33 @@ the ``sageattention`` wrapper is not the right surface.
 GEMM
 ----
 
-Low-precision :doc:`GEMM <api/gemm>` entrypoints, including MoE GEMM, batched
-GEMM, and DeepGEMM-specific metadata / logits helpers.
+Low-precision :doc:`GEMM <api/gemm>` entrypoints, including 8-bit and
+mixed-dtype MoE GEMM, batched GEMM, and DeepGEMM-specific metadata / logits
+helpers.
 
 - ``mate.gemm.ragged_m_moe_gemm_8bit``
 - ``mate.gemm.ragged_k_moe_gemm_8bit``
 - ``mate.gemm.masked_moe_gemm_8bit``
+- ``mate.gemm.ragged_moe_gemm_mixed_dtype``
+- ``mate.gemm.masked_moe_gemm_mixed_dtype``
 - ``mate.gemm.bmm_fp16``
 - ``mate.gemm.bmm_fp8``
 - ``mate.gemm.gemm_fp8_nt_groupwise``
 - ``mate.deep_gemm.get_paged_mqa_logits_metadata``
 - ``mate.deep_gemm.fp8_paged_mqa_logits``
+
+Mega MoE
+--------
+
+Distributed :doc:`Mega MoE <api/mega_moe>` entrypoints for DeepGEMM-style
+expert execution across a process group. Use this path when you need the
+fused distributed FP8 expert runtime rather than a single MoE GEMM operator.
+The same APIs are available through ``mate.deep_gemm`` and ``mate.mega_moe``;
+the ``mate.deep_gemm`` aliases are the usual integration surface.
+
+- ``mate.deep_gemm.get_symm_buffer_for_mega_moe``
+- ``mate.deep_gemm.transform_weights_for_mega_moe``
+- ``mate.deep_gemm.fp8_fp8_mega_moe``
 
 Hyperconnection
 ---------------

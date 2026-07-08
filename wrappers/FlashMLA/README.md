@@ -23,7 +23,6 @@ The current compatibility scope includes `FlashMLASchedMeta`,
 
 Before using this wrapper, make sure the following are available:
 
-- MATE is installed and importable.
 - TorchMUSA is installed and the MUSA runtime environment is configured.
 - The target workload is configured to run on MUSA devices.
 
@@ -43,16 +42,26 @@ dist/
 
 ## Installation
 
-Install from source:
+For delivered packages, install from the external MUSA wheel source:
 
 ```bash
-pip install --no-build-isolation -e .
+python -m pip install flash_mla \
+  --index-url https://dl.mthreads.com/repo/api/pypi/pypi/simple
 ```
 
-Install a built wheel:
+This installs the matching `mate` dependency automatically.
+
+For local wrapper development, install from source:
 
 ```bash
-pip install dist/flash_mla-*.whl
+python -m pip install --no-build-isolation --no-deps -e ../.. -v
+python -m pip install --no-build-isolation --no-deps -e .
+```
+
+Install a built local wheel:
+
+```bash
+python -m pip install --no-deps dist/flash_mla-*.whl
 ```
 
 ## Import
