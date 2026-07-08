@@ -934,6 +934,7 @@ def _make_v32_decode_graph_runner(
     tail_dim = dim_plus_tail_dim - dim
     kv_flat = k_cache.view(-1, k_cache.shape[-2], k_cache.shape[-1])
     kv_group = kv_flat.shape[1]
+    support_split = int(sched_meta.shape[0]) != 1
     runtime = prepare_scheduled_decode_runtime(
         batch=batch,
         seq_len=seq_len,
@@ -947,6 +948,7 @@ def _make_v32_decode_graph_runner(
         out_dtype=q.dtype,
         device=q.device,
         variant_name="V3.2",
+        dummy_partials=not support_split,
     )
     kernel = sparse_attention_fwd_kernel(
         heads,
@@ -958,6 +960,7 @@ def _make_v32_decode_graph_runner(
         threads=640,
         max_nums_splits=runtime.max_nums_splits,
         has_attn_sink=runtime.has_attn_sink,
+        support_split=support_split,
     )
     kv_latent_f8 = kv_flat.view(torch.float8_e4m3fn)
     k_rope = kv_flat.view(torch.bfloat16)
@@ -1010,6 +1013,7 @@ def _make_model1_decode_graph_runner(
     extra_kv_nope, extra_kv_rope, extra_kv_scales = model1_cache_page_views(
         extra_k_cache
     )
+    support_split = int(sched_meta.shape[0]) != 1
     runtime = prepare_scheduled_decode_runtime(
         batch=batch,
         seq_len=seq_len,
@@ -1023,6 +1027,7 @@ def _make_model1_decode_graph_runner(
         out_dtype=q.dtype,
         device=q.device,
         variant_name="MODEL1",
+        dummy_partials=not support_split,
     )
     kernel = sparse_attention_decode_fwd_scheduled_kernel_model1(
         heads,
@@ -1037,6 +1042,7 @@ def _make_model1_decode_graph_runner(
         extra_page_block_size=extra_k_cache.shape[1],
         page_stride_bytes=kv_nope.shape[1],
         extra_page_stride_bytes=extra_kv_nope.shape[1],
+        support_split=support_split,
     )
 
     def run_graph():
