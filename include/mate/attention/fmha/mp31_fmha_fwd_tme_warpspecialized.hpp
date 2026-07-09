@@ -126,7 +126,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
   static constexpr bool IsFP8 =
       mute::is_same_v<Element, mutlass::float_e4m3_t> || mute::is_same_v<Element, mutlass::float_e5m2_t>;
-  static constexpr int MaxOffset = 0;  // IsFP8 ? 8 : 0;
+  static constexpr int MaxOffset = IsFP8 ? 8 : 0;
 
   static constexpr int UsePackGQATMELoad =
       IsPackGQA_ && mutlass::is_pow2<TileHeadRatio>::value && TileM % TileHeadRatio == 0;
@@ -939,15 +939,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     Tensor sV = make_tensor(make_smem_ptr(shared_storage.smem_v.data()), SmemLayoutV{});
 
     // Used for LSU
-    Tensor sK_pi = mute::as_position_independent_swizzle_tensor(sK);
-    Tensor sV_pi = mute::as_position_independent_swizzle_tensor([&]() {
-      if constexpr (HasQv) {
-        // TODO??
-        return make_tensor(make_smem_ptr(shared_storage.smem_v.data()), typename TmeLoadVBuilder::SmemLayoutK{});
-      } else {
-        return make_tensor(make_smem_ptr(shared_storage.smem_v.data()), SmemLayoutVLsu{});
-      }
-    }());
+    Tensor sV_lsu = make_tensor(make_smem_ptr(shared_storage.smem_v.data()), SmemLayoutVLsu{});
 
     int const thread_idx             = threadIdx.x % NumProducerThreads;
     int const bidh_kv                = !IsPackGQA ? bidh / HeadRatio : bidh;
@@ -1050,7 +1042,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       pipeline_k.producer_acquire(smem_pipe_write);
       if constexpr (IsPagedKV) {
         if constexpr (UseLSULoadK) {
-          paged_kv_manager.load_K(n_block, sK_pi(_, _, smem_pipe_write.index()));
+          paged_kv_manager.load_K(n_block, sK(_, _, smem_pipe_write.index()));
           mute::ldgsts_wait();
           pipeline_k.producer_commit(smem_pipe_write);
         } else {
@@ -1081,7 +1073,11 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       pipeline_v.producer_acquire(smem_pipe_write);
       if constexpr (IsPagedKV) {
         if constexpr (UseLSULoadV) {
-          paged_kv_manager.template load_V(n_block, sV_pi(_, _, smem_pipe_write.index()));
+          if constexpr (HasQv) {
+            paged_kv_manager.template load_V(n_block, sV(_, _, smem_pipe_write.index()));
+          } else {
+            paged_kv_manager.template load_V(n_block, sV_lsu(_, _, smem_pipe_write.index()));
+          }
           mute::ldgsts_wait();
           pipeline_v.producer_commit(smem_pipe_write);
         } else {
@@ -1161,7 +1157,9 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       if constexpr (IsPagedKV) {
         // NOTE: force use same load method (LSU or TME) for both K and V if IsPagedKV
         if constexpr (UseLSULoadK || UseLSULoadV) {
-          paged_kv_manager.template load_page_table_for_lsu</* FirstIter */ true>(n_block);
+          paged_kv_manager.template load_page_table_for_lsu</* FirstIter */ true,
+                                                            /* PermuteK */ true,
+                                                            /* PermuteV */ HasQv>(n_block);
         } else {
           paged_kv_manager.template load_page_table_for_tme</* FirstIter */ true>(n_block);
         }
@@ -1192,7 +1190,9 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
         // NOTE: using same load method (LSU or TME) for both K and V if IsPagedKV
         if (should_load_K) {
           if constexpr (UseLSULoadK || UseLSULoadV) {
-            paged_kv_manager.template load_page_table_for_lsu</* FirstIter */ false>(n_block);
+            paged_kv_manager.template load_page_table_for_lsu</* FirstIter */ false,
+                                                              /* PermuteK */ true,
+                                                              /* PermuteV */ HasQv>(n_block);
           } else {
             paged_kv_manager.template load_page_table_for_tme</* FirstIter */ false>(n_block);
           }
@@ -1371,12 +1371,15 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
     R2STiledCopy tiled_copy_r2s;
     ThrCopy      thr_copy_r2s = tiled_copy_r2s.get_thread_slice(thread_idx);
-    Tensor       tPsP         = thr_copy_r2s.partition_D(mute::as_position_independent_swizzle_tensor(sP));
+    Tensor       tPsP         = thr_copy_r2s.partition_D(sP);
 
     float effective_scale      = HasSoftcap ? 1.0f : params.softmax_scale;
     float effective_scale_log2 = HasSoftcap ? static_cast<float>(M_LOG2E) : params.softmax_scale_log2;
     float softcap_val          = params.softcap_val;
     float softcap_scale        = params.softmax_scale / params.softcap_val;
+    float qk_descale           = 1.f;
+    float qv_descale           = 1.f;
+
     if constexpr (IsFP8) {
       float const q_descale = [&] {
         if constexpr (!HasQDescale) {
@@ -1394,8 +1397,18 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
           return params.ptr_k_descale[k_index];
         }
       }();
+      float const v_descale = [&] {
+        if constexpr (!HasVDescale) {
+          return 1.f;
+        } else {
+          auto v_index = bidb * get<0>(params.stride_v_descale) + bidh_kv * get<1>(params.stride_v_descale);
+          return params.ptr_v_descale[v_index];
+        }
+      }();
 
-      float qk_descale = q_descale * k_descale;
+      qk_descale = q_descale * k_descale;
+      qv_descale = q_descale * v_descale;
+
       if constexpr (HasSoftcap) {
         softcap_scale *= qk_descale;
       } else {
@@ -1404,7 +1417,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       }
     }
 
-    Softmax<Rows, HasLearnableSink> softmax{effective_scale, effective_scale_log2};
+    Softmax<Rows, HasLearnableSink, MaxOffset> softmax{effective_scale, effective_scale_log2};
 
     auto write_P_to_smem = [&](auto& accum_cvt) {
       Tensor tPrP = thr_copy_r2s.retile_S(accum_cvt);
@@ -1421,6 +1434,24 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       if constexpr (HasQv) {
         pipeline_v.consumer_release(smem_pipe_read_v);
         ++smem_pipe_read_v;
+      }
+    };
+
+    auto gemm_qv = [&](auto& acc_qk) {
+      if constexpr (HasQv) {
+        pipeline_v.consumer_wait(smem_pipe_read_v);
+        if constexpr (IsFP8) {
+          Tensor acc_qv = make_fragment_like(acc_qk);
+          clear(acc_qv);
+          mute::gemm(tiled_mma_qv, tSrQv, tSrV(_, _, _, smem_pipe_read_v.index()), acc_qv);
+
+          MUTLASS_PRAGMA_UNROLL
+          for (int i = 0; i < size(acc_qk); ++i) {
+            acc_qk(i) = acc_qk(i) * qk_descale + acc_qv(i) * qv_descale;
+          }
+        } else {
+          mute::gemm(tiled_mma_qv, tSrQv, tSrV(_, _, _, smem_pipe_read_v.index()), acc_qk);
+        }
       }
     };
 
@@ -1516,10 +1547,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       mute::gemm(tiled_mma_qk, tSrQ, tSrK(_, _, _, smem_pipe_read_k.index()), acc_qk);
 
       // MMA QV
-      if constexpr (HasQv) {
-        pipeline_v.consumer_wait(smem_pipe_read_v);
-        mute::gemm(tiled_mma_qv, tSrQv, tSrV(_, _, _, smem_pipe_read_v.index()), acc_qk);
-      }
+      gemm_qv(acc_qk);
 
       mate::warpsquad_commit_batch();
       mate::warpsquad_wait();
@@ -1559,10 +1587,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
         pipeline_k.consumer_wait(smem_pipe_read_k);
         mute::gemm(tiled_mma_qk, tSrQ, tSrK(_, _, _, smem_pipe_read_k.index()), acc_qk);
 
-        if constexpr (HasQv) {
-          pipeline_v.consumer_wait(smem_pipe_read_v);
-          mute::gemm(tiled_mma_qv, tSrQv, tSrV(_, _, _, smem_pipe_read_v.index()), acc_qk);
-        }
+        gemm_qv(acc_qk);
 
         mate::warpsquad_commit_batch();
 
@@ -1656,10 +1681,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
         // MMA QK
         mute::gemm(tiled_mma_qk, tSrQ, tSrK(_, _, _, smem_pipe_read_k.index()), acc_qk);
 
-        if constexpr (HasQv) {
-          pipeline_v.consumer_wait(smem_pipe_read_v);
-          mute::gemm(tiled_mma_qv, tSrQv, tSrV(_, _, _, smem_pipe_read_v.index()), acc_qk);
-        }
+        gemm_qv(acc_qk);
 
         mate::warpsquad_commit_batch();
         mate::warpsquad_wait();
@@ -2090,11 +2112,14 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     int n_block = n_block_new_max - 1;
     if constexpr (IsPagedKV) {
       if constexpr (IsRotary) {
-        paged_kv_manager
-            .template load_page_table_for_lsu<true /* FirstIter */, false /* PermuteK */, Rotary_t::GmemThreadsPerRow>(
-                n_block);
+        paged_kv_manager.template load_page_table_for_lsu<true /* FirstIter */,
+                                                          false /* PermuteK */,
+                                                          false /* PermuteV */,
+                                                          Rotary_t::GmemThreadsPerRow>(n_block);
       } else {
-        paged_kv_manager.template load_page_table_for_lsu<true /* FirstIter */, false /* PermuteK */>(n_block);
+        paged_kv_manager
+            .template load_page_table_for_lsu<true /* FirstIter */, false /* PermuteK */, false /* PermuteV */>(
+                n_block);
       }
     }
     store_K(n_block, smem_pipe_read_kv_new);
@@ -2107,9 +2132,12 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
         if constexpr (IsRotary) {
           paged_kv_manager.template load_page_table_for_lsu<false /* FirstIter */,
                                                             false /* PermuteK */,
+                                                            false /* PermuteV */,
                                                             Rotary_t::GmemThreadsPerRow>(n_block);
         } else {
-          paged_kv_manager.template load_page_table_for_lsu<false /* FirstIter */, false /* PermuteK */>(n_block);
+          paged_kv_manager
+              .template load_page_table_for_lsu<false /* FirstIter */, false /* PermuteK */, false /* PermuteV */>(
+                  n_block);
         }
       }
       store_K(n_block, smem_pipe_read_kv_new);

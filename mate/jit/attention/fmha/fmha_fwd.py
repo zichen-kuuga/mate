@@ -338,6 +338,30 @@ specs_attn = [
         sweep=False,
     ),
     ParamSpec(
+        name="has_q_descale",
+        domain=[False],
+        meaningful_if=lambda cfg: cfg["dtype"]
+        in [torch.float8_e4m3fn, torch.float8_e5m2],
+        depends_on=("dtype",),
+        sweep=False,
+    ),
+    ParamSpec(
+        name="has_k_descale",
+        domain=[False],
+        meaningful_if=lambda cfg: cfg["dtype"]
+        in [torch.float8_e4m3fn, torch.float8_e5m2],
+        depends_on=("dtype",),
+        sweep=False,
+    ),
+    ParamSpec(
+        name="has_v_descale",
+        domain=[False],
+        meaningful_if=lambda cfg: cfg["dtype"]
+        in [torch.float8_e4m3fn, torch.float8_e5m2],
+        depends_on=("dtype",),
+        sweep=False,
+    ),
+    ParamSpec(
         name="head_ratio",
         domain=domain_by_case(config_selector, CONFIG_TABLE, "head_ratio"),
         depends_on=("config_level",),
