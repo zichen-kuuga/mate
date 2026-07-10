@@ -43,7 +43,7 @@ namespace mutlass {
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-template <uint32_t Stages_, uint32_t BarPerStageRatio_ = 1>
+template <uint32_t Stages_, uint32_t BarPerStageRatio_ = 2>
 struct Mp31PipelineStateWarpSpecialized {
   static constexpr uint32_t Stages               = Stages_;
   static constexpr uint32_t BarPerStageRatio     = BarPerStageRatio_;

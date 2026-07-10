@@ -167,10 +167,11 @@ struct Mp31Tf32HcPrenormGemm {
   static constexpr uint32_t MinBlocksPerMultiprocessor = 1;
   static constexpr int      SmemAlignmentBytes         = 256;
 
-  using PipelineMain      = mutlass::Mp31PipelineTmeAsyncWarpSpecialized<kStages>;
-  using PipelineCast      = mutlass::Mp31PipelineAsyncWarpSpecialized<kStages>;
-  using PipelineState     = typename PipelineMain::PipelineState;
-  using PipelineCastState = typename PipelineCast::PipelineState;
+  static constexpr uint32_t BarRatio = 4;
+  using PipelineMain                 = mutlass::Mp31PipelineTmeAsyncWarpSpecialized<kStages, BarRatio>;
+  using PipelineCast                 = mutlass::Mp31PipelineAsyncWarpSpecialized<kStages, BarRatio>;
+  using PipelineState                = typename PipelineMain::PipelineState;
+  using PipelineCastState            = typename PipelineCast::PipelineState;
 
   static constexpr int kCastFragmentSize  = 4;
   static constexpr int kCastThreadsPerRow = BlockK / kCastFragmentSize;
