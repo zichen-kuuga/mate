@@ -229,43 +229,244 @@ def sglang_deep_ep_style_swiglu_quantize_fp8(
     return out_fp8, out_scale
 
 
-def create_deepep_low_latency_buffer(
-    group: dist.ProcessGroup,
-    num_max_dispatch_tokens_per_rank: int,
-    hidden: int,
+@functools.lru_cache(None)
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
+        tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
+        tilelang.PassConfigKey.TL_DISABLE_INDEX_TYPE_PROMOTION: True,
+    }
+)
+def _python_low_latency_combine_kernel(
     num_experts: int,
+    num_topk: int,
+    hidden: int,
 ):
-    import deep_ep
+    assert hidden % 8 == 0
+    num_tokens = T.dynamic("num_tokens")
+    threads = 512
+    values_per_thread = 8
 
-    num_ranks = group.size()
-    num_rdma_bytes = deep_ep.Buffer.get_low_latency_rdma_size_hint(
-        num_max_dispatch_tokens_per_rank,
-        hidden,
-        num_ranks,
-        num_experts,
+    @T.prim_func
+    def kernel(
+        expert_output: T.Tensor((num_experts, num_tokens, hidden), T.bfloat16),
+        topk_idx: T.Tensor((num_tokens, num_topk), T.int64),
+        topk_weights: T.Tensor((num_tokens, num_topk), T.float32),
+        out: T.Tensor((num_tokens, hidden), T.bfloat16),
+    ):
+        with T.Kernel(num_tokens, threads=threads) as (token_idx,):
+            tid = T.get_thread_binding()
+            acc = T.alloc_local((values_per_thread,), T.float32)
+            T.clear(acc)
+
+            for hidden_base in T.serial(
+                tid * values_per_thread,
+                hidden,
+                threads * values_per_thread,
+            ):
+                for topk_pos in T.unroll(num_topk):
+                    expert_idx = topk_idx[token_idx, topk_pos]
+                    if expert_idx >= 0:
+                        weight = topk_weights[token_idx, topk_pos]
+                        for elem_idx in T.unroll(values_per_thread):
+                            value = T.cast(
+                                expert_output[
+                                    expert_idx,
+                                    token_idx,
+                                    hidden_base + elem_idx,
+                                ],
+                                T.float32,
+                            )
+                            acc[elem_idx] = T.call_pure_extern(
+                                T.float32,
+                                "__mt_fmaf_rn_f32",
+                                value,
+                                weight,
+                                acc[elem_idx],
+                            )
+
+                for elem_idx in T.unroll(values_per_thread):
+                    out[token_idx, hidden_base + elem_idx] = T.cast(
+                        acc[elem_idx], T.bfloat16
+                    )
+
+    return kernel.with_attr(
+        "global_symbol",
+        f"python_low_latency_combine_e{num_experts}_k{num_topk}_h{hidden}",
     )
-    kwargs = dict(
-        low_latency_mode=True,
-        num_qps_per_rank=num_experts // num_ranks,
-        allow_nvlink_for_low_latency_mode=True,
-    )
-    try:
-        return deep_ep.Buffer(group, 0, num_rdma_bytes, allow_mnnvl=True, **kwargs)
-    except TypeError:
-        return deep_ep.Buffer(group, 0, num_rdma_bytes, **kwargs)
 
 
-def wait_deepep_event_or_hook(event, hook) -> None:
-    if hook is not None:
-        hook()
-    elif event is not None and getattr(event, "event", None) is not None:
-        event.current_stream_wait()
+class PythonLowLatencyDispatchHandle:
+    def __init__(
+        self,
+        recv_count: torch.Tensor,
+        src_rank_by_row: torch.Tensor,
+        src_token_by_row: torch.Tensor,
+    ):
+        self.recv_count = recv_count
+        self.src_rank_by_row = src_rank_by_row
+        self.src_token_by_row = src_token_by_row
 
 
-def run_deepep_deepgemm_reference(
+class PythonLowLatencyDispatchSimulator:
+    def __init__(
+        self,
+        group: dist.ProcessGroup,
+        num_max_dispatch_tokens_per_rank: int,
+        hidden: int,
+        num_experts: int,
+    ):
+        self.group = group
+        self.rank = dist.get_rank(group=group)
+        self.num_ranks = dist.get_world_size(group=group)
+        self.num_max_dispatch_tokens_per_rank = num_max_dispatch_tokens_per_rank
+        self.hidden = hidden
+        self.num_experts = num_experts
+        self.num_local_experts = num_experts // self.num_ranks
+
+    def dispatch(
+        self,
+        x_fp8: torch.Tensor,
+        x_scale: torch.Tensor,
+        topk_idx: torch.Tensor,
+        num_max_dispatch_tokens_per_rank: int,
+        num_experts: int,
+    ) -> tuple[
+        tuple[torch.Tensor, torch.Tensor], torch.Tensor, PythonLowLatencyDispatchHandle
+    ]:
+        num_tokens, hidden = x_fp8.shape
+        assert num_max_dispatch_tokens_per_rank == num_tokens
+        assert num_max_dispatch_tokens_per_rank <= self.num_max_dispatch_tokens_per_rank
+        assert hidden == self.hidden
+        assert num_experts == self.num_experts
+        assert x_fp8.dtype == torch.float8_e4m3fn
+        assert x_scale.dtype == torch.float32
+        assert topk_idx.dtype == torch.int64
+
+        all_x = torch.empty(
+            (self.num_ranks, num_tokens, hidden),
+            dtype=x_fp8.dtype,
+            device=x_fp8.device,
+        )
+        all_x_scale = torch.empty(
+            (self.num_ranks, num_tokens, x_scale.size(1)),
+            dtype=x_scale.dtype,
+            device=x_scale.device,
+        )
+        all_topk_idx = torch.empty(
+            (self.num_ranks, num_tokens, topk_idx.size(1)),
+            dtype=topk_idx.dtype,
+            device=topk_idx.device,
+        )
+        dist.all_gather_into_tensor(all_x, x_fp8.contiguous(), group=self.group)
+        dist.all_gather_into_tensor(all_x_scale, x_scale.contiguous(), group=self.group)
+        dist.all_gather_into_tensor(
+            all_topk_idx, topk_idx.contiguous(), group=self.group
+        )
+
+        max_rows = num_tokens * self.num_ranks
+        recv_x = torch.empty(
+            (self.num_local_experts, max_rows, hidden),
+            dtype=x_fp8.dtype,
+            device=x_fp8.device,
+        )
+        recv_x_scale = torch.empty(
+            (self.num_local_experts, max_rows, x_scale.size(1)),
+            dtype=x_scale.dtype,
+            device=x_scale.device,
+        )
+        recv_x_scale.zero_()
+
+        recv_count = torch.empty(
+            (self.num_local_experts,), dtype=torch.int32, device=x_fp8.device
+        )
+        src_rank_by_row = torch.full(
+            (self.num_local_experts, max_rows),
+            -1,
+            dtype=torch.int64,
+            device=x_fp8.device,
+        )
+        src_token_by_row = torch.full_like(src_rank_by_row, -1)
+
+        expert_offset = self.rank * self.num_local_experts
+        for local_expert_idx in range(self.num_local_experts):
+            expert_idx = expert_offset + local_expert_idx
+            src_rank_idx, src_token_idx, _ = torch.nonzero(
+                all_topk_idx == expert_idx, as_tuple=True
+            )
+            count = src_rank_idx.numel()
+            recv_count[local_expert_idx] = count
+            if count == 0:
+                continue
+            for row_idx in range(count):
+                src_rank = int(src_rank_idx[row_idx].item())
+                src_token = int(src_token_idx[row_idx].item())
+                recv_x[local_expert_idx, row_idx].copy_(all_x[src_rank, src_token])
+                recv_x_scale[local_expert_idx, row_idx].copy_(
+                    all_x_scale[src_rank, src_token]
+                )
+            src_rank_by_row[local_expert_idx, :count].copy_(src_rank_idx)
+            src_token_by_row[local_expert_idx, :count].copy_(src_token_idx)
+
+        handle = PythonLowLatencyDispatchHandle(
+            recv_count=recv_count,
+            src_rank_by_row=src_rank_by_row,
+            src_token_by_row=src_token_by_row,
+        )
+        return (recv_x, recv_x_scale), recv_count, handle
+
+    def combine(
+        self,
+        x: torch.Tensor,
+        topk_idx: torch.Tensor,
+        topk_weights: torch.Tensor,
+        handle: PythonLowLatencyDispatchHandle,
+        out: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        num_tokens, num_topk = topk_idx.shape
+        hidden = x.size(2)
+        assert hidden == self.hidden
+        assert x.size(0) == self.num_local_experts
+        assert topk_weights.shape == topk_idx.shape
+
+        local_dense = torch.zeros(
+            (self.num_local_experts, self.num_ranks, num_tokens, hidden),
+            dtype=x.dtype,
+            device=x.device,
+        )
+        for local_expert_idx in range(self.num_local_experts):
+            count = int(handle.recv_count[local_expert_idx].item())
+            if count == 0:
+                continue
+            for row_idx in range(count):
+                src_rank = int(handle.src_rank_by_row[local_expert_idx, row_idx].item())
+                src_token = int(
+                    handle.src_token_by_row[local_expert_idx, row_idx].item()
+                )
+                local_dense[local_expert_idx, src_rank, src_token].copy_(
+                    x[local_expert_idx, row_idx]
+                )
+
+        send_dense = local_dense.permute(1, 0, 2, 3).contiguous()
+        expert_output = torch.empty_like(send_dense)
+        dist.all_to_all_single(expert_output, send_dense, group=self.group)
+        expert_output = expert_output.contiguous().view(
+            self.num_experts, num_tokens, hidden
+        )
+
+        if out is None:
+            out = torch.empty((num_tokens, hidden), dtype=x.dtype, device=x.device)
+        _python_low_latency_combine_kernel(self.num_experts, num_topk, hidden)(
+            expert_output, topk_idx, topk_weights, out
+        )
+        return out
+
+
+def run_python_dispatch_deepgemm_reference(
     group: dist.ProcessGroup,
-    ep_buffer,
-    x_bf16: torch.Tensor,
+    dispatch_simulator: PythonLowLatencyDispatchSimulator,
+    x_fp8: torch.Tensor,
+    x_scale: torch.Tensor,
     topk_idx: torch.Tensor,
     topk_weights: torch.Tensor,
     l1_weights: tuple[torch.Tensor, torch.Tensor],
@@ -273,25 +474,20 @@ def run_deepep_deepgemm_reference(
     num_max_dispatch_tokens_per_rank: int,
     num_experts: int,
 ) -> torch.Tensor:
-    num_tokens, hidden = x_bf16.shape
+    num_tokens, hidden = x_fp8.shape
     num_ranks = group.size()
     intermediate_hidden = l2_weights[0].size(2)
     expected_m = (
         num_tokens * num_ranks * topk_idx.size(1) + num_experts
     ) // num_experts
 
-    packed_recv_x, packed_recv_count, handle, event, hook = (
-        ep_buffer.low_latency_dispatch(
-            x_bf16,
-            topk_idx,
-            num_max_dispatch_tokens_per_rank,
-            num_experts,
-            use_fp8=True,
-            async_finish=False,
-            return_recv_hook=False,
-        )
+    packed_recv_x, packed_recv_count, handle = dispatch_simulator.dispatch(
+        x_fp8,
+        x_scale,
+        topk_idx,
+        num_max_dispatch_tokens_per_rank,
+        num_experts,
     )
-    wait_deepep_event_or_hook(event, hook)
     torch.musa.synchronize()
     dist.barrier(group=group)
 
@@ -305,7 +501,7 @@ def run_deepep_deepgemm_reference(
     gateup_output = torch.empty(
         (l1_weights[0].size(0), max_m, intermediate_hidden * 2),
         dtype=torch.bfloat16,
-        device=x_bf16.device,
+        device=x_fp8.device,
     )
     gateup_output.zero_()
     deep_gemm.m_grouped_fp8_gemm_nt_masked(
@@ -326,7 +522,7 @@ def run_deepep_deepgemm_reference(
     down_output = torch.empty(
         (l2_weights[0].size(0), max_m, hidden),
         dtype=torch.bfloat16,
-        device=x_bf16.device,
+        device=x_fp8.device,
     )
     down_output.zero_()
     deep_gemm.m_grouped_fp8_gemm_nt_masked(
@@ -340,17 +536,14 @@ def run_deepep_deepgemm_reference(
     )
     del down_input, down_input_scale
 
-    out = torch.empty((num_tokens, hidden), dtype=torch.bfloat16, device=x_bf16.device)
-    combined_y, event, hook = ep_buffer.low_latency_combine(
+    out = torch.empty((num_tokens, hidden), dtype=torch.bfloat16, device=x_fp8.device)
+    combined_y = dispatch_simulator.combine(
         down_output,
         topk_idx,
         topk_weights,
         handle,
-        async_finish=False,
-        return_recv_hook=False,
         out=out,
     )
-    wait_deepep_event_or_hook(event, hook)
     torch.musa.synchronize()
     return combined_y
 
@@ -367,10 +560,10 @@ def assert_exact_y(
     if bad_count != 0:
         diff = (actual.float() - expected.float()).abs()
         flat_idx = int(diff.reshape(-1).argmax().item())
-        row = flat_idx // diff.size(1)
-        col = flat_idx % diff.size(1)
+        row = flat_idx // actual.size(1)
+        col = flat_idx % actual.size(1)
         raise AssertionError(
-            f"rank {rank_idx}: mate fused y != DeepEP+deep_gemm reference "
+            f"rank {rank_idx}: mate fused y != Python dispatch + deep_gemm reference "
             f"bad={bad_count}/{bad.numel()} token={row} col={col} "
             f"actual={actual.float()[row, col].item():.8g} expected={expected.float()[row, col].item():.8g} "
             f"actual_bits=0x{int(actual_bits[row, col].item()) & 0xFFFF:04x} "
@@ -407,7 +600,9 @@ def _worker(local_rank: int, num_local_ranks: int, args: argparse.Namespace):
     assert num_experts % num_ranks == 0
     assert max_tokens <= num_max_tokens_per_rank
 
-    ep_buffer = create_deepep_low_latency_buffer(group, max_tokens, hidden, num_experts)
+    dispatch_simulator = PythonLowLatencyDispatchSimulator(
+        group, max_tokens, hidden, num_experts
+    )
     torch.musa.synchronize()
     dist.barrier(group=group)
 
@@ -501,10 +696,11 @@ def _worker(local_rank: int, num_local_ranks: int, args: argparse.Namespace):
             once_in_node=True,
         )
         y = run_fused(num_tokens)
-        y_ref = run_deepep_deepgemm_reference(
+        y_ref = run_python_dispatch_deepgemm_reference(
             group=group,
-            ep_buffer=ep_buffer,
-            x_bf16=x_bf16[:num_tokens].contiguous(),
+            dispatch_simulator=dispatch_simulator,
+            x_fp8=x_fp8[:num_tokens].contiguous(),
+            x_scale=x_sf[:num_tokens].contiguous(),
             topk_idx=topk_idx[:num_tokens].long(),
             topk_weights=topk_weights[:num_tokens],
             l1_weights=l1_weights,
@@ -525,20 +721,12 @@ def _worker(local_rank: int, num_local_ranks: int, args: argparse.Namespace):
     cleanup()
 
 
-def _filter_supported_token_values(
-    token_values: list[int], num_processes: int | None
-) -> list[int]:
-    if num_processes is None:
-        return token_values
-    return [token for token in token_values if (token * num_processes) % 4 == 0]
-
-
-def _default_token_values(num_processes: int | None = None) -> list[int]:
+def _default_token_values() -> list[int]:
     if "MATE_MEGA_MOE_TEST_TOKENS" in os.environ:
         return _parse_token_values(os.environ["MATE_MEGA_MOE_TEST_TOKENS"])
     if "MATE_MEGA_MOE_TEST_NUM_TOKENS" in os.environ:
         return [int(os.environ["MATE_MEGA_MOE_TEST_NUM_TOKENS"])]
-    return _filter_supported_token_values(list(DEFAULT_TOKEN_SWEEP), num_processes)
+    return list(DEFAULT_TOKEN_SWEEP)
 
 
 def _default_args(num_processes: int | None = None) -> argparse.Namespace:
@@ -548,7 +736,7 @@ def _default_args(num_processes: int | None = None) -> argparse.Namespace:
     return argparse.Namespace(
         num_processes=num_processes,
         num_max_tokens_per_rank=int(os.getenv("MATE_MEGA_MOE_TEST_MAX_TOKENS", "1024")),
-        token_values=_default_token_values(num_processes),
+        token_values=_default_token_values(),
         hidden=int(os.getenv("MATE_MEGA_MOE_TEST_HIDDEN", "4096")),
         intermediate_hidden=int(os.getenv("MATE_MEGA_MOE_TEST_INTERMEDIATE", "2048")),
         activation_clamp=float(os.getenv("MATE_MEGA_MOE_TEST_ACTIVATION_CLAMP", "10")),
@@ -608,21 +796,11 @@ def _validate_pytest_args(args: argparse.Namespace, device_count: int) -> None:
             f"MegaMoE pytest config requires num_topk ({args.num_topk}) <= "
             f"num_experts ({args.num_experts})"
         )
-    invalid_token_values = [
-        token for token in args.token_values if (token * args.num_processes) % 4 != 0
-    ]
-    if invalid_token_values:
-        pytest.skip(
-            "DeepEP low-latency reference requires num_processes * num_tokens "
-            f"to be divisible by 4; got num_processes={args.num_processes}, "
-            f"invalid token values={invalid_token_values}"
-        )
 
 
 @supported_musa_compute_capability([31])
 def test_mate_mega_moe_deepep_deepgemm_exact_and_profile():
     pytest.importorskip("torch_musa")
-    pytest.importorskip("deep_ep")
     pytest.importorskip("tilelang")
     device_count = _get_available_musa_device_count()
     num_processes = _resolve_pytest_num_processes(device_count)
@@ -635,7 +813,7 @@ def test_mate_mega_moe_deepep_deepgemm_exact_and_profile():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="Test MATE MegaMoE against DeepEP + mate.deep_gemm"
+        description="Test MATE MegaMoE against Python dispatch + mate.deep_gemm"
     )
     parser.add_argument("--num-processes", type=int, default=8)
     parser.add_argument("--num-max-tokens-per-rank", type=int, default=1024)

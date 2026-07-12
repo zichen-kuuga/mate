@@ -17,12 +17,13 @@ def init_dist(local_rank: int, num_local_ranks: int):
     global _LOCAL_RANK
     _LOCAL_RANK = local_rank
 
+    device = torch.device("musa", local_rank)
     dist.init_process_group(
         backend="mccl",
         init_method=f"tcp://{ip}:{port}",
         world_size=num_nodes * num_local_ranks,
         rank=node_rank * num_local_ranks + local_rank,
-        device_id=local_rank,
+        device_id=device,
     )
     torch.set_default_dtype(torch.bfloat16)
     torch.set_default_device("musa")
