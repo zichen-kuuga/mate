@@ -137,6 +137,19 @@ installs the matching ``mate`` dependency automatically.
 Replace ``flash_attn_3`` with ``flash_mla``, ``flash_kda``, ``deep-gemm``, or
 ``sageattention`` when those package surfaces match your framework.
 
+Delivered MUSA wrapper versions use the PEP 440 local version suffix
+``+musa``, for example ``0.2.4+musa``. Check the installed distribution to
+distinguish the MATE-backed MUSA wrapper from the native implementation:
+
+.. code-block:: bash
+
+   python -m pip show flash_attn_3
+
+The ``Version`` field should end in ``+musa``. Replace ``flash_attn_3`` with
+the wrapper package you installed when checking another wrapper. The matching
+``mate`` dependency keeps its normal version; ``+musa`` is a wrapper-only
+identifier and does not encode the MUSA Toolkit version.
+
 Direct MATE install
 ~~~~~~~~~~~~~~~~~~~
 

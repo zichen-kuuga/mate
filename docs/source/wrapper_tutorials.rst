@@ -25,6 +25,9 @@ Key mechanisms
 - API mapping: Maps upstream-style calls to MATE operator paths.
 - Namespace preservation: Preserves expected package names and import paths.
 - Kernel routing: Runs calls on MATE-optimized operators and MUSA kernels.
+- Distribution identification: Uses the PEP 440 local version suffix
+  ``+musa`` so installed MUSA wrappers can be distinguished from native
+  implementations with ``python -m pip show <package>``.
 
 Why use wrappers
 ~~~~~~~~~~~~~~~~

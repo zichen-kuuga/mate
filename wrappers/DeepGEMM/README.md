@@ -18,6 +18,11 @@ logits APIs.
 - Package name: `deep-gemm`
 - Import path: `deep_gemm`
 - Runtime backend: MATE GEMM and logits operators on MUSA
+
+MUSA wrapper releases use the PEP 440 local version suffix `+musa`, for
+example `0.2.4+musa`. Use `python -m pip show deep-gemm` to distinguish this
+wrapper from the native package.
+
 ## Requirements
 
 Before using this wrapper, make sure the following are available:

@@ -51,6 +51,12 @@ This installs the matching `mate` dependency automatically. Install other
 wrapper packages such as `flash_mla`, `flash_kda`, `deep-gemm`, or
 `sageattention` the same way.
 
+MUSA compatibility wrapper releases use the PEP 440 local version suffix
+`+musa`, for example `0.2.4+musa`. Check the installed distribution with
+`python -m pip show flash_attn_3`; a version ending in `+musa` identifies the
+MATE-backed MUSA wrapper rather than the native implementation. The matching
+`mate` dependency keeps its normal version without this wrapper-only suffix.
+
 Install `mate` directly only when you need direct MATE APIs without a wrapper:
 
 ```bash
