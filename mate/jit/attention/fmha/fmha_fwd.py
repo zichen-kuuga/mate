@@ -321,6 +321,11 @@ specs_attn = [
         default=False,
     ),
     ParamSpec(
+        name="only_qv",
+        domain=[False],
+        default=False,
+    ),
+    ParamSpec(
         name="is_packgqa",
         domain=domain_by_case(config_selector, CONFIG_TABLE, "is_packgqa"),
         depends_on=("config_level",),
@@ -583,6 +588,7 @@ def _fmha_fwd(
     cp_world_size: int = 1,
     cp_rank: int = 0,
     cp_tot_seqused_k: Optional[torch.Tensor] = None,
+    only_qv: bool = False,
 ):
     # Feature gates.
     assert not ((k_new is None) ^ (v_new is None)), (
@@ -812,6 +818,8 @@ def _fmha_fwd(
         # assert q.dtype in (torch.float16, torch.bfloat16), (
         #     "q_v is only supported for fp16 and bf16 data type"
         # )
+    if only_qv:
+        assert q_v is not None, "only_qv=True requires q_v"
     # FP8
     if q.dtype == torch.float8_e4m3fn:
         if q_descale is not None:
@@ -831,7 +839,7 @@ def _fmha_fwd(
 
     if softmax_scale is None:
         softmax_scale = 1.0 / math.sqrt(
-            head_dim + (head_dim_v if q_v is not None else 0)
+            head_dim_v if only_qv else head_dim + (head_dim_v if q_v is not None else 0)
         )
 
     qhead_per_kvhead = num_head // num_head_kv
@@ -980,6 +988,7 @@ def _fmha_fwd(
         "has_seqlens_rotary": seqlens_rotary is not None,
         "has_attention_chunk": attention_chunk > 0,
         "has_qv": q_v is not None,
+        "only_qv": only_qv,
     }
     # print(f"tile_m: {tile_m}, tile_n: {tile_n}")
 

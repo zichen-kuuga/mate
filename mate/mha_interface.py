@@ -810,8 +810,8 @@ def flash_attn_combine(
 
 @mate_api
 def flash_attn_with_kvcache(
-    q: torch.Tensor,
-    k_cache: torch.Tensor,
+    q: Optional[torch.Tensor],
+    k_cache: Optional[torch.Tensor],
     v_cache: torch.Tensor,
     k: Optional[torch.Tensor] = None,
     v: Optional[torch.Tensor] = None,
@@ -847,17 +847,20 @@ def flash_attn_with_kvcache(
     cp_world_size: int = 1,
     cp_rank: int = 0,
     cp_tot_seqused_k: Optional[torch.Tensor] = None,
+    only_qv: bool = False,
 ):
     r"""FlashAttention3 compatible API: forward with kv cache
 
     Parameters
     ----------
-    q : Tensor
+    q : Optional[Tensor]
         The query tensor with shape ``(batch_size, seqlen, nheads, headdim)`` if cu_seqlens_q is None,
-        or ``(total_q, nheads, headdim)`` if cu_seqlens_q is not None
-    k_cache : Tensor
+        or ``(total_q, nheads, headdim)`` if cu_seqlens_q is not None. May be ``None`` when
+        ``only_qv=True``.
+    k_cache : Optional[Tensor]
         The key cache tensor with shape ``(batch_size_cache, seqlen_cache, nheads_k, headdim)`` if there's no page_table,
-        or ``(num_blocks, page_block_size, nheads_k, headdim)`` if there's a page_table (i.e. paged KV cache)
+        or ``(num_blocks, page_block_size, nheads_k, headdim)`` if there's a page_table (i.e. paged KV cache).
+        May be ``None`` when ``only_qv=True``.
 
     v_cache : Tensor
         The value cache tensor with shape ``(batch_size_cache, seqlen_cache, nheads_k, headdim_v)`` if there's no page_table,
@@ -938,6 +941,8 @@ def flash_attn_with_kvcache(
         ``(batch_size + 1,)``, dtype ``int32``. Required when CP is enabled (``cp_world_size > 1``)
         so that each rank can correctly compute causal masking boundaries against the full
         key sequence. Ignored when ``cp_world_size == 1``.
+    only_qv: bool
+        Skip the QK score and use only the QV score.
 
     Returns
     -------
@@ -953,6 +958,24 @@ def flash_attn_with_kvcache(
           or ``(nheads, total_q)`` if cu_seqlens_q is not None
 
     """
+    if only_qv:
+        if qv is None:
+            raise ValueError("only_qv=True requires qv")
+        if isinstance(scheduler_metadata, tuple):
+            raise ValueError("only_qv=True does not support MLA ASM scheduler metadata")
+        if q is None:
+            q = torch.empty((*qv.shape[:-1], 64), dtype=qv.dtype, device=qv.device)
+        if k_cache is None:
+            k_cache = torch.empty(
+                (*v_cache.shape[:-1], 64),
+                dtype=v_cache.dtype,
+                device=v_cache.device,
+            )
+    else:
+        if q is None:
+            raise ValueError("q can only be None when only_qv=True")
+        if k_cache is None:
+            raise ValueError("k_cache can only be None when only_qv=True")
     assert k_cache.stride(-1) == 1, "k_cache must have contiguous last dimension"
     assert v_cache.stride(-1) == 1, "v_cache must have contiguous last dimension"
     if window_size is None:
@@ -960,9 +983,11 @@ def flash_attn_with_kvcache(
     if attention_chunk is None:
         attention_chunk = 0
     if softmax_scale is None:
-        softmax_scale = (q.shape[-1] + (qv.shape[-1] if qv is not None else 0)) ** (
-            -0.5
-        )
+        softmax_scale = (
+            qv.shape[-1]
+            if only_qv
+            else q.shape[-1] + (qv.shape[-1] if qv is not None else 0)
+        ) ** -0.5
     if cache_seqlens is not None and isinstance(cache_seqlens, int):
         cache_seqlens = torch.full(
             (k_cache.shape[0],), cache_seqlens, dtype=torch.int32, device=k_cache.device
@@ -1038,6 +1063,7 @@ def flash_attn_with_kvcache(
             cp_world_size=cp_world_size,
             cp_rank=cp_rank,
             cp_tot_seqused_k=cp_tot_seqused_k,
+            only_qv=only_qv,
         )
 
     return (out, softmax_lse, *rest) if return_softmax_lse else out
