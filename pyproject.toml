@@ -24,6 +24,7 @@ dependencies = [
     "click>=8.0.0",
     "jinja2",
     "packaging>=24",
+    "requests",
 ]
 
 [tool.setuptools.dynamic]
@@ -70,6 +71,7 @@ ignore = [
 [tool.setuptools.packages.find]
 where=["."]
 include=["mate*"]
+exclude=["mate-mubin*"]
 
 [tool.setuptools.package-data]
 "mate" = ["_build_meta.py"]

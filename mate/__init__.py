@@ -19,6 +19,7 @@ __version__ = _load_version()
 
 _LAZY_SUBMODULES = {
     "aot",
+    "artifacts",
     "api_logging",
     "deep_gemm",
     "flashmla",
@@ -59,6 +60,7 @@ _LAZY_ATTR_MODULES = {
 
 __all__ = [
     "aot",
+    "artifacts",
     "api_logging",
     "deep_gemm",
     "flash_attn_combine",

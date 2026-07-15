@@ -12,6 +12,19 @@ from mate.jit.gemm.deep_gemm.gemm import (
     get_deep_gemm_gemm_module,
 )
 from mate.jit.gemm_ops import get_gemm_ops_module
+from mate.jit.mubin.gemm import (
+    groupwise_gemm_8bit_fp8output_mubin,
+    m_grouped_contig_gemm_16bit_mubin,
+    m_grouped_contig_gemm_8bit_mubin,
+    masked_moe_gemm_16bit_mubin,
+    masked_moe_gemm_8bit_mubin,
+    masked_moe_gemm_w4a8_mubin,
+    ragged_k_moe_gemm_16bit_mubin,
+    ragged_k_moe_gemm_8bit_mubin,
+    ragged_moe_gemm_16bit_mubin,
+    ragged_moe_gemm_8bit_mubin,
+    ragged_moe_gemm_w4a8_mubin,
+)
 from mate.mate_runtime import resolve_num_mps
 from mate.utils import ceil_div
 
@@ -136,7 +149,7 @@ def ragged_m_moe_gemm_16bit(
                 resolve_num_mps(input_a.device, num_mp),
             )
         else:
-            _get_module().get_function("ragged_moe_gemm_16bit")(
+            ragged_moe_gemm_16bit_mubin(
                 input_a,
                 input_b,
                 ragged_tokens_info,
@@ -144,6 +157,7 @@ def ragged_m_moe_gemm_16bit(
                 False,
                 None,
                 alignment_m,
+                num_mp,
             )
     elif gemm_mode == "per_expert":
         if backend == "mutlass":
@@ -162,7 +176,7 @@ def ragged_m_moe_gemm_16bit(
                 resolve_num_mps(input_a.device, num_mp),
             )
         else:
-            _get_module().get_function("m_grouped_contig_gemm_16bit")(
+            m_grouped_contig_gemm_16bit_mubin(
                 input_a,
                 input_b,
                 ragged_tokens_info,
@@ -270,7 +284,7 @@ def masked_moe_gemm_16bit(
         )
         return out
 
-    res = _get_module().get_function("masked_moe_gemm_16bit")(
+    res = masked_moe_gemm_16bit_mubin(
         a,
         b,
         masked_tokens_info,
@@ -381,13 +395,14 @@ def ragged_m_moe_gemm_8bit(
                 resolve_num_mps(a_fp8.device, num_mp),
             )
         else:
-            _get_module().get_function("ragged_moe_gemm_8bit")(
+            ragged_moe_gemm_8bit_mubin(
                 input_a,
                 input_b,
                 ragged_tokens_info,
                 scale_granularity_mnk,
                 out,
                 alignment_m,
+                num_mp,
             )
     elif gemm_mode == "per_expert":
         if backend == "mutlass":
@@ -410,7 +425,7 @@ def ragged_m_moe_gemm_8bit(
                 resolve_num_mps(a_fp8.device, num_mp),
             )
         else:
-            _get_module().get_function("m_grouped_contig_gemm_8bit")(
+            m_grouped_contig_gemm_8bit_mubin(
                 input_a,
                 input_b,
                 ragged_tokens_info,
@@ -536,7 +551,7 @@ def masked_moe_gemm_8bit(
         )
         return out
 
-    res = _get_module().get_function("masked_moe_gemm_8bit")(
+    res = masked_moe_gemm_8bit_mubin(
         input_a,
         input_b,
         masked_tokens_info,
@@ -580,7 +595,7 @@ def ragged_moe_gemm_mixed_dtype(
         is selected by ``mixed_dtype``. For ``GemmMixedDType.S4FP8``, it should
         be of fp8 (e4m3/e5m2) type.
         **scale_tensor** shape and dtype are selected by ``a_quant_recipe``. For
-        ``a_quant_recipe=(1, -1)``, it has shape ``(total_tokens,)``.
+        ``a_quant_recipe=(1, -1)``, it has shape ``(total_tokens, 1)``.
     input_b : Tuple[Tensor, Tensor]
         Tuple containing (weight_tensor, scale_tensor) for input B.
         **weight_tensor** storage shape, dtype, and layout are selected by
@@ -643,11 +658,9 @@ def ragged_moe_gemm_mixed_dtype(
             f"b_quant_recipe={b_quant_recipe}, backend={backend} is not supported"
         )
 
-    packed_b, scale_b = input_b
-    _get_module().get_function("ragged_moe_gemm_mixed_dtype")(
+    ragged_moe_gemm_w4a8_mubin(
         input_a,
-        packed_b,
-        scale_b,
+        input_b,
         ragged_tokens_info,
         out,
         alignment_m,
@@ -691,7 +704,7 @@ def masked_moe_gemm_mixed_dtype(
         Its dtype is selected by ``mixed_dtype``. For ``GemmMixedDType.S4FP8``,
         it should be of fp8 (e4m3/e5m2) type.
         **scale_tensor** shape and dtype are selected by ``a_quant_recipe``. For
-        ``a_quant_recipe=(1, -1)``, it has shape ``(num_expert, max_tokens)``.
+        ``a_quant_recipe=(1, -1)``, it has shape ``(num_expert, max_tokens, 1)``.
     input_b : Tuple[Tensor, Tensor]
         Tuple containing (weight_tensor, scale_tensor) for input B.
         **weight_tensor** storage shape, dtype, and layout are selected by
@@ -779,11 +792,9 @@ def masked_moe_gemm_mixed_dtype(
             device=a.device,
         )
 
-    packed_b, scale_b = input_b
-    res = _get_module().get_function("masked_moe_gemm_mixed_dtype")(
+    res = masked_moe_gemm_w4a8_mubin(
         input_a,
-        packed_b,
-        scale_b,
+        input_b,
         masked_tokens_info,
         out,
         expect_tokens,
@@ -865,7 +876,7 @@ def ragged_k_moe_gemm_8bit(
         "k_grouped_contig_gemm_8bit only support TN layout"
     )
 
-    _get_module().get_function("k_grouped_contig_gemm_8bit")(
+    ragged_k_moe_gemm_8bit_mubin(
         input_a,
         input_b,
         ragged_tokens_info,
@@ -933,7 +944,7 @@ def ragged_k_moe_gemm_16bit(
         "k_grouped_contig_gemm_8bit only support TN layout"
     )
 
-    _get_module().get_function("k_grouped_contig_gemm_16bit")(
+    ragged_k_moe_gemm_16bit_mubin(
         input_a,
         input_b,
         ragged_tokens_info,
@@ -1258,7 +1269,7 @@ def gemm_fp8_nt_groupwise(
             raise ValueError("out must be contiguous at the last dimension")
 
     if output_scale is not None:
-        _get_module().get_function("groupwise_gemm_8bit_fp8output")(
+        groupwise_gemm_8bit_fp8output_mubin(
             (a, a_scale),
             (b, b_scale),
             scale_granularity_mnk,

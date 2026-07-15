@@ -22,6 +22,7 @@ builds:
           LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:/usr/local/musa/lib:/usr/local/musa/lib/stubs:$LD_LIBRARY_PATH
           MATE_MUSA_ARCH_LIST=3.1
           MAX_JOBS=16
+          MATE_MUBIN_REPOSITORY=sw-compute-mate-mubin-generic-local
         # No AOT for now.
         # compileCmd: "python -m mate.aot && python -m build --wheel --no-isolation"
         compileCmd: "python -m build --wheel --no-isolation"
@@ -57,6 +58,7 @@ tests:
           MATE_MUSA_ARCH_LIST=3.1
           MATE_PYTEST_SHARD_TOTAL=2
           MATE_PYTEST_SHARD_INDEX=0
+          MATE_MUBIN_REPOSITORY=sw-compute-mate-mubin-generic-local
         runCmd: "MATE_DRY_RUN=1 python -m pytest -n auto -v test_sparse_mla.py --max-worker-restart 0 && unset MATE_DRY_RUN && python -m pytest -v ."
         containerImage: "sh-harbor.mthreads.com/qa/ubuntu-22-04-mudnn-test-image:v2"
         cluster: "cdfarm"
@@ -86,6 +88,7 @@ tests:
           MATE_MUSA_ARCH_LIST=3.1
           MATE_PYTEST_SHARD_TOTAL=2
           MATE_PYTEST_SHARD_INDEX=1
+          MATE_MUBIN_REPOSITORY=sw-compute-mate-mubin-generic-local
         runCmd: "MATE_DRY_RUN=1 python -m pytest -n auto -v test_fmha.py --max-worker-restart 0 && unset MATE_DRY_RUN && python -m pytest -v ."
         containerImage: "sh-harbor.mthreads.com/qa/ubuntu-22-04-mudnn-test-image:v2"
         cluster: "cdfarm"

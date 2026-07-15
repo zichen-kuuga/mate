@@ -26,13 +26,13 @@ def _quantize_w4a8_a_per_channel(x: torch.Tensor, out_dtype: torch.dtype):
     fp8_amax = torch.tensor(
         torch.finfo(out_dtype).max, device=x.device, dtype=torch.float32
     )
-    abs_max = x.abs().amax(dim=-1).clamp(1e-4)
+    abs_max = x.abs().amax(dim=-1, keepdim=True).clamp(1e-4)
     scale = torch.pow(2.0, torch.ceil(torch.log2(abs_max / fp8_amax)))
-    return (x / (scale.unsqueeze(-1) + 1e-8)).to(out_dtype), scale.float()
+    return (x / (scale + 1e-8)).to(out_dtype), scale.float()
 
 
 def _dequant_w4a8_a_per_channel(x: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
-    return x.float() * scale.unsqueeze(-1)
+    return x.float() * scale
 
 
 def _make_w4a8_b_nk(num_expert: int, n: int, k: int, device):
@@ -121,15 +121,16 @@ def test_moe_gemm_mixed_dtype_apis_require_quant_recipes():
 def test_moe_gemm_mixed_dtype_apis_accept_quant_recipe_tuples(monkeypatch):
     calls = []
 
-    class FakeModule:
-        def get_function(self, name):
-            def _func(*args):
-                calls.append((name, args))
-                return (1, 2)
+    def fake_ragged(*args):
+        calls.append(("ragged_moe_gemm_w4a8_mubin", args))
+        return None
 
-            return _func
+    def fake_masked(*args):
+        calls.append(("masked_moe_gemm_w4a8_mubin", args))
+        return (1, 2)
 
-    monkeypatch.setattr(mate.gemm, "_get_module", lambda: FakeModule())
+    monkeypatch.setattr(mate.gemm, "ragged_moe_gemm_w4a8_mubin", fake_ragged)
+    monkeypatch.setattr(mate.gemm, "masked_moe_gemm_w4a8_mubin", fake_masked)
 
     input_a = (object(), object())
     input_b = (object(), object())
@@ -162,8 +163,8 @@ def test_moe_gemm_mixed_dtype_apis_accept_quant_recipe_tuples(monkeypatch):
         is out
     )
     assert [name for name, _ in calls] == [
-        "ragged_moe_gemm_mixed_dtype",
-        "masked_moe_gemm_mixed_dtype",
+        "ragged_moe_gemm_w4a8_mubin",
+        "masked_moe_gemm_w4a8_mubin",
     ]
     assert calls[0][1][-2:] == ((1, -1), (1, 128))
     assert calls[1][1][-2:] == ((1, -1), (1, 128))

@@ -3,7 +3,11 @@ import torch
 from typing import List, Optional, Union, Tuple
 
 from mate.api_logging import mate_api
+from mate.mate_runtime import get_physical_num_mps
+from mate.utils import ceil_div
 from .jit.flash_attention_ops import get_flash_attention_ops_module
+from .jit.mubin.flash_attention import flash_atten_varlen_asm_mubin
+from .jit.mubin.flash_mla import flash_mla_asm_mubin
 from .jit.mla_ops import get_mla_ops_module
 from .jit.attention.fmha import (
     _fmha_get_metadata as jit_fmha_get_metadata,
@@ -142,6 +146,72 @@ def _allocate_mla_decode_outputs(q: torch.Tensor, head_dim_v: int):
             device=q.device,
         )
     return out, softmax_lse
+
+
+_FLASH_MLA_METADATA_SIZE = 8
+
+
+def _prepare_mla_scheduler_metadata_from_workspace(
+    workspace: torch.Tensor,
+    is_inited: bool,
+    q_nope: torch.Tensor,
+    ckv: torch.Tensor,
+    seqlens_k: torch.Tensor,
+    cu_seqlens_q: Optional[torch.Tensor],
+    max_seqlen_q: Optional[int],
+):
+    if workspace.dim() != 1:
+        raise ValueError("MLA scheduler workspace must be 1D")
+    if workspace.dtype != torch.uint8:
+        raise ValueError("MLA scheduler workspace must have dtype torch.uint8")
+    if not workspace.is_contiguous():
+        raise ValueError("MLA scheduler workspace must be contiguous")
+    if workspace.device != q_nope.device:
+        raise ValueError("MLA scheduler workspace must be on the query device")
+    if cu_seqlens_q is not None and max_seqlen_q is None:
+        raise ValueError("max_seqlen_q must be provided when cu_seqlens_q is set")
+
+    seqlen_q = q_nope.shape[1] if cu_seqlens_q is None else max_seqlen_q
+    num_heads_q = q_nope.shape[-2]
+    num_heads_k = ckv.shape[-2] if ckv.dim() == 4 else 1
+    q_seq_per_hk = seqlen_q * num_heads_q // num_heads_k
+    num_mp_parts = max(
+        get_physical_num_mps(q_nope.device)
+        // num_heads_k
+        // ceil_div(q_seq_per_hk, 128),
+        1,
+    )
+    batch = seqlens_k.shape[0]
+    metadata_words = num_mp_parts * _FLASH_MLA_METADATA_SIZE
+    num_splits_words = batch + 1
+    needed_bytes = (metadata_words + num_splits_words) * 4
+    if workspace.numel() < needed_bytes:
+        raise ValueError("MLA scheduler workspace is too small")
+
+    workspace_i32 = workspace[:needed_bytes].view(torch.int32)
+    tile_scheduler_metadata = workspace_i32[:metadata_words].view(
+        num_mp_parts,
+        _FLASH_MLA_METADATA_SIZE,
+    )
+    num_splits = workspace_i32[metadata_words : metadata_words + num_splits_words]
+
+    if not is_inited:
+        _get_mla_ops().get_function("get_mla_decoding_metadata")(
+            seqlens_k,
+            q_seq_per_hk,
+            num_heads_k,
+            None,
+            False,
+            None,
+            tile_scheduler_metadata,
+            num_splits,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+    return tile_scheduler_metadata, num_splits
 
 
 def _prepare_mla_query_input(
@@ -489,7 +559,7 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
                     (batch, nr_heads, seq_q), dtype=torch.float32, device=q.device
                 )
 
-            _get_flash_attention_ops().get_function("flash_atten_varlen_asm")(
+            flash_atten_varlen_asm_mubin(
                 q,
                 k,
                 v,
@@ -1004,22 +1074,51 @@ def flash_attn_with_kvcache(
         mla_qv = _prepare_mla_query_input(mla_qv, require_seq_dense=require_seq_dense)
         mla_q = _prepare_mla_query_input(mla_q, require_seq_dense=require_seq_dense)
         out, softmax_lse = _allocate_mla_decode_outputs(mla_q, mla_qv.shape[-1])
-        _get_mla_ops().get_function("dispatch_mla_impl_for_fa_interface")(
-            mla_qv,
-            mla_q,
-            v_cache,
-            k_cache,
-            cache_seqlens,
-            page_table,
-            softmax_scale,
-            causal,
-            cu_seqlens_q,
-            max_seqlen_q,
-            out,
-            softmax_lse,
-            scheduler_metadata[0] if scheduler_metadata is not None else None,
-            scheduler_metadata[1] if scheduler_metadata is not None else False,
+        tile_scheduler_metadata, mla_num_splits = (
+            _prepare_mla_scheduler_metadata_from_workspace(
+                scheduler_metadata[0],
+                scheduler_metadata[1],
+                mla_qv,
+                v_cache,
+                cache_seqlens,
+                cu_seqlens_q,
+                max_seqlen_q,
+            )
         )
+        if use_flash_mla_asm:
+            flash_mla_asm_mubin(
+                mla_qv,
+                mla_q,
+                v_cache,
+                k_cache,
+                cache_seqlens,
+                page_table,
+                tile_scheduler_metadata,
+                mla_num_splits,
+                out,
+                softmax_lse,
+                softmax_scale,
+                causal,
+                cu_seqlens_q,
+                max_seqlen_q,
+            )
+        else:
+            _get_mla_ops().get_function("mla_with_kvcache")(
+                mla_qv,
+                mla_q,
+                v_cache,
+                k_cache,
+                cache_seqlens,
+                cu_seqlens_q,
+                max_seqlen_q,
+                page_table,
+                tile_scheduler_metadata,
+                mla_num_splits,
+                out,
+                softmax_lse,
+                softmax_scale,
+                causal,
+            )
         rest = []
     else:
         out, softmax_lse, *rest = jit_fmha_fwd(

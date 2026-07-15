@@ -80,9 +80,6 @@ from .mega_moe import (
 from .moe_fused_gate import gen_moe_fused_gate_aot as gen_moe_fused_gate_aot
 from .moe_fused_gate import gen_moe_fused_gate_spec as gen_moe_fused_gate_spec
 from .moe_fused_gate import get_moe_fused_gate_module as get_moe_fused_gate_module
-from .sage_attention import gen_sage_attention_aot as gen_sage_attention_aot
-from .sage_attention import gen_sage_attention_spec as gen_sage_attention_spec
-from .sage_attention import get_sage_attention_module as get_sage_attention_module
 
 __all__ = [
     "env",
@@ -135,9 +132,6 @@ __all__ = [
     "gen_moe_fused_gate_aot",
     "gen_moe_fused_gate_spec",
     "get_moe_fused_gate_module",
-    "gen_sage_attention_aot",
-    "gen_sage_attention_spec",
-    "get_sage_attention_module",
     "prewarm_modules",
     "temporary_max_jobs",
 ]
@@ -217,11 +211,6 @@ def prewarm_modules(
         from .moe_fused_gate import gen_moe_fused_gate_spec
 
         specs.append(gen_moe_fused_gate_spec())
-    if include_sage_attention:
-        from .sage_attention import gen_sage_attention_spec
-
-        specs.append(gen_sage_attention_spec())
-
     build_jit_specs(
         specs,
         jobs=jobs,
