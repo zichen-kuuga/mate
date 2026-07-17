@@ -49,8 +49,6 @@ For delivered packages, use the external MUSA wheel source.
 
 - Index:
   ``https://dl.mthreads.com/repo/api/pypi/pypi/simple``
-- Wheel root:
-  ``https://dl.mthreads.com/repo/repository/public-release-pypi/``
 
 Choose one configuration method:
 
@@ -78,17 +76,17 @@ One-off install
 
 Optional:
 
-Direct wheel URL
-   Use this when you need one exact wheel. The URL format is
-   ``<package>/<version>/<wheel-file>`` under ``public-release-pypi``.
+Pinned version install
+   Use this when you need one exact version.
 
    .. code-block:: bash
 
       python -m pip install \
-        https://dl.mthreads.com/repo/repository/public-release-pypi/<package>/<version>/<wheel-file>
+        <package>==<version> \
+        --index-url https://dl.mthreads.com/repo/api/pypi/pypi/simple
 
    Keep one ``index-url`` configured for dependency resolution, or add
-   ``--no-deps`` if dependencies are already installed.
+      ``--no-deps`` if dependencies are already installed.
 
 Check available versions
    .. code-block:: bash
