@@ -808,6 +808,22 @@ def test_kda_fused_varlen_int32_cu_seqlens_matches_reference() -> None:
     )
 
 
+def test_kda_fused_varlen_single_sequence_four_chunks_matches_reference() -> None:
+    _test_kda_kernel(
+        dtype_name="bfloat16",
+        seq_lens=[128],
+        num_qk_heads=2,
+        num_v_heads=2,
+        use_initial_state=True,
+        state_dtype_name="float32",
+        varlen=True,
+        cu_seqlens_dtype=torch.int32,
+        seed=_resolve_seed(106),
+        lower_bound=-5.0,
+        use_qk_l2norm_in_kernel=True,
+    )
+
+
 @pytest.mark.parametrize("dtype_name", ["bfloat16"])
 @pytest.mark.parametrize(
     "use_qk_l2norm_in_kernel",

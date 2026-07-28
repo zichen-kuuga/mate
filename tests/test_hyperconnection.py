@@ -109,7 +109,7 @@ def _make_mhc_inputs(
 @pytest.mark.parametrize("num_splits", [None, 16])
 def test_hc_prenorm_gemm(m: int, n: int, k: int, num_splits: int | None) -> None:
     # Needs TF32 precision for PyTorch GEMMs
-    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.musa.matmul.allow_tf32 = True
     torch.backends.mudnn.allow_tf32 = True
     a = torch.randn((m, k), dtype=torch.bfloat16, device="musa")
     b = torch.randn((n, k), dtype=torch.float32, device="musa")
@@ -133,7 +133,7 @@ def test_hc_prenorm_gemm(m: int, n: int, k: int, num_splits: int | None) -> None
     diff_s = calc_diff(final_s, ref_s)
     diff = max(diff_d, diff_s)
 
-    assert diff < 1e-8, (
+    assert diff < 1e-7, (
         f"FAILED m={m}, n={n}, k={k}, num_splits={num_splits}: "
         f"diff_d={diff_d:.2e}, diff_s={diff_s:.2e}"
     )
@@ -147,7 +147,7 @@ def test_mhc_pre_deepgemm_tilelang_matches_torch_reference(
     split_k: int,
 ) -> None:
     pytest.importorskip("tilelang")
-    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.musa.matmul.allow_tf32 = True
     torch.backends.mudnn.allow_tf32 = True
 
     residual, hc_fn, hc_scale, hc_base = _make_mhc_inputs(

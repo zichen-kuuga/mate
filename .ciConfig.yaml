@@ -11,7 +11,8 @@ builds:
         mcclPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/mccl.PH1.tar.gz"
         muAlgPackageUrl: "https://sh-moss.mthreads.com/sw-build/computeQA/cuda_compatible/newest/master/muAlg.tar"
         muThrustPackageUrl: "https://sh-moss.mthreads.com/sw-build/computeQA/cuda_compatible/newest/master/muThrust.tar"
-        torchMusaPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/ai_framework/s5000/torch_musa_PH1.tar.gz"
+        torchPackageUrl: "https://oss.mthreads.com/release-ci/computeQA/cuda_compatible/CI/sw-release/musa/external/5.1.0/deb/AI-Frameworks/torch-2.9.1-cp310-cp310-linux_x86_64.whl"
+        torchMusaPackageUrl: "https://oss.mthreads.com/release-ci/computeQA/cuda_compatible/CI/sw-release/musa/external/5.1.0/deb/AI-Frameworks/torch_musa-2.9.1-cp310-cp310-linux_x86_64.whl"
         # tilelangMusaPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/ai_framework/s5000/tilelang_musa.tar.gz"
         tilelangMusaPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/release_musa_5.2.0/2026-06-30/tilelang_musa_0.1.8.tar.gz"
         tvmPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/release_musa_4.3.0/2026-04-10/others/tvm.tar.gz"
@@ -46,7 +47,8 @@ tests:
         mcclPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/mccl.PH1.tar.gz"
         muAlgPackageUrl: "https://sh-moss.mthreads.com/sw-build/computeQA/cuda_compatible/newest/master/muAlg.tar"
         muThrustPackageUrl: "https://sh-moss.mthreads.com/sw-build/computeQA/cuda_compatible/newest/master/muThrust.tar"
-        torchMusaPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/ai_framework/s5000/torch_musa_PH1.tar.gz"
+        torchPackageUrl: "https://oss.mthreads.com/release-ci/computeQA/cuda_compatible/CI/sw-release/musa/external/5.1.0/deb/AI-Frameworks/torch-2.9.1-cp310-cp310-linux_x86_64.whl"
+        torchMusaPackageUrl: "https://oss.mthreads.com/release-ci/computeQA/cuda_compatible/CI/sw-release/musa/external/5.1.0/deb/AI-Frameworks/torch_musa-2.9.1-cp310-cp310-linux_x86_64.whl"
         # tilelangMusaPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/ai_framework/s5000/tilelang_musa.tar.gz"
         tilelangMusaPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/release_musa_5.2.0/2026-06-30/tilelang_musa_0.1.8.tar.gz"
         tvmPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/release_musa_4.3.0/2026-04-10/others/tvm.tar.gz"
@@ -59,6 +61,7 @@ tests:
           MATE_PYTEST_SHARD_TOTAL=2
           MATE_PYTEST_SHARD_INDEX=0
           MATE_MUBIN_REPOSITORY=sw-compute-mate-mubin-generic-local
+          TORCH_ALLOW_TF32_MUBLAS_OVERRIDE=1
         runCmd: "MATE_DRY_RUN=1 python -m pytest -n auto -v test_sparse_mla.py --max-worker-restart 0 && unset MATE_DRY_RUN && python -m pytest -v ."
         containerImage: "sh-harbor.mthreads.com/qa/ubuntu-22-04-mudnn-test-image:v2"
         cluster: "cdfarm"
@@ -76,7 +79,8 @@ tests:
         mcclPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/mccl.PH1.tar.gz"
         muAlgPackageUrl: "https://sh-moss.mthreads.com/sw-build/computeQA/cuda_compatible/newest/master/muAlg.tar"
         muThrustPackageUrl: "https://sh-moss.mthreads.com/sw-build/computeQA/cuda_compatible/newest/master/muThrust.tar"
-        torchMusaPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/ai_framework/s5000/torch_musa_PH1.tar.gz"
+        torchPackageUrl: "https://oss.mthreads.com/release-ci/computeQA/cuda_compatible/CI/sw-release/musa/external/5.1.0/deb/AI-Frameworks/torch-2.9.1-cp310-cp310-linux_x86_64.whl"
+        torchMusaPackageUrl: "https://oss.mthreads.com/release-ci/computeQA/cuda_compatible/CI/sw-release/musa/external/5.1.0/deb/AI-Frameworks/torch_musa-2.9.1-cp310-cp310-linux_x86_64.whl"
         # tilelangMusaPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/ai_framework/s5000/tilelang_musa.tar.gz"
         tilelangMusaPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/release_musa_5.2.0/2026-06-30/tilelang_musa_0.1.8.tar.gz"
         tvmPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/release_musa_4.3.0/2026-04-10/others/tvm.tar.gz"
