@@ -38,22 +38,12 @@ __global__ void __launch_bounds__(NUM_THREADS, 1) mpxx_mla_combine_kernel(const 
     q_seq_start = *(params.seqlens_q_ptr + batch_idx);
     q_seq_end   = *(params.seqlens_q_ptr + batch_idx + 1);
   }
-  const int num_q_seqs           = (q_seq_end - q_seq_start) * params.h_r * params.h_k;
-  const int num_cur_valid_q_seqs = min(BLOCK_SIZE_M, num_q_seqs - m_block_idx * BLOCK_SIZE_M);
+  const int num_cur_q_seqs       = (q_seq_end - q_seq_start) * params.h_r;
+  const int num_cur_block_q_seqs = min(BLOCK_SIZE_M, max_num_q_seqs - m_block_idx * BLOCK_SIZE_M);
   Tensor gLseAccum = make_tensor(make_gmem_ptr((float*)params.softmax_lseaccum_ptr + start_split_idx * max_num_q_seqs +
                                                m_block_idx * BLOCK_SIZE_M),
                                  Shape<Int<MAX_SPLITS>, Int<BLOCK_SIZE_M>>{},
                                  make_stride(max_num_q_seqs, _1{}));
-  // BHQ
-  int glse_offset = batch_idx * max_num_q_seqs;
-  if constexpr (is_varlen_q) {
-    // HQ'
-    glse_offset = q_seq_start * params.h_r;
-  }
-  Tensor gLse = make_tensor(make_gmem_ptr((float*)params.softmax_lse_ptr + glse_offset + m_block_idx * BLOCK_SIZE_M),
-                            Shape<Int<BLOCK_SIZE_M>>{},
-                            Stride<_1>{});
-
   extern __shared__ float __attribute__((aligned(256))) smem_buf[];
 
   Tensor sLseScale = make_tensor(
@@ -64,14 +54,23 @@ __global__ void __launch_bounds__(NUM_THREADS, 1) mpxx_mla_combine_kernel(const 
   {
 #pragma unroll 4
     for (int elem_idx = threadIdx.x; elem_idx < my_num_splits * BLOCK_SIZE_M; elem_idx += NUM_THREADS) {
-      int split_idx                 = elem_idx / BLOCK_SIZE_M;
-      int seq_idx                   = elem_idx % BLOCK_SIZE_M;
-      sLseScale(seq_idx, split_idx) = seq_idx < num_cur_valid_q_seqs ? gLseAccum(split_idx, seq_idx) : -INFINITY;
+      int  split_idx                = elem_idx / BLOCK_SIZE_M;
+      int  seq_idx                  = elem_idx % BLOCK_SIZE_M;
+      int  packed_q_idx             = m_block_idx * BLOCK_SIZE_M + seq_idx;
+      int  row_in_hk                = packed_q_idx % params.max_q_seq_per_hk;
+      bool is_valid_q               = seq_idx < num_cur_block_q_seqs && row_in_hk < num_cur_q_seqs;
+      sLseScale(seq_idx, split_idx) = is_valid_q ? gLseAccum(split_idx, seq_idx) : -INFINITY;
     }
     __syncthreads();
   }
 
-  if (warp_idx >= num_cur_valid_q_seqs) return;
+  const int packed_q_idx = m_block_idx * BLOCK_SIZE_M + warp_idx;
+  const int k_head_idx   = packed_q_idx / params.max_q_seq_per_hk;
+  const int row_in_hk    = packed_q_idx % params.max_q_seq_per_hk;
+  if (warp_idx >= num_cur_block_q_seqs || row_in_hk >= num_cur_q_seqs) return;
+  const int q_idx      = row_in_hk / params.h_r;
+  const int q_head_idx = k_head_idx * params.h_r + row_in_hk % params.h_r;
+  const int out_q_idx  = is_varlen_q ? q_seq_start + q_idx : q_idx;
 
   // Warp #i gathers LseAccum for seq #i
   {
@@ -98,21 +97,11 @@ __global__ void __launch_bounds__(NUM_THREADS, 1) mpxx_mla_combine_kernel(const 
     for (int offset = 16; offset >= 1; offset /= 2) sum_lse = sum_lse + __shfl_xor_sync(uint32_t(-1), sum_lse, offset);
 
     float global_lse = (sum_lse == 0.f || sum_lse != sum_lse) ? INFINITY : logf(sum_lse) + max_lse;
-    if constexpr (is_varlen_q) {
-      // B H Q
-      // H, TOTAL_Q
-      // m_block_idx --> max_q_per_hk
-      int    cur_lse_idx   = q_seq_start * params.h_r + m_block_idx * BLOCK_SIZE_M + warp_idx;
-      float* out_lse       = (float*)params.softmax_lse_ptr;
-      int    cur_lse_q_idx = (m_block_idx * BLOCK_SIZE_M + warp_idx) / params.h_r;
-      int    cur_lse_h_idx = (m_block_idx * BLOCK_SIZE_M + warp_idx) % params.h_r;
-
-      bool is_valid_q = q_seq_start + cur_lse_q_idx < q_seq_end;
-      if (is_valid_q && lane_idx == 0) {
-        out_lse[cur_lse_h_idx * params.total_q + q_seq_start + cur_lse_q_idx] = global_lse;
-      }
-    } else {
-      if (lane_idx == 0) gLse(warp_idx) = global_lse;
+    if (lane_idx == 0) {
+      float* out_lse = reinterpret_cast<float*>(params.softmax_lse_ptr);
+      out_lse[static_cast<int64_t>(batch_idx) * (is_varlen_q ? 0 : params.h_k * params.h_r * params.lse_head_stride) +
+              static_cast<int64_t>(out_q_idx) * params.lse_row_stride +
+              static_cast<int64_t>(q_head_idx) * params.lse_head_stride] = global_lse;
     }
 
     MUTLASS_PRAGMA_UNROLL
@@ -149,18 +138,9 @@ __global__ void __launch_bounds__(NUM_THREADS, 1) mpxx_mla_combine_kernel(const 
       }
     }
 
-    const int q_seq_idx = m_block_idx * BLOCK_SIZE_M + warp_idx;
-
-    if constexpr (is_varlen_q) {
-      if (q_seq_idx >= q_seq_end * params.h_r) return;  // TODO: if hr != 128
-    }
-    const int k_head_idx = q_seq_idx / params.max_q_seq_per_hk;
-    int       o_offset   = batch_idx * params.o_batch_stride + k_head_idx * params.o_head_stride +
-                   (q_seq_idx % params.max_q_seq_per_hk) * params.o_row_stride;
-    if constexpr (is_varlen_q) {
-      // TOTAL_Q, H, D
-      o_offset = ((q_seq_start * params.h_r + q_seq_idx)) * params.o_row_stride;
-    }
+    int64_t o_offset = static_cast<int64_t>(batch_idx) * params.o_batch_stride +
+                       static_cast<int64_t>(out_q_idx) * params.o_row_stride +
+                       static_cast<int64_t>(q_head_idx) * params.o_head_stride;
 
     auto o_ptr_local = reinterpret_cast<ElementT*>(params.o_ptr) + o_offset;
 

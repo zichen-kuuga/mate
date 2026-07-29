@@ -4,7 +4,7 @@ from typing import Optional, Tuple
 import torch
 
 from mate.api_logging import mate_api
-from mate.jit.mla_ops import get_mla_ops_module
+from mate.jit.mla_ops import get_mla_metadata_module, get_mla_ops_module
 from mate.jit.mubin.flash_mla import flash_mla_asm_mubin
 from mate.jit.runtime import ffi_to_torch
 from .sparse_mla.flashmla_sparse import (
@@ -18,8 +18,8 @@ from .execution_context import raise_complete_if_dry_run
 
 
 @functools.cache
-def _get_module():
-    return get_mla_ops_module()
+def _get_module(num_heads_q: int, num_heads_k: int):
+    return get_mla_ops_module(num_heads_q, num_heads_k)
 
 
 def _allocate_flashmla_outputs(
@@ -31,22 +31,17 @@ def _allocate_flashmla_outputs(
         device=q.device,
     )
     softmax_lse = torch.empty(
-        q.shape[:-1],
+        (q.shape[0], q.shape[2], q.shape[1]),
         dtype=torch.float32,
         device=q.device,
     )
     return out, softmax_lse
 
 
-def _prepare_mla_query_input(
-    x: torch.Tensor, *, require_seq_dense: bool
-) -> torch.Tensor:
+def _prepare_mla_query_input(x: torch.Tensor) -> torch.Tensor:
     # Keep Python-side materialization aligned with the actual FFI layout contract.
     if x.stride(-1) != 1:
         return x.contiguous()
-    if require_seq_dense and x.dim() == 4:
-        if x.stride(1) != x.shape[-2] * x.stride(2):
-            return x.contiguous()
     return x
 
 
@@ -96,7 +91,7 @@ def get_mla_metadata(
         * tile_scheduler_metadata, shape ``(num_sm_parts, TileSchedulerMetaDataSize)``
         * num_splits, shape ``(batch_size + 1)``
     """
-    func = _get_module().get_function("get_mla_decoding_metadata")
+    func = get_mla_metadata_module().get_function("get_mla_decoding_metadata")
 
     raise_complete_if_dry_run()
 
@@ -320,15 +315,17 @@ def flash_mla_with_kvcache(
 
     assert head_dim_v == 512
 
+    num_heads_k = k_cache.shape[-2]
+    assert q.shape[-2] % num_heads_k == 0
+
     q_nope = q[:, :, :, :head_dim_v]
     q_pe = q[:, :, :, head_dim_v:]
-    should_run_with_asm = q.shape[-2] == 128
+    should_run_with_asm = False
 
-    q_nope = _prepare_mla_query_input(q_nope, require_seq_dense=not should_run_with_asm)
-    q_pe = _prepare_mla_query_input(q_pe, require_seq_dense=not should_run_with_asm)
+    q_nope = _prepare_mla_query_input(q_nope)
+    q_pe = _prepare_mla_query_input(q_pe)
 
     out, softmax_lse = _allocate_flashmla_outputs(q, head_dim_v)
-
     if should_run_with_asm:
         raise_complete_if_dry_run()
         flash_mla_asm_mubin(
@@ -348,7 +345,7 @@ def flash_mla_with_kvcache(
             None,
         )
     else:
-        func = _get_module().get_function("mla_with_kvcache")
+        func = _get_module(q.shape[-2], num_heads_k).get_function("mla_with_kvcache")
         raise_complete_if_dry_run()
         func(
             q_nope,

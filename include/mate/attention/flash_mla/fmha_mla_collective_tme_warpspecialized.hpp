@@ -1,6 +1,10 @@
 #pragma once
 
 #include "../../common/mma_mp31_sqmma.hpp"
+#include "../fmha/utils.hpp"
+
+// pack_gqa.hpp uses layout_acc_mn() in template definitions.
+#include "../fmha/pack_gqa.hpp"
 #include "collective/fmha_collective_load.hpp"
 #include "collective/fmha_collective_softmax.hpp"
 #include "collective/fmha_common.hpp"
@@ -23,6 +27,7 @@ template <class Element_,
           class StrideC_,
           class Fusion_,
           bool VarlenQ_,
+          int  HeadRatio_,
           class... Options>
 struct FmhaMlaMainloopTmeWarpSpecialized {
   using Element            = Element_;
@@ -32,8 +37,15 @@ struct FmhaMlaMainloopTmeWarpSpecialized {
   using StrideQ   = StrideQ_;
   using StrideC   = StrideC_;
 
-  using Fusion                                 = Fusion_;
-  static constexpr bool VarlenQ                = VarlenQ_;
+  using Fusion                        = Fusion_;
+  static constexpr bool VarlenQ       = VarlenQ_;
+  static constexpr int  HeadRatio     = HeadRatio_;
+  static constexpr int  TileM         = get<0>(TileShape{});
+  static constexpr bool IsPackGQA     = HeadRatio != 1;
+  static constexpr int  TileHeadRatio = std::min(HeadRatio, TileM);
+  static constexpr bool UsePackGQATMELoad =
+      IsPackGQA && mutlass::is_pow2<TileHeadRatio>::value && TileM % TileHeadRatio == 0;
+  static constexpr bool UseTMELoadQ            = !IsPackGQA || UsePackGQATMELoad;
   static constexpr int  NumLoadWarpSquads      = 1;
   static constexpr int  NumQKMmaWarpSquads     = 4;
   static constexpr int  NumPVMmaWarpSquads     = 4;
@@ -124,10 +136,40 @@ struct FmhaMlaMainloopTmeWarpSpecialized {
   using SmemLayoutQRopeFull = decltype(tile_to_shape(typename CollectiveMmaQKRope::SmemLayoutAtomA{},
                                                      Shape<tuple_element_t<0, TileShape>, TileShapeR, Int<1>>{}));
 
+  using TileMPack   = Shape<Int<TileHeadRatio>, Int<TileM / TileHeadRatio>>;
+  using LayoutMPack = decltype(make_layout(TileMPack{}));
+
+  using ShapeQ         = decltype(make_shape(int{}, int{}, make_shape(int{}, int{})));
+  using ShapeQPacked_  = decltype(make_shape(make_shape(int{}, int{}), int{}, int{}, int{}));
+  using StrideQPacked_ = decltype(make_stride(make_stride(get<0>(get<2>(StrideQ{})), get<0>(StrideQ{})),
+                                              _1{},
+                                              get<0>(get<2>(StrideQ{})) * HeadRatio,
+                                              get<1>(get<2>(StrideQ{}))));
+  using ShapeQPacked   = std::conditional_t<!IsPackGQA, ShapeQ, ShapeQPacked_>;
+  using StrideQPacked  = std::conditional_t<!IsPackGQA, StrideQ, StrideQPacked_>;
+
+  using SmemLayoutTMELoadQLatentPacked =
+      decltype(composition(SmemLayoutQLatentFull{}, make_tile(LayoutMPack{}, Underscore{}, Underscore{})));
+  using SmemLayoutTMELoadQRopePacked =
+      decltype(composition(SmemLayoutQRopeFull{}, make_tile(LayoutMPack{}, Underscore{}, Underscore{})));
+  using SmemLayoutTMELoadQLatent =
+      std::conditional_t<!IsPackGQA, SmemLayoutQLatentFull, SmemLayoutTMELoadQLatentPacked>;
+  using SmemLayoutTMELoadQRope = std::conditional_t<!IsPackGQA, SmemLayoutQRopeFull, SmemLayoutTMELoadQRopePacked>;
+
+  using TileShapeTMELoadQLatent =
+      std::conditional_t<!IsPackGQA, Shape<Int<TileM>, TileShapeSplit>, Shape<TileMPack, TileShapeSplit>>;
+  using TileShapeTMELoadQRope =
+      std::conditional_t<!IsPackGQA, Shape<Int<TileM>, TileShapeR>, Shape<TileMPack, TileShapeR>>;
+
   using SmemLayoutQLatent = decltype(composition(
       SmemLayoutQLatentFull{}, Tile<Layout<Shape<TileQPerConsumer, Int<NumQKMmaWarpSquads>>>, X, X>{}));
   using SmemLayoutQRope   = decltype(composition(SmemLayoutQRopeFull{},
                                                Tile<Layout<Shape<TileQPerConsumer, Int<NumQKMmaWarpSquads>>>, X, X>{}));
+
+  using PackGQALatentManager =
+      ::mate::attention::fmha::PackGQAManager<Element, HeadRatio, get<0>(TileShape{}), TileShapeL{}, NumThreadsPerWarp>;
+  using PackGQARopeManager =
+      ::mate::attention::fmha::PackGQAManager<Element, HeadRatio, get<0>(TileShape{}), TileShapeR{}, NumThreadsPerWarp>;
 
   using SmemLayoutKC = decltype(unstageSmemLayout(typename CollectiveMmaQKLatent::SmemLayoutB{}, Int<KCStages>{}));
   using SmemLayoutVC = decltype(unstageSmemLayout(typename CollectiveMmaPV::SmemLayoutB{}, Int<KCStages>{}));
@@ -170,15 +212,19 @@ struct FmhaMlaMainloopTmeWarpSpecialized {
   static_assert(is_same_v<PermuteTile, typename TmeLoadKRopeBuilder::PermuteTile>);
   using TmeTileShapeKRope = typename TmeLoadKRopeBuilder::TmeTileShapeKD;
 
-  using TME_Q_LATENT = decltype(make_tme_copy(
-      MP31_TME_LOAD{},
-      make_tensor(make_gmem_ptr(static_cast<Element const*>(nullptr)), repeat_like(StrideQ{}, int32_t(0)), StrideQ{}),
-      take<0, 2>(SmemLayoutQLatentFull{})));
+  using TME_Q_LATENT = decltype(make_tme_copy(MP31_TME_LOAD{},
+                                              make_tensor(make_gmem_ptr(static_cast<Element const*>(nullptr)),
+                                                          repeat_like(StrideQPacked{}, int32_t(0)),
+                                                          StrideQPacked{}),
+                                              take<0, 2>(SmemLayoutTMELoadQLatent{}),
+                                              TileShapeTMELoadQLatent{}));
 
-  using TME_Q_ROPE = decltype(make_tme_copy(
-      MP31_TME_LOAD{},
-      make_tensor(make_gmem_ptr(static_cast<Element const*>(nullptr)), repeat_like(StrideQ{}, int32_t(0)), StrideQ{}),
-      take<0, 2>(SmemLayoutQRopeFull{})));
+  using TME_Q_ROPE = decltype(make_tme_copy(MP31_TME_LOAD{},
+                                            make_tensor(make_gmem_ptr(static_cast<Element const*>(nullptr)),
+                                                        repeat_like(StrideQPacked{}, int32_t(0)),
+                                                        StrideQPacked{}),
+                                            take<0, 2>(SmemLayoutTMELoadQRope{}),
+                                            TileShapeTMELoadQRope{}));
 
   using TME_C      = typename TmeLoadKCBuilder::TME_K;
   using TME_K_ROPE = typename TmeLoadKRopeBuilder::TME_K;
@@ -226,6 +272,7 @@ struct FmhaMlaMainloopTmeWarpSpecialized {
     int const*      ptr_page_table = nullptr;
     StridePageTable stride_page_table;
     int const*      ptr_seqlen = nullptr;
+    int             num_heads_k;
 
     float const sm_scale;
 
@@ -237,6 +284,13 @@ struct FmhaMlaMainloopTmeWarpSpecialized {
     TME_Q_LATENT tme_Q_latent;
     TME_Q_ROPE   tme_Q_rope;
 
+    Element const* ptr_Q_latent;
+    ShapeQPacked   shape_Q_latent_packed;
+    StrideQPacked  stride_Q_latent_packed;
+    Element const* ptr_Q_rope;
+    ShapeQPacked   shape_Q_rope_packed;
+    StrideQPacked  stride_Q_rope_packed;
+
     TME_C      tme_C_latent;
     TME_K_ROPE tme_K_rope;
 
@@ -245,6 +299,7 @@ struct FmhaMlaMainloopTmeWarpSpecialized {
     int const*      ptr_page_table = nullptr;
     StridePageTable stride_page_table;
     int const*      ptr_seqlen = nullptr;
+    int             num_heads_k;
 
     float const sm_scale;
     float const sm_scale_log2;
@@ -252,6 +307,8 @@ struct FmhaMlaMainloopTmeWarpSpecialized {
     typename Fusion::Params fusion;
     int64_t const*          ptr_cu_seqlens_q;
 
+    RobustDescriptor desc_Q;
+    RobustDescriptor desc_Qv;
     RobustDescriptor desc_pt;
   };
 
@@ -274,57 +331,92 @@ struct FmhaMlaMainloopTmeWarpSpecialized {
 
     auto problem_q_latent = [&] {
       if constexpr (!VarlenQ) {
-        return make_shape(Q * H, L, make_shape(1, B));
+        return make_shape(Q, L, make_shape(H * args.num_heads_k, B));
       } else {
-        return make_shape(TotalQ * H, L, make_shape(1, 1));
+        return make_shape(TotalQ, L, make_shape(H * args.num_heads_k, 1));
       }
     }();
+    auto shape_q_latent_packed_ =
+        make_shape(make_shape(HeadRatio, VarlenQ ? TotalQ : Q), L, args.num_heads_k, VarlenQ ? 1 : B);
+    auto shape_q_latent_packed = mute::conditional_return<!IsPackGQA>(problem_q_latent, shape_q_latent_packed_);
+    auto stride_q_latent_packed_ =
+        make_stride(make_stride(get<0>(get<2>(args.stride_Q_latent)), get<0>(args.stride_Q_latent)),
+                    _1{},
+                    get<0>(get<2>(args.stride_Q_latent)) * HeadRatio,
+                    get<1>(get<2>(args.stride_Q_latent)));
+    auto stride_q_latent_packed = mute::conditional_return<!IsPackGQA>(args.stride_Q_latent, stride_q_latent_packed_);
     auto tme_q_latent =
         make_tme_copy(MP31_TME_LOAD{},
-                      make_tensor(make_gmem_ptr(args.ptr_Q_latent), problem_q_latent, args.stride_Q_latent),
-                      take<0, 2>(SmemLayoutQLatentFull{}));
+                      make_tensor(make_gmem_ptr(args.ptr_Q_latent), shape_q_latent_packed, stride_q_latent_packed),
+                      take<0, 2>(SmemLayoutTMELoadQLatent{}),
+                      TileShapeTMELoadQLatent{});
 
     auto problem_q_rope = [&] {
       if constexpr (!VarlenQ) {
-        return make_shape(Q * H, R, make_shape(1, B));
+        return make_shape(Q, R, make_shape(H * args.num_heads_k, B));
       } else {
-        return make_shape(TotalQ * H, R, make_shape(1, 1));
+        return make_shape(TotalQ, R, make_shape(H * args.num_heads_k, 1));
       }
     }();
-    auto tme_q_rope = make_tme_copy(MP31_TME_LOAD{},
-                                    make_tensor(make_gmem_ptr(args.ptr_Q_rope), problem_q_rope, args.stride_Q_rope),
-                                    take<0, 2>(SmemLayoutQRopeFull{}));
+    auto shape_q_rope_packed_ =
+        make_shape(make_shape(HeadRatio, VarlenQ ? TotalQ : Q), R, args.num_heads_k, VarlenQ ? 1 : B);
+    auto shape_q_rope_packed = mute::conditional_return<!IsPackGQA>(problem_q_rope, shape_q_rope_packed_);
+    auto stride_q_rope_packed_ =
+        make_stride(make_stride(get<0>(get<2>(args.stride_Q_rope)), get<0>(args.stride_Q_rope)),
+                    _1{},
+                    get<0>(get<2>(args.stride_Q_rope)) * HeadRatio,
+                    get<1>(get<2>(args.stride_Q_rope)));
+    auto stride_q_rope_packed = mute::conditional_return<!IsPackGQA>(args.stride_Q_rope, stride_q_rope_packed_);
+    auto tme_q_rope =
+        make_tme_copy(MP31_TME_LOAD{},
+                      make_tensor(make_gmem_ptr(args.ptr_Q_rope), shape_q_rope_packed, stride_q_rope_packed),
+                      take<0, 2>(SmemLayoutTMELoadQRope{}),
+                      TileShapeTMELoadQRope{});
 
-    auto tme_c_latent_paged = TmeLoadKCBuilder::make_tme_copy(
-        make_tensor(args.ptr_C_latent, make_shape(PageSize, L, make_shape(1, PageCount)), args.stride_C_latent));
+    auto tme_c_latent_paged = TmeLoadKCBuilder::make_tme_copy(make_tensor(
+        args.ptr_C_latent, make_shape(PageSize, L, make_shape(args.num_heads_k, PageCount)), args.stride_C_latent));
 
-    auto tme_k_rope_paged = TmeLoadKRopeBuilder::make_tme_copy(
-        make_tensor(args.ptr_K_rope, make_shape(PageSize, R, make_shape(1, PageCount)), args.stride_K_rope));
+    auto tme_k_rope_paged = TmeLoadKRopeBuilder::make_tme_copy(make_tensor(
+        args.ptr_K_rope, make_shape(PageSize, R, make_shape(args.num_heads_k, PageCount)), args.stride_K_rope));
 
-    auto params_pv_latent_paged =
-        CollectiveMmaPV::to_underlying_arguments(make_shape(Q * H, L, PageSize, make_shape(1, PageCount)),
-                                                 typename CollectiveMmaPV::Arguments{
-                                                     args.ptr_Q_latent,
-                                                     args.stride_C_latent,
-                                                     args.ptr_C_latent,
-                                                     select<1, 0, 2>(args.stride_C_latent),
-                                                 },
-                                                 nullptr);
+    auto params_pv_latent_paged = CollectiveMmaPV::to_underlying_arguments(
+        make_shape(Q * H, L, PageSize, make_shape(args.num_heads_k, PageCount)),
+        typename CollectiveMmaPV::Arguments{
+            args.ptr_Q_latent,
+            args.stride_C_latent,
+            args.ptr_C_latent,
+            select<1, 0, 2>(args.stride_C_latent),
+        },
+        nullptr);
+
+    auto q_cosize = [&](auto shape, auto stride) { return Q == 0 ? 0 : cosize(make_layout(shape, stride)); };
+    RobustDescriptor desc_Q =
+        make_robust_desc(args.ptr_Q_latent, q_cosize(shape_q_latent_packed, stride_q_latent_packed));
+    RobustDescriptor desc_Qv = make_robust_desc(args.ptr_Q_rope, q_cosize(shape_q_rope_packed, stride_q_rope_packed));
 
     RobustDescriptor desc_pt = make_robust_desc(args.ptr_page_table, B * get<0>(args.stride_page_table));
 
     return {tme_q_latent,
             tme_q_rope,
+            args.ptr_Q_latent,
+            shape_q_latent_packed,
+            stride_q_latent_packed,
+            args.ptr_Q_rope,
+            shape_q_rope_packed,
+            stride_q_rope_packed,
             tme_c_latent_paged,
             tme_k_rope_paged,
             params_pv_latent_paged.tme_load_b,
             args.ptr_page_table,
             args.stride_page_table,
             args.ptr_seqlen,
+            args.num_heads_k,
             args.sm_scale,
             args.sm_scale * log2e,
             args.fusion,
             args.ptr_cu_seqlens_q,
+            desc_Q,
+            desc_Qv,
             desc_pt};
   }
 
@@ -365,49 +457,77 @@ struct FmhaMlaMainloopTmeWarpSpecialized {
       // int cur_seqlen = params.ptr_seqlen[get<1>(blk_coord)];
       int cur_seqlen = workload.seqlen_k;
 
-      // Init Q Latent
-      auto mQL = [&] {
-        if constexpr (!VarlenQ) {
-          return params.tme_Q_latent.get_tme_tensor(make_shape(Q * H, D_latent, make_shape(1, B)));
-        } else {  // in VarlenQ, Q is seqlen_q for current batch.
-          return domain_offset(make_coord(seq_q_begin * H, _0{}, make_coord(_0{}, _0{})),
-                               params.tme_Q_latent.get_tme_tensor(make_shape(Q * H, D_latent, make_shape(1, 1))));
-        }
-      }();
-      Tensor gQL_full =
-          local_tile(mQL, make_shape(get<0>(TileShape{}), get<1>(TileShapeQKLatent{})), make_coord(_, _, _));
       auto gQL = [&] {
-        if constexpr (!VarlenQ) {
-          return gQL_full(_, _, get<0>(blk_coord), _, make_coord(_0{}, get<1>(blk_coord)));
+        if constexpr (IsPackGQA) {
+          Tensor mQL_in = params.tme_Q_latent.get_tme_tensor(params.shape_Q_latent_packed)(
+              _, _, get<2>(blk_coord), VarlenQ ? 0 : get<1>(blk_coord));
+          Tensor mQL = [&] {
+            if constexpr (VarlenQ) {
+              return domain_offset(make_coord(make_coord(_0{}, seq_q_begin), _0{}), mQL_in);
+            } else {
+              return mQL_in;
+            }
+          }();
+          return local_tile(mQL, TileShapeTMELoadQLatent{}, make_coord(get<0>(blk_coord), _));
         } else {
-          return gQL_full(_, _, get<0>(blk_coord), _, _0{});
+          Tensor mQL_in = params.tme_Q_latent.get_tme_tensor(params.shape_Q_latent_packed)(
+              _, _, make_coord(get<2>(blk_coord) * H, VarlenQ ? 0 : get<1>(blk_coord)));
+          Tensor mQL = [&] {
+            if constexpr (VarlenQ) {
+              return domain_offset(make_coord(seq_q_begin, _0{}), mQL_in);
+            } else {
+              return mQL_in;
+            }
+          }();
+          return local_tile(
+              mQL, make_shape(get<0>(TileShape{}), get<1>(TileShapeQKLatent{})), make_coord(get<0>(blk_coord), _));
         }
       }();
-      Tensor sQL = make_tensor(make_smem_ptr(shared_storage.smem_q_latent.data()), SmemLayoutQLatent{});
+      auto sQL = [&] {
+        if constexpr (IsPackGQA) {
+          return make_tensor(make_smem_ptr(shared_storage.smem_q_latent.data()), SmemLayoutTMELoadQLatent{});
+        } else {
+          return make_tensor(make_smem_ptr(shared_storage.smem_q_latent.data()), SmemLayoutQLatent{});
+        }
+      }();
 
       auto   cta_tme_q_latent = params.tme_Q_latent.get_slice(0);
       Tensor tQLgQL           = cta_tme_q_latent.partition_S(gQL);  // (CP, CPM, CPN, D_s)
       Tensor tQLsQL           = cta_tme_q_latent.partition_D(sQL);  // (CP, CPM, CPN, stage)
 
-      // Init Q Rope
-      auto mQR = [&] {
-        if constexpr (!VarlenQ) {
-          return params.tme_Q_rope.get_tme_tensor(make_shape(Q * H, D_rope, make_shape(1, B)));
-        } else {  // in VarlenQ, Q is seqlen_q for current batch.
-          return domain_offset(make_coord(seq_q_begin * H, _0{}, make_coord(_0{}, _0{})),
-                               params.tme_Q_rope.get_tme_tensor(make_shape(Q * H, D_rope, make_shape(1, 1))));
-        }
-      }();
-      Tensor gQR_full =
-          local_tile(mQR, make_shape(get<0>(TileShape{}), get<1>(TileShapeQKRope{})), make_coord(_, _, _));
       auto gQR = [&] {
-        if constexpr (!VarlenQ) {
-          return gQR_full(_, _, get<0>(blk_coord), _, make_coord(_0{}, get<1>(blk_coord)));
+        if constexpr (IsPackGQA) {
+          Tensor mQR_in = params.tme_Q_rope.get_tme_tensor(params.shape_Q_rope_packed)(
+              _, _, get<2>(blk_coord), VarlenQ ? 0 : get<1>(blk_coord));
+          Tensor mQR = [&] {
+            if constexpr (VarlenQ) {
+              return domain_offset(make_coord(make_coord(_0{}, seq_q_begin), _0{}), mQR_in);
+            } else {
+              return mQR_in;
+            }
+          }();
+          return local_tile(mQR, TileShapeTMELoadQRope{}, make_coord(get<0>(blk_coord), _0{}));
         } else {
-          return gQR_full(_, _, get<0>(blk_coord), _, _0{});
+          Tensor mQR_in = params.tme_Q_rope.get_tme_tensor(params.shape_Q_rope_packed)(
+              _, _, make_coord(get<2>(blk_coord) * H, VarlenQ ? 0 : get<1>(blk_coord)));
+          Tensor mQR = [&] {
+            if constexpr (VarlenQ) {
+              return domain_offset(make_coord(seq_q_begin, _0{}), mQR_in);
+            } else {
+              return mQR_in;
+            }
+          }();
+          return local_tile(
+              mQR, make_shape(get<0>(TileShape{}), get<1>(TileShapeQKRope{})), make_coord(get<0>(blk_coord), _));
         }
       }();
-      Tensor sQR = make_tensor(make_smem_ptr(shared_storage.smem_q_rope.data()), SmemLayoutQRope{});
+      auto sQR = [&] {
+        if constexpr (IsPackGQA) {
+          return make_tensor(make_smem_ptr(shared_storage.smem_q_rope.data()), SmemLayoutTMELoadQRope{});
+        } else {
+          return make_tensor(make_smem_ptr(shared_storage.smem_q_rope.data()), SmemLayoutQRope{});
+        }
+      }();
 
       auto   cta_tme_q_rope = params.tme_Q_rope.get_slice(0);
       Tensor tQRgQR         = cta_tme_q_rope.partition_S(gQR);  // (CP, CPM, CPN, D_s)
@@ -418,9 +538,9 @@ struct FmhaMlaMainloopTmeWarpSpecialized {
           TmeLoadKCBuilder::get_problem_size(make_shape(Q, PageSize, D_latent, D_rope, 1, 1, PageCount));
 
       Tensor mCL = params.tme_C_latent.get_tme_tensor(
-          make_shape(get<1>(problem_size_for_C), D_latent, make_shape(1, PageCount)));
+          make_shape(get<1>(problem_size_for_C), D_latent, make_shape(params.num_heads_k, PageCount)));
       Tensor gCL_full = local_tile(mCL, TmeTileShapeKC{}, make_coord(_, _, _));
-      Tensor gCL      = gCL_full(_, _, _0{}, _, _);
+      Tensor gCL      = gCL_full(_, _, _0{}, _, make_coord(get<2>(blk_coord), _));
       Tensor sKC = make_tensor(make_smem_ptr(shared_storage.smem_kc.data()), typename TmeLoadKCBuilder::SmemLayoutK{});
 
       auto   cta_tme_c = params.tme_C_latent.get_slice(0);
@@ -428,10 +548,10 @@ struct FmhaMlaMainloopTmeWarpSpecialized {
       Tensor tCLsCL    = cta_tme_c.partition_D(sKC);  // (CP, CPM, CPN, stage)
 
       // Init K Rope
-      Tensor mKR =
-          params.tme_K_rope.get_tme_tensor(make_shape(get<1>(problem_size_for_C), D_latent, make_shape(1, PageCount)));
+      Tensor mKR = params.tme_K_rope.get_tme_tensor(
+          make_shape(get<1>(problem_size_for_C), D_latent, make_shape(params.num_heads_k, PageCount)));
       Tensor gKR_full = local_tile(mKR, TmeTileShapeKRope{}, make_coord(_, _, _));
-      Tensor gKR      = gKR_full(_, _, _0{}, _, _);
+      Tensor gKR      = gKR_full(_, _, _0{}, _, make_coord(get<2>(blk_coord), _));
       // reuse smem p
       Tensor sKR =
           make_tensor(make_smem_ptr(shared_storage.smem_k_rope.data()), typename TmeLoadKRopeBuilder::SmemLayoutK{});
@@ -441,10 +561,10 @@ struct FmhaMlaMainloopTmeWarpSpecialized {
       Tensor tKRsKR         = cta_tme_k_rope.partition_D(sKR);
 
       // Init C latent transpose
-      Tensor mCLT =
-          params.tme_C_latent_transpose.get_tme_tensor(make_shape(D_latent, PageSize, make_shape(1, PageCount)));
+      Tensor mCLT = params.tme_C_latent_transpose.get_tme_tensor(
+          make_shape(D_latent, PageSize, make_shape(params.num_heads_k, PageCount)));
       Tensor gCLT_full = local_tile(mCLT, select<1, 2>(TileShapePVLatent{}), make_coord(_, _, _));
-      Tensor gCLT      = gCLT_full(_, _, _, _0{}, _);
+      Tensor gCLT      = gCLT_full(_, _, _, _0{}, make_coord(get<2>(blk_coord), _));
 
       Tensor sCT = make_tensor(make_smem_ptr(shared_storage.smem_vc.data()), SmemLayoutVC{});
 
@@ -472,14 +592,61 @@ struct FmhaMlaMainloopTmeWarpSpecialized {
 
       MP31_ROBUST_LOAD<int>::copy(gPT(page_index), cur_page, true, params.desc_pt);
       MP31_ROBUST_LOAD<int>::copy(gPT(page_index + 1), next_page, true, params.desc_pt);
+
+      if constexpr (!UseTMELoadQ) {
+        int const h_k_idx = get<2>(blk_coord);
+        int const b_idx   = get<1>(blk_coord);
+
+        Tensor mQLPack_in = make_tensor(make_gmem_ptr(params.ptr_Q_latent),
+                                        make_layout(params.shape_Q_latent_packed, params.stride_Q_latent_packed))(
+            _, _, h_k_idx, VarlenQ ? 0 : b_idx);
+        Tensor mQLPack = [&] {
+          if constexpr (VarlenQ) {
+            return domain_offset(make_coord(make_coord(_0{}, seq_q_begin), _0{}), mQLPack_in);
+          } else {
+            return mQLPack_in;
+          }
+        }();
+        Tensor sQLPack =
+            group_modes<1, 3>(make_tensor(make_smem_ptr(shared_storage.smem_q_latent.data()), SmemLayoutQLatentFull{}));
+
+        Tensor mQRPack_in = make_tensor(make_gmem_ptr(params.ptr_Q_rope),
+                                        make_layout(params.shape_Q_rope_packed, params.stride_Q_rope_packed))(
+            _, _, h_k_idx, VarlenQ ? 0 : b_idx);
+        Tensor mQRPack = [&] {
+          if constexpr (VarlenQ) {
+            return domain_offset(make_coord(make_coord(_0{}, seq_q_begin), _0{}), mQRPack_in);
+          } else {
+            return mQRPack_in;
+          }
+        }();
+        Tensor sQRPack =
+            group_modes<1, 3>(make_tensor(make_smem_ptr(shared_storage.smem_q_rope.data()), SmemLayoutQRopeFull{}));
+
+        int const lane_idx = threadIdx.x % NumThreadsPerWarp;
+        PackGQALatentManager::load_Q(params, mQLPack, sQLPack, lane_idx, get<0>(blk_coord));
+        PackGQARopeManager::template load_Q<true>(params, mQRPack, sQRPack, lane_idx, get<0>(blk_coord));
+        mute::ldgsts_wait();
+      }
+
       {
         MUTLASS_PRAGMA_UNROLL
         for (int i = 0; i < IterationsQKLatent; ++i) {
           pipeline_qk_latent.producer_acquire(pipe_state_qk_latent);
-          pipeline_qk_latent.producer_expect_transaction(pipe_state_qk_latent, TmeTransactionBytesQLatent);
+          if constexpr (UseTMELoadQ) {
+            pipeline_qk_latent.producer_expect_transaction(pipe_state_qk_latent, TmeTransactionBytesQLatent);
+          }
 
           uint32_t bar_id = pipeline_qk_latent.producer_get_barrier_id(pipe_state_qk_latent);
-          copy(params.tme_Q_latent.with(bar_id), tQLgQL(_, _, _, i), tQLsQL(_, _, _, i));
+          if constexpr (UseTMELoadQ) {
+            if constexpr (IsPackGQA) {
+              Tensor tQLgQL_packed = group_modes<0, 3>(tQLgQL);
+              Tensor tQLsQL_packed = group_modes<0, 3>(tQLsQL);
+              copy(params.tme_Q_latent.with(bar_id), tQLgQL_packed(_, i), tQLsQL_packed(_, i));
+            } else {
+              copy(params.tme_Q_latent.with(bar_id), tQLgQL(_, _, _, i), tQLsQL(_, _, _, i));
+            }
+          }
           copy(params.tme_C_latent.with(bar_id),
                tCLgCL(_, _, _, i, cur_page),
                tCLsCL(_, _, _, pipe_state_qk_latent.index()));
@@ -489,10 +656,20 @@ struct FmhaMlaMainloopTmeWarpSpecialized {
         MUTLASS_PRAGMA_UNROLL
         for (int i = 0; i < IterationsQKRope; ++i) {
           pipeline_qk_rope.producer_acquire(pipe_state_qk_rope);
-          pipeline_qk_rope.producer_expect_transaction(pipe_state_qk_rope, TmeTransactionBytesQRope);
+          if constexpr (UseTMELoadQ) {
+            pipeline_qk_rope.producer_expect_transaction(pipe_state_qk_rope, TmeTransactionBytesQRope);
+          }
           uint32_t bar_id = pipeline_qk_rope.producer_get_barrier_id(pipe_state_qk_rope);
 
-          copy(params.tme_Q_rope.with(bar_id), tQRgQR(_, _, _, i), tQRsQR(_, _, _, i));
+          if constexpr (UseTMELoadQ) {
+            if constexpr (IsPackGQA) {
+              Tensor tQRgQR_packed = group_modes<0, 2>(tQRgQR);
+              Tensor tQRsQR_packed = group_modes<0, 3>(tQRsQR);
+              copy(params.tme_Q_rope.with(bar_id), tQRgQR_packed(_, i), tQRsQR_packed(_, i));
+            } else {
+              copy(params.tme_Q_rope.with(bar_id), tQRgQR(_, _, _, i), tQRsQR(_, _, _, i));
+            }
+          }
           copy(params.tme_K_rope.with(bar_id),
                tKRgKR(_, _, _, i, cur_page),
                tKRsKR(_, _, _, pipe_state_qk_rope.index()));
@@ -727,6 +904,21 @@ struct FmhaMlaMainloopTmeWarpSpecialized {
       for (int i = 0; i < IterationsPV; ++i) {
         pipeline_pv.consumer_wait(smem_pipe_v_read);
         int pv_read_stage = smem_pipe_v_read.index();
+
+        int const valid_rows = workload.seqlen_k - tile_count_iter * TileShapeSplit{};
+        if (valid_rows < TileShapeSplit{}) {
+          int const consumer_thread_idx = consumer_idx * NumThreadsPerWarpSquad + thread_idx;
+          MUTLASS_PRAGMA_UNROLL
+          for (int idx = consumer_thread_idx; idx < TileShapeSplit{} * TileShapeSplit{};
+               idx += NumPVMmaWarpSquads * NumThreadsPerWarpSquad) {
+            int const row = idx / TileShapeSplit{};
+            int const col = idx % TileShapeSplit{};
+            if (row >= valid_rows) {
+              sV(col, row, pv_read_stage) = Element{};
+            }
+          }
+          reuse_p.sync();
+        }
 
         mute::gemm(tiled_mma_pv, tOrP, tOrV(_, _, _, pv_read_stage), acc_pv(_, _, _, i));
 

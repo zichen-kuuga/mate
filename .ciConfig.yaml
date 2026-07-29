@@ -4,9 +4,9 @@ builds:
     buildAfterMerged: "true"
     parameters:
         linuxDdkPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/musa_Ubuntu_amd64.deb"
-        musaToolkitsPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/master/2026-07-22/musa_toolkits_install_full.tar.gz"
+        musaToolkitsPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/musa_toolkits_install_full.tar.gz"
         musaRuntimePackageUrl: ""
-        mtccPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/master/2026-07-22/mtcc-x86_64-linux-gnu-ubuntu.tar.gz"
+        mtccPackageUrl: ""
         muDNNPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/mudnn.PH1.tar.gz"
         mcclPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/mccl.PH1.tar.gz"
         muAlgPackageUrl: "https://sh-moss.mthreads.com/sw-build/computeQA/cuda_compatible/newest/master/muAlg.tar"
@@ -40,7 +40,7 @@ tests:
     parameters:
         linuxDdkPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/musa_Ubuntu_amd64.deb"
         matePackageUrl: "https://sh-moss.mthreads.com/sw-pr/mate/${branch}/${commitId}/${commitId}_mate.tar.gz"
-        musaToolkitsPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/master/2026-07-22/musa_toolkits_install_full.tar.gz"
+        musaToolkitsPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/musa_toolkits_install_full.tar.gz"
         musaRuntimePackageUrl: ""
         mtccPackageUrl: ""
         muDNNPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/mudnn.PH1.tar.gz"
@@ -72,7 +72,7 @@ tests:
     parameters:
         linuxDdkPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/musa_Ubuntu_amd64.deb"
         matePackageUrl: "https://sh-moss.mthreads.com/sw-pr/mate/${branch}/${commitId}/${commitId}_mate.tar.gz"
-        musaToolkitsPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/master/2026-07-22/musa_toolkits_install_full.tar.gz"
+        musaToolkitsPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/musa_toolkits_install_full.tar.gz"
         musaRuntimePackageUrl: ""
         mtccPackageUrl: ""
         muDNNPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/mudnn.PH1.tar.gz"

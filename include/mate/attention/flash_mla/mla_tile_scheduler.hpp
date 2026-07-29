@@ -17,6 +17,7 @@ struct FlashMlaTileScheduler {
     int num_mp_parts;
     int* __restrict__ metadata_ptr;
     int* __restrict__ num_splits_ptr;
+    int num_heads_k;
   };
 
   struct Params {
@@ -42,10 +43,10 @@ struct FlashMlaTileScheduler {
 
     grid_dim.x = ceil_div(MaxQ * H, get<0>(TileShape{}));
     if constexpr (UseTrivialScheduler) {
-      grid_dim.y = 1;  // since splits=1
+      grid_dim.y = args.num_heads_k;
       grid_dim.z = B;
     } else {
-      grid_dim.y = 1;  // since h_k=1
+      grid_dim.y = args.num_heads_k;
       grid_dim.z = args.num_mp_parts;
     }
 

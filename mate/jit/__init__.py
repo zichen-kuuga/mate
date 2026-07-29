@@ -204,9 +204,9 @@ def prewarm_modules(
 
         specs.append(gen_kda_fused_ops_spec())
     if include_mla:
-        from .mla_ops import gen_mla_ops_spec
+        from .mla_ops import gen_mla_ops_aot
 
-        specs.append(gen_mla_ops_spec())
+        specs.extend(gen_mla_ops_aot())
     if include_moe_fused_gate:
         from .moe_fused_gate import gen_moe_fused_gate_spec
 

@@ -8,7 +8,7 @@ from mate.utils import ceil_div
 from .jit.flash_attention_ops import get_flash_attention_ops_module
 from .jit.mubin.flash_attention import flash_atten_varlen_asm_mubin
 from .jit.mubin.flash_mla import flash_mla_asm_mubin
-from .jit.mla_ops import get_mla_ops_module
+from .jit.mla_ops import get_mla_metadata_module, get_mla_ops_module
 from .jit.attention.fmha import (
     _fmha_get_metadata as jit_fmha_get_metadata,
 )  # noqa: F401
@@ -23,8 +23,8 @@ def _get_flash_attention_ops():
 
 
 @functools.cache
-def _get_mla_ops():
-    return get_mla_ops_module()
+def _get_mla_ops(num_heads_q: int, num_heads_k: int):
+    return get_mla_ops_module(num_heads_q, num_heads_k)
 
 
 def _check_valid_asm_input(
@@ -130,7 +130,7 @@ def _allocate_mla_decode_outputs(q: torch.Tensor, head_dim_v: int):
             device=q.device,
         )
         softmax_lse = torch.empty(
-            q.shape[:-1],
+            (q.shape[0], q.shape[2], q.shape[1]),
             dtype=torch.float32,
             device=q.device,
         )
@@ -196,7 +196,7 @@ def _prepare_mla_scheduler_metadata_from_workspace(
     num_splits = workspace_i32[metadata_words : metadata_words + num_splits_words]
 
     if not is_inited:
-        _get_mla_ops().get_function("get_mla_decoding_metadata")(
+        get_mla_metadata_module().get_function("get_mla_decoding_metadata")(
             seqlens_k,
             q_seq_per_hk,
             num_heads_k,
@@ -214,18 +214,10 @@ def _prepare_mla_scheduler_metadata_from_workspace(
     return tile_scheduler_metadata, num_splits
 
 
-def _prepare_mla_query_input(
-    x: torch.Tensor, *, require_seq_dense: bool
-) -> torch.Tensor:
+def _prepare_mla_query_input(x: torch.Tensor) -> torch.Tensor:
     # Match Python-side materialization to the exact MLA backend stride contract.
     if x.stride(-1) != 1:
         return x.contiguous()
-    if require_seq_dense and x.dim() == 4:
-        if x.stride(1) != x.shape[-2] * x.stride(2):
-            return x.contiguous()
-    if require_seq_dense and x.dim() == 3:
-        if x.stride(0) != x.shape[-2] * x.stride(1):
-            return x.contiguous()
     return x
 
 
@@ -1069,10 +1061,11 @@ def flash_attn_with_kvcache(
     if is_mla_decode and isinstance(scheduler_metadata, tuple):
         mla_qv = qv
         mla_q = q
-        use_flash_mla_asm = mla_qv.shape[-2] == 128
-        require_seq_dense = not use_flash_mla_asm
-        mla_qv = _prepare_mla_query_input(mla_qv, require_seq_dense=require_seq_dense)
-        mla_q = _prepare_mla_query_input(mla_q, require_seq_dense=require_seq_dense)
+        num_heads_k = v_cache.shape[-2] if v_cache.dim() == 4 else 1
+        use_flash_mla_asm = False
+        assert mla_qv.shape[-2] % num_heads_k == 0
+        mla_qv = _prepare_mla_query_input(mla_qv)
+        mla_q = _prepare_mla_query_input(mla_q)
         out, softmax_lse = _allocate_mla_decode_outputs(mla_q, mla_qv.shape[-1])
         tile_scheduler_metadata, mla_num_splits = (
             _prepare_mla_scheduler_metadata_from_workspace(
@@ -1103,7 +1096,11 @@ def flash_attn_with_kvcache(
                 max_seqlen_q,
             )
         else:
-            _get_mla_ops().get_function("mla_with_kvcache")(
+            func = _get_mla_ops(mla_qv.shape[-2], num_heads_k).get_function(
+                "mla_with_kvcache"
+            )
+            raise_complete_if_dry_run()
+            func(
                 mla_qv,
                 mla_q,
                 v_cache,
