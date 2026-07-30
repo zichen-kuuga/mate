@@ -9,10 +9,11 @@ For framework integrations that already target FlashKDA Python APIs, prefer
 the ``flash_kda`` wrapper package first. Use the MATE API below when wrapper
 coverage is not enough or when direct operator-level control is required.
 
-``chunk_kda`` is MATE's fused chunked KDA operator on MUSA.
+``chunk_kda`` is MATE's fused chunked KDA operator on MUSA, while
+``gated_delta_rule_decode`` provides the direct KDA decode API.
 
-At a glance
------------
+Chunk KDA at a glance
+---------------------
 
 - Public API: ``mate.chunk_kda`` / ``mate.kda.chunk_kda``
 - Device: MUSA
@@ -24,15 +25,15 @@ At a glance
 - Optional recurrent state input/output
 - Optional preallocated ``output`` and ``final_state``
 
-Toolchain requirements
-----------------------
+Chunk KDA toolchain requirements
+--------------------------------
 
 - The repository-wide install baseline still applies, but build the current
   fused chunk KDA path with MUSA SDK / MTCC 5.1.0 or newer.
 - The 4.3.6 toolchain may fail to compile KDA kernels.
 
-Shape contract
---------------
+Chunk KDA shape contract
+------------------------
 
 For dense mode:
 
@@ -55,8 +56,8 @@ Additional constraints:
 - ``Hv`` must be divisible by ``Hqk``
 - the last dimension of every tensor passed to the kernel must be contiguous
 
-State tensors
--------------
+Chunk KDA state tensors
+-----------------------
 
 - ``initial_state`` is optional
 - ``final_state`` is optional unless ``output_final_state=True``
@@ -64,8 +65,8 @@ State tensors
 - state dtype: same as value dtype or ``torch.float32``
 - if both ``initial_state`` and ``final_state`` are provided, their dtypes must match
 
-Gate parameters
----------------
+Chunk KDA gate parameters
+-------------------------
 
 When gate parameters are enabled:
 
@@ -74,13 +75,56 @@ When gate parameters are enabled:
 - ``dt_bias`` shape: ``[Hv, 128]``
 - ``lower_bound`` defaults to ``-5.0``
 
-Outputs
--------
+Chunk KDA outputs
+-----------------
 
 - default return: ``output``
 - if ``output_final_state=True``: returns ``(output, final_state)``
+
+Decode support
+--------------
+
+The decode entry point is ``mate.kda.gated_delta_rule_decode``. It remains
+module-scoped because ``mate.gated_delta_rule_decode`` is the separate GDN API.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 72
+
+   * - Capability
+     - Supported KDA decode scope
+   * - Device
+     - MUSA through the TileLang backend
+   * - Sequence layout
+     - Dense ``[B, T, H, D]`` or varlen ``[1, total_tokens, H, D]`` with
+       ``cu_seqlens``
+   * - Q/K/V dtypes
+     - Matching ``torch.float16`` or ``torch.bfloat16`` tensors
+   * - Head dimensions
+     - ``K == V`` and the dimension must be divisible by ``32``
+   * - Head grouping
+     - The number of value/state heads must be divisible by the number of Q/K
+       heads
+   * - State
+     - Optional ``torch.float32`` or ``torch.bfloat16`` state in V-first
+       ``[pool, HV, V, K]`` or K-first ``[pool, HV, K, V]`` layout
+   * - Output dtype
+     - ``torch.float16``, ``torch.bfloat16``, or ``torch.float32``
+   * - Serving modes
+     - Fixed or variable-length decode, continuous batching through
+       ``state_indices``, and speculative decode through
+       ``num_accepted_tokens``
+   * - State output
+     - Separate final-state output or in-place state update
+
+Decode inputs use ``a`` with shape ``[B, T, HV, K]`` and ``b`` with shape
+``[B, T, HV]`` or ``[B, T, HV, V]``. ``A_log`` is optional float32 metadata
+with shape ``[HV]``; ``dt_bias`` is optional float32 or bfloat16 data with
+shape ``[HV, K]``.
 
 API reference
 -------------
 
 .. autofunction:: chunk_kda
+
+.. autofunction:: gated_delta_rule_decode
