@@ -5,8 +5,15 @@ import pytest
 import torch
 import torch_musa  # noqa: F401
 from mate import flash_attn_varlen_func
+from mate.execution_context import (
+    MateDryRunComplete,
+    is_dry_run_enabled,
+    maybe_fake_tensor_mode,
+)
+from mate.flash_attention.tilelang.flash_attention_varlen_bwd import (
+    flashattn_varlen_bwd_interface,
+)
 from typing import NamedTuple, Optional  # noqa: F401
-from mate.execution_context import is_dry_run_enabled, maybe_fake_tensor_mode
 from mate.testing import supported_musa_compute_capability
 
 
@@ -98,50 +105,6 @@ class FmhaRunResult(NamedTuple):
     dq: torch.Tensor
     dk: torch.Tensor
     dv: torch.Tensor
-
-
-def _dry_run_fmha_bwd(
-    q: torch.Tensor,
-    k: torch.Tensor,
-    v: torch.Tensor,
-    *,
-    cu_seqlens_q: Optional[torch.Tensor],
-    cu_seqlens_k: Optional[torch.Tensor],
-    max_seqlen_q: Optional[int],
-    max_seqlen_k: Optional[int],
-    is_causal: bool,
-    deterministic: bool,
-) -> None:
-    from mate.flash_attention.tilelang.flash_attention_varlen_bwd import (
-        flashattn_varlen_bwd_interface,
-    )
-
-    is_varlen = cu_seqlens_q is not None
-    out = torch.empty((*q.shape[:-1], v.shape[-1]), device=q.device, dtype=q.dtype)
-    if is_varlen:
-        softmax_lse = torch.empty(
-            (q.shape[1], q.shape[0]), device=q.device, dtype=torch.float32
-        )
-    else:
-        softmax_lse = torch.empty(
-            (q.shape[0], q.shape[2], q.shape[1]),
-            device=q.device,
-            dtype=torch.float32,
-        )
-    flashattn_varlen_bwd_interface(
-        q,
-        k,
-        v,
-        out,
-        torch.empty_like(out),
-        softmax_lse,
-        max_seqlen_q,
-        max_seqlen_k,
-        cu_seqlens_q=cu_seqlens_q,
-        cu_seqlens_k=cu_seqlens_k,
-        is_causal=is_causal,
-        deterministic=deterministic,
-    )
 
 
 def strided_last_dim_tensor(
@@ -339,6 +302,63 @@ def _stress_fmha_bwd_case(
             _assert_bitwise_equal(current.dq, baseline.dq, "dq", iteration)
 
 
+def _dry_run_fmha_forward_backward(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    *,
+    cu_seqlens_q: Optional[torch.Tensor],
+    cu_seqlens_k: Optional[torch.Tensor],
+    max_seqlen_q: Optional[int],
+    max_seqlen_k: Optional[int],
+    is_causal: bool,
+    deterministic: bool,
+) -> None:
+    with pytest.raises(MateDryRunComplete):
+        flash_attn_varlen_func(
+            q=q,
+            k=k,
+            v=v,
+            cu_seqlens_q=cu_seqlens_q,
+            cu_seqlens_k=cu_seqlens_k,
+            max_seqlen_q=max_seqlen_q,
+            max_seqlen_k=max_seqlen_k,
+            causal=is_causal,
+            deterministic=deterministic,
+        )
+
+    out = torch.empty((*q.shape[:-1], v.shape[-1]), dtype=q.dtype, device=q.device)
+    if q.ndim == 3:
+        softmax_lse = torch.empty(
+            (q.shape[1], q.shape[0]), dtype=torch.float32, device=q.device
+        )
+    else:
+        softmax_lse = torch.empty(
+            (q.shape[0], q.shape[2], q.shape[1]),
+            dtype=torch.float32,
+            device=q.device,
+        )
+
+    with pytest.raises(MateDryRunComplete):
+        flashattn_varlen_bwd_interface(
+            q,
+            k,
+            v,
+            out,
+            torch.empty_like(out),
+            softmax_lse,
+            max_seqlen_q,
+            max_seqlen_k,
+            cu_seqlens_q=cu_seqlens_q,
+            cu_seqlens_k=cu_seqlens_k,
+            is_causal=is_causal,
+            smscale=q.shape[-1] ** -0.5,
+            dtype=None,
+            is_bhsd=False,
+            deterministic=deterministic,
+        )
+
+
 @supported_musa_compute_capability([31])
 @maybe_fake_tensor_mode(fake=USE_FAKE_MODE)
 @pytest.mark.parametrize(
@@ -407,6 +427,8 @@ def test_varlen_fast_attn(
     else:
         return
 
+    q_fa, k_fa, v_fa = map(clone_with_grad, (query, key_cache, value_cache))
+
     cu_query_lens = torch.tensor([0] + query_lens, dtype=torch.int32).cumsum(
         dim=0, dtype=torch.int32
     )
@@ -416,10 +438,10 @@ def test_varlen_fast_attn(
     )
 
     if USE_FAKE_MODE:
-        _dry_run_fmha_bwd(
-            query,
-            key_cache,
-            value_cache,
+        _dry_run_fmha_forward_backward(
+            q_fa,
+            k_fa,
+            v_fa,
             cu_seqlens_q=cu_query_lens,
             cu_seqlens_k=cu_kv_lens,
             max_seqlen_q=max_query_len,
@@ -427,10 +449,7 @@ def test_varlen_fast_attn(
             is_causal=is_causal,
             deterministic=deterministic,
         )
-
-    q_fa, k_fa, v_fa = map(clone_with_grad, (query, key_cache, value_cache))
-    q_t, k_t, v_t = map(clone_with_grad, (query, key_cache, value_cache))
-    q_pt, k_pt, v_pt = map(clone_with_grad, (query, key_cache, value_cache))
+        return
 
     out_fa = flash_attn_varlen_func(
         q=q_fa,
@@ -443,6 +462,10 @@ def test_varlen_fast_attn(
         causal=is_causal,
         deterministic=deterministic,
     )
+
+    grad_out = torch.randn_like(out_fa)
+    q_t, k_t, v_t = map(clone_with_grad, (query, key_cache, value_cache))
+    q_pt, k_pt, v_pt = map(clone_with_grad, (query, key_cache, value_cache))
 
     ref_output, _ = ref_attn(
         query=q_t,
@@ -471,8 +494,6 @@ def test_varlen_fast_attn(
         upcast=False,
         reorder_ops=True,
     )
-    grad_out = torch.randn_like(out_fa)
-
     grad_fa = clone_with_grad(grad_out)
     grad_t = clone_with_grad(grad_out)
     grad_pt = clone_with_grad(grad_out)
@@ -563,11 +584,13 @@ def test_bshd_fast_attn(
         requires_grad=True,
     )
 
+    q_fa, k_fa, v_fa = map(clone_with_grad, (query, key_cache, value_cache))
+
     if USE_FAKE_MODE:
-        _dry_run_fmha_bwd(
-            query,
-            key_cache,
-            value_cache,
+        _dry_run_fmha_forward_backward(
+            q_fa,
+            k_fa,
+            v_fa,
             cu_seqlens_q=None,
             cu_seqlens_k=None,
             max_seqlen_q=None,
@@ -575,10 +598,7 @@ def test_bshd_fast_attn(
             is_causal=is_causal,
             deterministic=deterministic,
         )
-
-    q_fa, k_fa, v_fa = map(clone_with_grad, (query, key_cache, value_cache))
-    q_t, k_t, v_t = map(clone_with_grad, (query, key_cache, value_cache))
-    q_pt, k_pt, v_pt = map(clone_with_grad, (query, key_cache, value_cache))
+        return
 
     out_fa = flash_attn_varlen_func(
         q=q_fa,
@@ -591,6 +611,10 @@ def test_bshd_fast_attn(
         causal=is_causal,
         deterministic=deterministic,
     )
+
+    grad_out = torch.randn_like(out_fa)
+    q_t, k_t, v_t = map(clone_with_grad, (query, key_cache, value_cache))
+    q_pt, k_pt, v_pt = map(clone_with_grad, (query, key_cache, value_cache))
 
     ref_output, _ = ref_attn(
         query=q_t,
@@ -619,8 +643,6 @@ def test_bshd_fast_attn(
         upcast=False,
         reorder_ops=True,
     )
-    grad_out = torch.randn_like(out_fa)
-
     grad_fa = clone_with_grad(grad_out)
     grad_t = clone_with_grad(grad_out)
     grad_pt = clone_with_grad(grad_out)
