@@ -209,12 +209,12 @@ def _assert_bitwise_equal(
         return
     max_abs = (actual.float() - expected.float()).abs().max().item()
     raise AssertionError(
-        f"{name} changed at DNN FMHA stress iteration {iteration}: "
+        f"{name} changed at FMHA BWD stress iteration {iteration}: "
         f"max_abs_diff={max_abs}"
     )
 
 
-def _stress_dnn_fmha_case(
+def _stress_fmha_bwd_case(
     pytestconfig: pytest.Config,
     query: torch.Tensor,
     key_cache: torch.Tensor,
@@ -230,15 +230,15 @@ def _stress_dnn_fmha_case(
     ref_result: FmhaRunResult,
     pt_result: FmhaRunResult,
 ) -> None:
-    iterations = pytestconfig.getoption("dnn_fmha_stress_iters")
+    iterations = pytestconfig.getoption("fmha_bwd_stress_iters")
     if iterations < 0:
-        raise pytest.UsageError("--dnn-fmha-stress-iters must be >= 0")
+        raise pytest.UsageError("--fmha-bwd-stress-iters must be >= 0")
     if iterations <= 0:
         return
-    mode = pytestconfig.getoption("dnn_fmha_stress_mode")
-    progress_interval = pytestconfig.getoption("dnn_fmha_stress_progress_interval")
+    mode = pytestconfig.getoption("fmha_bwd_stress_mode")
+    progress_interval = pytestconfig.getoption("fmha_bwd_stress_progress_interval")
     if progress_interval < 0:
-        raise pytest.UsageError("--dnn-fmha-stress-progress-interval must be >= 0")
+        raise pytest.UsageError("--fmha-bwd-stress-progress-interval must be >= 0")
     baseline: Optional[FmhaRunResult] = None
 
     for iteration in range(1, iterations + 1):
@@ -258,14 +258,14 @@ def _stress_dnn_fmha_case(
         except Exception as exc:
             layout = "varlen" if cu_query_lens is not None else "bshd"
             raise RuntimeError(
-                "DNN FMHA stress failed "
+                "FMHA BWD stress failed "
                 f"at iteration {iteration}/{iterations}, "
                 f"mode={mode}, layout={layout}, causal={is_causal}, "
                 f"deterministic={deterministic}"
             ) from exc
         if progress_interval and iteration % progress_interval == 0:
             print(
-                f"DNN FMHA stress progress: iteration {iteration}/{iterations}, "
+                f"FMHA BWD stress progress: iteration {iteration}/{iterations}, "
                 f"mode={mode}, deterministic={deterministic}",
                 flush=True,
             )
@@ -308,7 +308,10 @@ def _stress_dnn_fmha_case(
     ],
 )
 @pytest.mark.parametrize("num_heads", [(6, 1), (6, 6)])
-@pytest.mark.parametrize("head_size", [(128, 128), (192, 128), (256, 256)])
+@pytest.mark.parametrize(
+    "head_size",
+    [(64, 64), (100, 80), (128, 128), (192, 128), (192, 192), (256, 256)],
+)
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("is_causal", [True, False])
 @pytest.mark.parametrize("is_varlen", [True])
@@ -326,10 +329,6 @@ def test_varlen_fast_attn(
     torch.set_default_device("musa")
     torch.manual_seed(42)
     torch.musa.manual_seed(42)
-    if deterministic and head_size == (192, 128):
-        pytest.skip(
-            "deterministic TileLang backward does not support head_size=(192, 128)"
-        )
     query_lens = [x[0] for x in seq_lens]
     kv_lens = [x[1] for x in seq_lens]
     num_query_heads = num_heads[0]
@@ -430,7 +429,7 @@ def test_varlen_fast_attn(
     assert_fa_error_within_pt(dv_fa, dv_t, dv_pt, "dv")
     assert_fa_error_within_pt(dq_fa, dq_t, dq_pt, "dq")
 
-    _stress_dnn_fmha_case(
+    _stress_fmha_bwd_case(
         pytestconfig,
         query,
         key_cache,
@@ -450,7 +449,10 @@ def test_varlen_fast_attn(
 @supported_musa_compute_capability([31])
 @pytest.mark.parametrize("seq_lens", [[(511, 511)], [(63, 63)]])
 @pytest.mark.parametrize("num_heads", [(6, 1), (6, 6)])
-@pytest.mark.parametrize("head_size", [(128, 128), (192, 128), (256, 256)])
+@pytest.mark.parametrize(
+    "head_size",
+    [(64, 64), (100, 80), (128, 128), (192, 128), (192, 192), (256, 256)],
+)
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("is_causal", [True, False])
 @pytest.mark.parametrize("is_varlen", [False])
@@ -468,12 +470,6 @@ def test_bshd_fast_attn(
     torch.set_default_device("musa")
     torch.manual_seed(42)
     torch.musa.manual_seed(42)
-    if deterministic and head_size == (192, 128):
-        pytest.skip(
-            "deterministic TileLang backward does not support head_size=(192, 128)"
-        )
-    if head_size == (192, 128):
-        pytest.skip("non-varlen DNN fallback backward is not covered here")
     query_lens = [x[0] for x in seq_lens]
     kv_lens = [x[1] for x in seq_lens]
     num_query_heads = num_heads[0]
@@ -567,7 +563,7 @@ def test_bshd_fast_attn(
     assert_fa_error_within_pt(dv_fa, dv_t, dv_pt, "dv")
     assert_fa_error_within_pt(dq_fa, dq_t, dq_pt, "dq")
 
-    _stress_dnn_fmha_case(
+    _stress_fmha_bwd_case(
         pytestconfig,
         query,
         key_cache,

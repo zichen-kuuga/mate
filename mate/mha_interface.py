@@ -5,7 +5,6 @@ from typing import List, Optional, Union, Tuple
 from mate.api_logging import mate_api
 from mate.mate_runtime import get_physical_num_mps
 from mate.utils import ceil_div
-from .jit.flash_attention_ops import get_flash_attention_ops_module
 from .jit.mubin.flash_attention import flash_atten_varlen_asm_mubin
 from .jit.mubin.flash_mla import flash_mla_asm_mubin
 from .jit.mla_ops import get_mla_metadata_module, get_mla_ops_module
@@ -15,11 +14,6 @@ from .jit.attention.fmha import (
 from .jit.attention.fmha import _fmha_fwd as jit_fmha_fwd  # noqa: F401
 from .jit.attention.fmha.fmha_combine import _flash_attn_combine
 from .execution_context import raise_complete_if_dry_run
-
-
-@functools.cache
-def _get_flash_attention_ops():
-    return get_flash_attention_ops_module()
 
 
 @functools.cache
@@ -318,62 +312,6 @@ def _flash_attn_forward(
     return out, softmax_lse, *rest
 
 
-def _flash_attn_varlen_backward(
-    dout: torch.Tensor,
-    q: torch.Tensor,
-    k: torch.Tensor,
-    v: torch.Tensor,
-    out: torch.Tensor,
-    softmax_lse: torch.Tensor,
-    dq: Optional[torch.Tensor],
-    dk: Optional[torch.Tensor],
-    dv: Optional[torch.Tensor],
-    cu_seqlens_q: torch.Tensor,
-    cu_seqlens_k: torch.Tensor,
-    max_seqlen_q: int,
-    max_seqlen_k: int,
-    dropout_p: float,
-    softmax_scale: float,
-    causal: bool,
-    window_size_left: int,
-    window_size_right: int,
-    softcap: float,
-    alibi_slopes: Optional[torch.Tensor],
-    deterministic: bool,
-    rng_state: Optional[torch.Tensor] = None,
-    zero_tensors: bool = False,
-) -> torch.Tensor:
-    # dq, dk, dv are allocated by us so they should already be contiguous
-    dout, q, k, v, out = [maybe_contiguous(x) for x in (dout, q, k, v, out)]
-    _get_flash_attention_ops().get_function("dnn_mha_varlen_bwd")(
-        dout,
-        q,
-        k,
-        v,
-        out,
-        softmax_lse,
-        dq,
-        dk,
-        dv,
-        cu_seqlens_q,
-        cu_seqlens_k,
-        None,
-        max_seqlen_q,
-        max_seqlen_k,
-        dropout_p,
-        softmax_scale,
-        zero_tensors,
-        causal,
-        window_size_left,
-        window_size_right,
-        softcap,
-        deterministic,
-        None,
-        None,
-    )
-    return None
-
-
 class FlashAttnVarlenFunc(torch.autograd.Function):
     @staticmethod
     def forward(
@@ -572,7 +510,17 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
 
         is_grad = any(x.requires_grad for x in [q, k, v])
         if is_grad:
-            ctx.save_for_backward(q, k, v, out, softmax_lse, cu_seqlens_q, cu_seqlens_k)
+            ctx.save_for_backward(
+                q,
+                k,
+                v,
+                out,
+                softmax_lse,
+                cu_seqlens_q,
+                cu_seqlens_k,
+                seqused_q,
+                seqused_k,
+            )
             ctx.max_seqlen_q = max_seqlen_q
             ctx.max_seqlen_k = max_seqlen_k
             ctx.softmax_scale = softmax_scale
@@ -587,99 +535,42 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, dout, *args):
-        q, k, v, out, softmax_lse, cu_seqlens_q, cu_seqlens_k = ctx.saved_tensors
-        headdim = q.shape[-1]
-        use_tilelang_bwd = headdim == v.shape[-1] and headdim in (128, 256)
-        if use_tilelang_bwd:
-            from .flash_attention.tilelang.flash_attention_varlen_bwd import (
-                flashattn_varlen_bwd_interface,
-            )
+        (
+            q,
+            k,
+            v,
+            out,
+            softmax_lse,
+            cu_seqlens_q,
+            cu_seqlens_k,
+            seqused_q,
+            seqused_k,
+        ) = ctx.saved_tensors
+        from .flash_attention.tilelang.flash_attention_varlen_bwd import (
+            flashattn_varlen_bwd_interface,
+        )
 
-            dq, dk, dv = flashattn_varlen_bwd_interface(
-                q,
-                k,
-                v,
-                out,
-                dout,
-                softmax_lse,
-                ctx.max_seqlen_q,
-                ctx.max_seqlen_k,
-                cu_seqlens_q=cu_seqlens_q,
-                cu_seqlens_k=cu_seqlens_k,
-                is_causal=ctx.causal,
-                smscale=ctx.softmax_scale,
-                dtype=None,
-                is_bhsd=False,
-                deterministic=ctx.deterministic,
-            )
-        else:
-            # dnn bwd need (b,h max_q) lse but fwd lse is (h, total_q) currently!
-            def lse_varlen_to_padded(lse_flat, cu_seqlen_q, max_q, pad_value=0.0):
-                # lse_flat: [H, total_Q]
-                # lse_padded: [H, b, max_q]
-                H, total_Q = lse_flat.shape
-                # b = cu_seqlen_q.shape[0] - 1
-                device = lse_flat.device
-                seq_ids = torch.arange(max_q, device=device).unsqueeze(0)
-                offsets = cu_seqlen_q[:-1].unsqueeze(1)
-                indices = seq_ids + offsets
-                seqlens = cu_seqlen_q[1:] - cu_seqlen_q[:-1]
-                valid_mask = seq_ids < seqlens.unsqueeze(1)
-                indices = torch.clamp(indices, 0, total_Q - 1)
-                lse_gathered = lse_flat[:, indices]
-                lse_padded = torch.where(
-                    valid_mask.unsqueeze(0),
-                    lse_gathered,
-                    torch.tensor(pad_value, device=device, dtype=lse_flat.dtype),
-                )
-                return lse_padded.permute(1, 0, 2).contiguous()
-
-            is_varlen = cu_seqlens_q is not None and cu_seqlens_k is not None
-            if not is_varlen:
-                raise ValueError("DNN fallback backward currently supports varlen only")
-            q_bwd, k_bwd, v_bwd = q, k, v
-            out_bwd, dout_bwd = out, dout
-            cu_seqlens_q_bwd = cu_seqlens_q
-            cu_seqlens_k_bwd = cu_seqlens_k
-            max_seqlen_q_bwd = ctx.max_seqlen_q
-            max_seqlen_k_bwd = ctx.max_seqlen_k
-            softmax_lse_bwd = lse_varlen_to_padded(
-                softmax_lse, cu_seqlens_q, ctx.max_seqlen_q
-            )
-            dq, dk, dv = torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
-            dq_bwd = dq
-            dk_bwd = dk
-            dv_bwd = dv
-            head_size_og = dout_bwd.size(2)
-            dout_padded = dout_bwd
-            if head_size_og % 8 != 0:
-                dout_padded = torch.nn.functional.pad(
-                    dout_bwd, [0, 8 - head_size_og % 8]
-                )
-            _flash_attn_varlen_backward(
-                dout_padded,
-                q_bwd,
-                k_bwd,
-                v_bwd,
-                out_bwd,
-                softmax_lse_bwd,
-                dq_bwd,
-                dk_bwd,
-                dv_bwd,
-                cu_seqlens_q_bwd,
-                cu_seqlens_k_bwd,
-                max_seqlen_q_bwd,
-                max_seqlen_k_bwd,
-                dropout_p=0.0,
-                softmax_scale=ctx.softmax_scale,
-                causal=ctx.causal,
-                window_size_left=ctx.window_size[0],
-                window_size_right=ctx.window_size[1],
-                softcap=ctx.softcap,
-                alibi_slopes=None,
-                deterministic=ctx.deterministic,
-                rng_state=None,
-            )
+        dq, dk, dv = flashattn_varlen_bwd_interface(
+            q,
+            k,
+            v,
+            out,
+            dout,
+            softmax_lse,
+            ctx.max_seqlen_q,
+            ctx.max_seqlen_k,
+            cu_seqlens_q=cu_seqlens_q,
+            cu_seqlens_k=cu_seqlens_k,
+            seqused_q=seqused_q,
+            seqused_k=seqused_k,
+            is_causal=ctx.causal,
+            window_size=ctx.window_size,
+            softcap=ctx.softcap,
+            smscale=ctx.softmax_scale,
+            dtype=None,
+            is_bhsd=False,
+            deterministic=ctx.deterministic,
+        )
         # dq = dq[..., : dout.shape[-1]]
         # dk = dk[..., : dout.shape[-1]]
         # dv = dv[..., : dout.shape[-1]]
