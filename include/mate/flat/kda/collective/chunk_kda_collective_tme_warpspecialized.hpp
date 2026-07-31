@@ -586,16 +586,28 @@ struct ChunkKdaCollectiveTmeWarpSpecialized {
     auto       cState     = make_identity_tensor(make_shape(Int<kHeadDim>{}, Int<kHeadDim>{}));
     auto       tCcState   = thr_mma_ku.partition_C(cState);
     using StateVec        = mutlass::Array<float, VecSize>;
+    using ElementVec      = mutlass::Array<Element, VecSize>;
     auto rStateVec        = recast<StateVec const>(rState);
+    auto rStateCvt        = make_fragment_like<Element>(rState);
+    auto rStateCvtVec     = recast<ElementVec>(rStateCvt);
+    mutlass::NumericArrayConverter<Element, float, VecSize, mutlass::FloatRoundStyle::round_to_nearest> convert_state;
 
     MUTLASS_PRAGMA_UNROLL
     for (int vec_idx = 0; vec_idx < size(rStateVec); ++vec_idx) {
-      int    i       = vec_idx * VecSize;
-      int    col_k   = int(get<0>(tCcState(i)));
-      int    state_v = PermuteVTile{}(int(get<1>(tCcState(i))));
-      float  scale   = sGShifted(col_k);
-      float4 values  = simd::vmul(reinterpret_cast<float4 const&>(rStateVec(vec_idx)), scale);
-      simd::store_float4_to_packed4_rn(&sState(make_coord(state_v, col_k)), values);
+      int    base           = vec_idx * VecSize;
+      int    col_k          = int(get<0>(tCcState(base)));
+      float  scale          = sGShifted(col_k);
+      float4 values         = simd::vmul(reinterpret_cast<float4 const&>(rStateVec(vec_idx)), scale);
+      rStateCvtVec(vec_idx) = convert_state(reinterpret_cast<StateVec const&>(values));
+    }
+
+    // KU accumulator coordinates already use the V basis consumed by PU. Keep
+    // those coordinates when scattering into the swizzled state tile.
+    MUTLASS_PRAGMA_UNROLL
+    for (int i = 0; i < size(rStateCvt); ++i) {
+      int col_k                        = int(get<0>(tCcState(i)));
+      int col_v                        = int(get<1>(tCcState(i)));
+      sState(make_coord(col_v, col_k)) = rStateCvt(i);
     }
     named_barrier_arrive(KdaNamedBarrier::StateCommitted);
   }
