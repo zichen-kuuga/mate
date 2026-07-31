@@ -11,7 +11,7 @@ Steps at a glance
 1. Check requirements.
 2. Choose a package source.
 3. Install a delivered package or build from source.
-4. Validate installation.
+4. Validate installation and MUBIN artifact availability.
 5. Build a wrapper from source if needed.
 6. Optionally pre-build AOT kernels.
 
@@ -213,6 +213,60 @@ install:
    python -m build --wheel --no-isolation
    python -m pip install --no-deps dist/mate-*.whl
 
+Optional MUBIN wheel
+""""""""""""""""""""
+
+Build the optional package containing the complete pre-generated MUBIN payload
+after installing the local MATE checkout:
+
+.. code-block:: bash
+
+   cd mate-mubin
+   python -m build --no-isolation --wheel
+   python -m pip install --no-deps dist/mate_mubin-*.whl
+
+By default, the build backend downloads and verifies all artifacts pinned by
+the current MATE source. To build from an existing complete cache, set
+``MATE_MUBIN_SOURCE_DIR`` to its absolute root path before invoking the build.
+
+MUBIN artifact availability
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+MATE uses external MUBIN artifacts for selected ``gemm``,
+``flash_attention``, ``flash_mla``, and ``sage_attention`` execution paths.
+The public Python APIs remain in ``mate``, but those paths require one of the
+following artifact sources at runtime:
+
+- An installed ``mate-mubin`` package.
+- A downloaded artifact cache, selected by ``MATE_MUBIN_DIR`` and defaulting
+  to ``~/.cache/mate/mubin``.
+
+An installed ``mate-mubin`` package takes precedence over the downloaded
+cache and its contents are trusted at runtime. The main ``mate`` source build
+and wheel do not themselves contain the external MUBIN payload.
+
+Install the optional wheel that matches the running MATE version with:
+
+.. code-block:: bash
+
+   mate install-mubin-wheel
+
+This command installs ``mate-mubin`` from the MUSA wheel source with
+``--no-deps``. Use ``mate install-mubin-wheel --dry-run`` to inspect the exact
+pip command, or pass ``--index-url`` when the optional wheel is hosted on a
+different Python package index.
+
+When ``mate-mubin`` is not installed, first use requires access to the
+configured artifact repository. MATE first downloads ``kernel_map.json`` for
+the selected module. It then downloads the required ``.o`` kernel object
+lazily. All downloaded files are verified by default.
+
+Use ``mate download-mubin`` when the complete payload must be available before
+the first operator call, such as when preparing an offline host or container
+image. See :doc:`Command Line Interface <mate_cli>` for command behavior and
+:doc:`Environment Variables <environment_variables>` for cache and repository
+controls.
+
 Step 4. Validate Installation
 -----------------------------
 
@@ -232,12 +286,38 @@ MATE runtime first.
    mate check
    mate show-config
    mate env
+   mate list-mubins
 
 If the ``mate`` executable entrypoint is not available in your environment,
 use ``python -m mate ...`` for supported subcommands.
 
 If you installed a wrapper package in Step 3, follow that wrapper page for the
 wrapper import path and package-specific validation snippet.
+
+Prepare an offline environment
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+When the ``mate-mubin`` wheel is unavailable, populate a dedicated artifact
+directory while repository access is available:
+
+.. code-block:: bash
+
+   export MATE_MUBIN_DIR="$HOME/mate-mubin-cache"
+   mate download-mubin
+   mate list-mubins
+
+Confirm that every required module reports ``Downloaded``. Preserve that
+directory in the offline environment, keep ``MATE_MUBIN_DIR`` set to the same
+path, and then disable runtime retrieval:
+
+.. code-block:: bash
+
+   export MATE_MUBIN_DIR="$HOME/mate-mubin-cache"
+   export MATE_MUBIN_NO_DOWNLOAD=1
+
+A ``Metadata only`` status is insufficient for an offline workload that selects
+a kernel which has not already been fetched. Do not disable kernel-map and
+object hash verification as part of the offline workflow.
 
 Step 5. Build a Wrapper from Source if Needed
 ---------------------------------------------
@@ -322,6 +402,10 @@ Customize AOT coverage when needed:
 .. code-block:: bash
 
    python -m mate.aot --attention-aot-level 0 --add-gemm true --add-moe false
+
+The AOT build command does not prefetch external MUBIN artifacts. Run
+``mate download-mubin`` separately when an offline deployment also uses
+MUBIN-backed operator paths.
 
 Next Steps
 ----------

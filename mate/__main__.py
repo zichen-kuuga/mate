@@ -17,13 +17,16 @@ import sys
 import json
 import re
 import importlib
+import shlex
 import signal
+import subprocess
 from pathlib import Path
 from typing import Any
 
 import click
 
 TVM_FFI_PACKAGE_NAME = "apache-tvm-ffi"
+MATE_WHEEL_INDEX_URL = "https://dl.mthreads.com/repo/api/pypi/pypi/simple"
 TVM_FFI_INSTALL_HINT = (
     "Install/build apache-tvm-ffi from the MooreThreads MUSA fork: "
     "https://github.com/MooreThreads/tvm-ffi. Use a release tag "
@@ -103,7 +106,6 @@ ENV_VARS = {
     "MATE_DUMP_EXCLUDE": "Exclude patterns for dumping",
     "MATE_MUSA_ARCH_LIST": "MUSA architecture list for JIT/AOT compilation",
     "MATE_WORKSPACE_BASE": "Base directory for the MATE cache workspace",
-    "MATE_DISABLE_VERSION_CHECK": "Bypass MATE auxiliary package version checks",
     "MATE_DISABLE_JIT": "Disable runtime JIT and require matching AOT modules",
     "MATE_JIT_VERBOSE": "Show verbose ninja output for runtime JIT builds",
     "MATE_DEEPGEMM_MK_ALIGNMENT": "DeepGEMM contiguous grouped GEMM M alignment (128 or 256)",
@@ -120,7 +122,7 @@ ENV_VARS = {
     "MATE_MCC": "Override the mcc compiler path used by JIT builds",
     "MATE_MUBIN_DIR": "Directory for explicit MUBIN artifact downloads",
     "MATE_MUBIN_NO_DOWNLOAD": "Set to disable automatic MUBIN artifact downloads",
-    "MATE_MUBIN_CHECKSUM_DISABLED": "Set to disable MUBIN artifact checksum verification",
+    "MATE_MUBIN_VERIFY_DISABLED": "Set to disable MUBIN artifact hash verification",
     "MATE_MUBIN_DOWNLOAD_VERBOSE": "Show verbose MUBIN download output (0/1)",
 }
 
@@ -849,16 +851,68 @@ def clear_cache_cmd():
         click.secho(f"Failed to clear JIT cache: {exc}", fg="red")
 
 
+@cli.command("install-mubin-wheel")
+@click.option(
+    "--mate-version",
+    default=None,
+    help="MATE version to match (defaults to the running MATE version).",
+)
+@click.option(
+    "--index-url",
+    default=MATE_WHEEL_INDEX_URL,
+    show_default=True,
+    help="Python package index containing mate-mubin wheels.",
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Print the pip command without running it.",
+)
+def install_mubin_wheel_cmd(
+    mate_version: str | None,
+    index_url: str,
+    dry_run: bool,
+):
+    """Install the mate-mubin wheel matching MATE."""
+    version = _public_version(mate_version or __version__)
+    if version == "unknown":
+        raise click.ClickException(
+            "Unable to resolve the MATE version; pass --mate-version explicitly."
+        )
+
+    requirement = f"mate-mubin=={version}"
+    command = [
+        sys.executable,
+        "-m",
+        "pip",
+        "install",
+        "--upgrade",
+        "--no-deps",
+        "--index-url",
+        index_url,
+        requirement,
+    ]
+    click.echo(shlex.join(command))
+    if dry_run:
+        return
+
+    result = subprocess.run(command, check=False)
+    if result.returncode != 0:
+        raise click.ClickException(
+            f"Failed to install {requirement} (pip exited with {result.returncode})"
+        )
+
+
 @cli.command("download-mubin")
 def download_mubin_cmd():
-    """Download MATE MUBIN runtime and kernel artifacts."""
+    """Download MATE MUBIN metadata and kernel artifacts."""
     try:
         from mate.artifacts import download_artifacts, resolve_mubin_output_dir
 
         output_dir = resolve_mubin_output_dir()
         downloaded = download_artifacts(output_dir)
         click.secho(
-            f"Downloaded {len(downloaded)} MATE MUBIN runtime/kernel files to "
+            f"Downloaded {len(downloaded)} MATE MUBIN metadata/kernel files to "
             f"{output_dir}",
             fg="green",
         )
@@ -884,7 +938,7 @@ def list_mubins_cmd():
     for module, status, module_dir in statuses:
         status_color = {
             "Downloaded": "green",
-            "Runtime only": "cyan",
+            "Metadata only": "cyan",
             "Incomplete": "yellow",
         }.get(status, "red")
         click.secho(f"{module:<20} ", fg="white", nl=False)

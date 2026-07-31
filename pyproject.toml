@@ -12,7 +12,6 @@ classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
@@ -82,7 +81,7 @@ exclude=["mate-mubin*"]
 # Full functionality including safetensors support and TileLang-backed ops
 all = [
     "safetensors>=0.4.0",
-    "tilelang",
+    "tilelang-musa",
 ]
 
 # CLI extension for full replay support (safetensors enables tensor dump/replay)

@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -10,12 +11,10 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from build_utils import build_version_string
 from mate.artifacts import (
     ArtifactPath,
-    ArtifactRuntime,
-    CheckSumHash,
+    KernelMapHash,
     download_artifacts,
+    parse_kernel_map,
     resolve_mubin_artifact_path,
-    resolve_mubin_module_runtime_package_dir,
-    resolve_mubin_runtime_package_dir,
     resolve_mubin_module_dir,
     verify_mubin_module_artifacts,
 )
@@ -36,6 +35,23 @@ def _remove_path(path: Path) -> None:
             path.unlink()
 
 
+def _write_if_changed(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and path.read_text(encoding="utf-8") == content:
+        return
+    path.write_text(content, encoding="utf-8")
+
+
+def _read_existing_build_version(build_meta_file: Path) -> str | None:
+    if not build_meta_file.exists():
+        return None
+    match = re.search(
+        r"(?m)^__version__\s*=\s*['\"]([^'\"]+)['\"]",
+        build_meta_file.read_text(encoding="utf-8"),
+    )
+    return match.group(1) if match else None
+
+
 def _create_build_metadata() -> str:
     version_file = _repo_root / "version.txt"
     if version_file.exists():
@@ -54,14 +70,18 @@ def _create_build_metadata() -> str:
     build_meta_file = _package_dir / "_build_meta.py"
     in_git_repo = (_repo_root / ".git").exists()
     if build_meta_file.exists() and not in_git_repo:
+        existing_version = _read_existing_build_version(build_meta_file)
+        if existing_version is None:
+            raise RuntimeError(f"Invalid MATE MUBIN build metadata: {build_meta_file}")
         print("Build metadata file already exists (not in git repo), keeping it")
-        return version
+        return existing_version
 
-    _package_dir.mkdir(parents=True, exist_ok=True)
-    with open(build_meta_file, "w") as f:
-        f.write('"""Build metadata for mate-mubin package."""\n')
-        f.write(f'__version__ = "{version}"\n')
-        f.write(f'__git_version__ = "{git_version}"\n')
+    _write_if_changed(
+        build_meta_file,
+        '"""Build metadata for mate-mubin package."""\n'
+        f'__version__ = "{version}"\n'
+        f'__git_version__ = "{git_version}"\n',
+    )
 
     print(f"Created build metadata file with version {version}")
     return version
@@ -74,76 +94,24 @@ def _source_mubin_dir() -> Path | None:
     return None
 
 
-def _copy_runtime_payload(source_dir: Path, destination_dir: Path) -> None:
-    checksums_path = source_dir / CheckSumHash.CHECKSUMS_FILE
-    if not checksums_path.is_file():
-        raise RuntimeError(f"Missing MATE MUBIN checksum manifest: {checksums_path}")
-
-    runtime_checksums_path = source_dir / CheckSumHash.RUNTIME_CHECKSUMS_FILE
-    if not runtime_checksums_path.is_file():
-        raise RuntimeError(
-            f"Missing MATE MUBIN runtime checksum manifest: {runtime_checksums_path}"
-        )
+def _copy_payload(source_dir: Path, destination_dir: Path) -> None:
+    kernel_map_path = source_dir / KernelMapHash.KERNEL_MAP_FILE
+    if not kernel_map_path.is_file():
+        raise RuntimeError(f"Missing MATE MUBIN kernel map: {kernel_map_path}")
 
     destination_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(checksums_path, destination_dir / CheckSumHash.CHECKSUMS_FILE)
-    shutil.copyfile(
-        runtime_checksums_path,
-        destination_dir / CheckSumHash.RUNTIME_CHECKSUMS_FILE,
-    )
-    with open(checksums_path, "r", encoding="utf-8") as f:
-        for line in f:
-            stripped = line.strip()
-            if not stripped:
-                continue
-            _, file_name = stripped.split(None, 1)
-            relative_path = Path(resolve_mubin_artifact_path(file_name))
-            destination_path = destination_dir / relative_path
-            destination_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source_dir / relative_path, destination_path)
-
-
-def _copy_required_files(
-    source_dir: Path, destination_dir: Path, files: tuple[str, ...]
-) -> None:
-    missing = [
-        file_name for file_name in files if not (source_dir / file_name).is_file()
-    ]
-    if missing:
-        missing_text = ", ".join(missing)
-        raise RuntimeError(
-            f"Missing MATE MUBIN runtime source files in {source_dir}: {missing_text}"
-        )
-
-    destination_dir.mkdir(parents=True, exist_ok=True)
-    for file_name in files:
-        shutil.copyfile(source_dir / file_name, destination_dir / file_name)
-
-
-def _copy_source_runtime_package(source_dir: Path) -> None:
-    common_source_dir = source_dir / str(ArtifactPath.COMMON).strip("/")
-    _copy_required_files(
-        common_source_dir,
-        resolve_mubin_runtime_package_dir(_mubin_dir),
-        ArtifactRuntime.COMMON_FILES,
-    )
-
-    for module, artifact_path in ArtifactPath.iter_module_paths():
-        artifact_rel = str(artifact_path).strip("/")
-        module_files = ArtifactRuntime.for_module(module)
-        module_source_dir = source_dir / artifact_rel / ArtifactRuntime.PACKAGE_DIR
-        _copy_required_files(
-            module_source_dir,
-            resolve_mubin_module_runtime_package_dir(_mubin_dir, module),
-            module_files,
-        )
+    shutil.copyfile(kernel_map_path, destination_dir / KernelMapHash.KERNEL_MAP_FILE)
+    for entry in parse_kernel_map(kernel_map_path):
+        relative_path = Path(resolve_mubin_artifact_path(entry.file_name))
+        destination_path = destination_dir / relative_path
+        destination_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source_dir / relative_path, destination_path)
 
 
 def _copy_source_mubin_dir(source_dir: Path) -> None:
     for _, artifact_path in ArtifactPath.iter_module_paths():
         artifact_rel = str(artifact_path).strip("/")
-        _copy_runtime_payload(source_dir / artifact_rel, _mubin_dir / artifact_rel)
-    _copy_source_runtime_package(source_dir)
+        _copy_payload(source_dir / artifact_rel, _mubin_dir / artifact_rel)
 
 
 def _verify_staged_mubin_sources() -> None:
@@ -154,6 +122,11 @@ def _verify_staged_mubin_sources() -> None:
                 f"Staged MUBIN artifacts for {module} are missing or failed "
                 f"verification: {module_dir}"
             )
+
+
+def _remove_staging_lock_files() -> None:
+    for lock_path in _mubin_dir.rglob("*.lock"):
+        lock_path.unlink()
 
 
 def _stage_mubin_sources() -> None:
@@ -177,6 +150,7 @@ def _stage_mubin_sources() -> None:
                 os.environ["MATE_MUBIN_DIR"] = original_mubin_dir
         source_text = "remote artifacts"
 
+    _remove_staging_lock_files()
     payload_files = [path for path in _mubin_dir.rglob("*") if path.is_file()]
     if not payload_files:
         raise RuntimeError(f"No MUBIN files staged from {source_text}")

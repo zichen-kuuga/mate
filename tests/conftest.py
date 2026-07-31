@@ -347,8 +347,8 @@ def _get_shard_config():
 
 
 def _stable_shard_id(key: Path, total: int) -> int:
-    if "test_fmha.py" in key.name:
-        return total - 1  # FA3 tests always at the end in file mode
+    if key.name in {"test_fmha.py", "test_fmha_bwd.py"}:
+        return total - 1  # FMHA tests always run on the final shard in file mode
 
     if total == 1:
         return 0
