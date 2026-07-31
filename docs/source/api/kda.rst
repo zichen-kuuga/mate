@@ -9,8 +9,28 @@ For framework integrations that already target FlashKDA Python APIs, prefer
 the ``flash_kda`` wrapper package first. Use the MATE API below when wrapper
 coverage is not enough or when direct operator-level control is required.
 
+KDA (Kimi Delta Attention) covers MATE's direct operator APIs for chunked KDA
+and KDA decode on MUSA. Use this page when the ``flash_kda`` wrapper is not
+enough, or when you need direct control over ``mate.kda`` entrypoints such as
+``chunk_kda`` and ``gated_delta_rule_decode``.
+
 ``chunk_kda`` is MATE's fused chunked KDA operator on MUSA, while
 ``gated_delta_rule_decode`` provides the direct KDA decode API.
+
+Minimal KDA example:
+
+.. code-block:: python
+
+   import torch
+   from mate.kda import chunk_kda
+
+   q = torch.randn((1, 4, 2, 128), device="musa", dtype=torch.bfloat16)
+   k = torch.randn((1, 4, 2, 128), device="musa", dtype=torch.bfloat16)
+   v = torch.randn((1, 4, 4, 128), device="musa", dtype=torch.bfloat16)
+   g = torch.randn((1, 4, 4, 128), device="musa", dtype=torch.bfloat16)
+   beta = torch.randn((1, 4, 4), device="musa", dtype=torch.bfloat16)
+
+   output = chunk_kda(q=q, k=k, v=v, g=g, beta=beta)
 
 Chunk KDA at a glance
 ---------------------

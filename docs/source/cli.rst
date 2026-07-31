@@ -92,6 +92,20 @@ Clear the runtime JIT cache without removing packaged AOT libraries:
 
    mate clear-cache
 
+MUBIN Artifacts
+---------------
+
+Manage MUBIN artifacts for wrapper-backed attention and GEMM paths:
+
+.. code-block:: bash
+
+   mate download-mubin
+   mate list-mubins
+   mate clear-mubin
+
+These commands use the same artifact directory as the MUBIN runtime helpers.
+See :doc:`Diagnostics <diagnostics>` if a path cannot find its artifacts.
+
 Replay Recorded Calls
 ---------------------
 

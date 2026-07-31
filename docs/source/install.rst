@@ -105,10 +105,37 @@ Choose one installation path:
   ``flash_attn_3``, ``flash_mla``, ``flash_kda``, ``deep-gemm``, or
   ``sageattention``. Each delivered wrapper installs the matching ``mate``
   dependency automatically.
+- Local wrapper install: use this for wrapper surfaces that are not part of
+  the delivered package set, such as ``fmha_sm100``.
 - Direct MATE install: use this when you need direct ``mate`` APIs without a
   wrapper.
 - Build from source: use this when you are developing MATE locally or need a
   local build artifact.
+
+MUBIN package options
+~~~~~~~~~~~~~~~~~~~~~
+
+MATE provides two packages for MUBIN-backed workloads:
+
+- ``mate``: core package that compiles or downloads MUBIN kernels on first use.
+- ``mate-mubin``: prebuilt kernels and runtime artifacts for faster startup and
+  offline use.
+
+To install both packages:
+
+.. code-block:: bash
+
+   python -m pip install mate mate-mubin \
+     --index-url https://dl.mthreads.com/repo/api/pypi/pypi/simple
+
+To preload artifacts:
+
+.. code-block:: bash
+
+   mate download-mubin
+   mate list-mubins
+
+If only ``mate`` is installed, MATE downloads MUBIN artifacts on demand.
 
 Delivered wrapper install
 ~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -384,7 +411,7 @@ Wheel install pattern:
    python -m pip install --no-deps dist/flash_attn_3-*.whl
 
 Repeat the same workflow for ``wrappers/FlashMLA``, ``wrappers/MSA``,
-``wrappers/FlashKDA``, ``wrappers/DeepGEMM``, or ``wrappers/SageAttention``
+``wrappers/FlashKDA``, ``wrappers/DeepGEMM``, and ``wrappers/SageAttention``
 when those package surfaces match your framework.
 
 Optional Step 6. Pre-Build AOT Kernels
