@@ -267,6 +267,10 @@ installs, not the delivered wheel source.
      - ``flash_mla``
      - ``flash_mla``
      - FlashMLA style integration
+   * - ``wrappers/MSA``
+     - ``fmha_sm100``
+     - ``fmha_sm100``
+     - MSA fmha_sm100 style integration
    * - ``wrappers/FlashKDA``
      - ``flash_kda``
      - ``flash_kda``
@@ -299,9 +303,9 @@ Wheel install pattern:
    python -m build --wheel
    python -m pip install --no-deps dist/flash_attn_3-*.whl
 
-Repeat the same workflow for ``wrappers/FlashMLA``, ``wrappers/FlashKDA``,
-``wrappers/DeepGEMM``, or ``wrappers/SageAttention`` when those package
-surfaces match your framework.
+Repeat the same workflow for ``wrappers/FlashMLA``, ``wrappers/MSA``,
+``wrappers/FlashKDA``, ``wrappers/DeepGEMM``, or ``wrappers/SageAttention``
+when those package surfaces match your framework.
 
 Optional Step 6. Pre-Build AOT Kernels
 --------------------------------------

@@ -96,6 +96,7 @@ dependency automatically.
 | --- | --- | --- | --- |
 | `wrappers/flash-attention` | `flash_attn_3` | `flash_attn_interface` | FlashAttention-3 style integration |
 | `wrappers/FlashMLA` | `flash_mla` | `flash_mla` | FlashMLA style integration |
+| `wrappers/MSA` | `fmha_sm100` | `fmha_sm100` | MSA fmha_sm100 style integration |
 | `wrappers/FlashKDA` | `flash_kda` | `flash_kda` | FlashKDA style integration |
 | `wrappers/DeepGEMM` | `deep-gemm` | `deep_gemm` | DeepGEMM style integration |
 | `wrappers/SageAttention` | `sageattention` | `sageattention` | SageAttention style integration |

@@ -77,6 +77,9 @@ from .mega_moe import (
     get_fp8_fp8_mega_moe_stage2_module as get_fp8_fp8_mega_moe_stage2_module,
     get_mega_moe_runtime_utils_module as get_mega_moe_runtime_utils_module,
 )
+from .msa_ops import gen_msa_ops_aot as gen_msa_ops_aot
+from .msa_ops import gen_msa_ops_spec as gen_msa_ops_spec
+from .msa_ops import get_msa_ops_module as get_msa_ops_module
 from .moe_fused_gate import gen_moe_fused_gate_aot as gen_moe_fused_gate_aot
 from .moe_fused_gate import gen_moe_fused_gate_spec as gen_moe_fused_gate_spec
 from .moe_fused_gate import get_moe_fused_gate_module as get_moe_fused_gate_module
@@ -127,6 +130,9 @@ __all__ = [
     "get_fp8_fp8_mega_moe_stage1_module",
     "get_fp8_fp8_mega_moe_stage2_module",
     "get_mega_moe_runtime_utils_module",
+    "gen_msa_ops_aot",
+    "gen_msa_ops_spec",
+    "get_msa_ops_module",
     "gen_jit_spec",
     "jit_spec_registry",
     "gen_moe_fused_gate_aot",
@@ -156,6 +162,7 @@ def prewarm_modules(
     include_paged_mqa_logits: bool = False,
     include_kda: bool = False,
     include_mla: bool = False,
+    include_msa: bool = False,
     include_moe_fused_gate: bool = False,
     include_sage_attention: bool = False,
     jobs=None,
@@ -207,6 +214,10 @@ def prewarm_modules(
         from .mla_ops import gen_mla_ops_aot
 
         specs.extend(gen_mla_ops_aot())
+    if include_msa:
+        from .msa_ops import gen_msa_ops_aot
+
+        specs.extend(gen_msa_ops_aot())
     if include_moe_fused_gate:
         from .moe_fused_gate import gen_moe_fused_gate_spec
 

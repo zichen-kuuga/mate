@@ -61,6 +61,10 @@ Select a wrapper package to open its documentation page.
      - ``flash_mla``
      - FlashMLA style APIs
      - MLA metadata, decode, sparse prefill
+   * - :doc:`fmha_sm100 <wrappers/fmha_sm100_wrapper>`
+     - ``fmha_sm100``
+     - MSA fmha_sm100 style APIs
+     - MSA planning, sparse prefill/decode, k2q CSR
    * - :doc:`flash_kda <wrappers/flash_kda_wrapper>`
      - ``flash_kda``
      - FlashKDA style APIs
