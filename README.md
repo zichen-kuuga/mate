@@ -7,9 +7,9 @@ MATE (**M**USA **A**I **T**ensor **E**ngine) is a centralized library for Genera
 ## Highlights
 
 - High-performance attention and GEMM operators for MUSA
-- Mixed-dtype W4A8 MoE GEMM APIs for ragged and masked MoE paths in `0.2.4`
+- Mixed-dtype W4A8 MoE GEMM APIs for ragged and masked MoE paths.
 - Compatibility wrappers for `flash_attn_3`, `sageattention`, `flash_mla`,
-  `flash_kda`, and `deep-gemm`
+  `flash_kda`, `msa` and `deep-gemm`
 - CLI tools for environment checks, configuration inspection, and replay
 
 ## Requirements
