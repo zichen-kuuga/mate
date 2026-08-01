@@ -27,6 +27,36 @@ class _PytestGuardConfig:
     log_allocations: bool
 
 
+@pytest.fixture
+def disable_mudnn_tf32():
+    mudnn = getattr(torch.backends, "mudnn", None)
+    if mudnn is None:
+        yield
+        return
+
+    original_allow_tf32 = mudnn.allow_tf32
+    try:
+        mudnn.allow_tf32 = False
+        yield
+    finally:
+        mudnn.allow_tf32 = original_allow_tf32
+
+
+@pytest.fixture
+def enable_musa_tf32():
+    musa_matmul = torch.backends.musa.matmul
+    mudnn = torch.backends.mudnn
+    original_musa_allow_tf32 = musa_matmul.allow_tf32
+    original_mudnn_allow_tf32 = mudnn.allow_tf32
+    try:
+        musa_matmul.allow_tf32 = True
+        mudnn.allow_tf32 = True
+        yield
+    finally:
+        mudnn.allow_tf32 = original_mudnn_allow_tf32
+        musa_matmul.allow_tf32 = original_musa_allow_tf32
+
+
 def _parse_bool_env(name: str, *, default: bool) -> bool:
     value = os.environ.get(name)
     if value is None:

@@ -1,11 +1,7 @@
 from __future__ import annotations
 
-import os
-
 import pytest
 import torch
-
-os.environ.setdefault("MATE_MUSA_ARCH_LIST", "3.1")
 
 from mate.jit.msa_fwd import (
     _msa_fwd,

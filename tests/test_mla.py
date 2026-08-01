@@ -381,7 +381,6 @@ def test_mla_decode_varlen(
     kv_len,
     max_seqlen_q,
 ) -> None:
-    torch.set_printoptions(sci_mode=False)
     device = torch.device("musa")
 
     qo_len = torch.randint(1, max_seqlen_q + 1, (batch_size,))
@@ -490,7 +489,6 @@ def test_mla_q_not_contig(
     kv_len,
     max_seqlen_q,
 ) -> None:
-    torch.set_printoptions(sci_mode=False)
     device = torch.device("musa")
 
     head_dim_ckv = 512

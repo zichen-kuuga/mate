@@ -45,7 +45,6 @@ from torch.testing import assert_close as cmp  # noqa: F401
 from mate.jit.attention.fmha.fmha_utils import round_multiple
 
 # from mate.jit.fmha import _fmha_fwd as jit_fmha_fwd  # noqa: F401
-torch.set_printoptions(sci_mode=False, precision=4, linewidth=200)
 
 USE_FAKE_MODE = is_dry_run_enabled()
 
@@ -1827,7 +1826,6 @@ def test_combine(
             out[batch_idx, cur_seqlen_q:] = 0
             lse[batch_idx, cur_seqlen_q:] = 0
 
-    torch.set_printoptions(sci_mode=False)
     atol, rtol = 1.5e-2, 1e-2
     torch.testing.assert_close(lse, ref_lse, atol=atol, rtol=rtol)
     torch.testing.assert_close(out, ref_out.to(out.dtype), atol=atol, rtol=rtol)

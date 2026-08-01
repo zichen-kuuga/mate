@@ -395,9 +395,9 @@ def test_varlen_fast_attn(
     deterministic: bool,
     pytestconfig: pytest.Config,
 ) -> None:
-    torch.set_default_device("musa")
     torch.manual_seed(42)
     torch.musa.manual_seed(42)
+    device = torch.device("musa")
     query_lens = [x[0] for x in seq_lens]
     kv_lens = [x[1] for x in seq_lens]
     num_query_heads = num_heads[0]
@@ -412,14 +412,21 @@ def test_varlen_fast_attn(
     if is_varlen:
         query = torch.randn(
             (sum(query_lens), num_query_heads, head_size_qk),
+            device=device,
             dtype=dtype,
             requires_grad=True,
         )
         key_cache = torch.randn(
-            (sum(kv_lens), num_kv_heads, head_size_qk), dtype=dtype, requires_grad=True
+            (sum(kv_lens), num_kv_heads, head_size_qk),
+            device=device,
+            dtype=dtype,
+            requires_grad=True,
         )
         value_cache = torch.randn(
-            (sum(kv_lens), num_kv_heads, head_size_v), dtype=dtype, requires_grad=True
+            (sum(kv_lens), num_kv_heads, head_size_v),
+            device=device,
+            dtype=dtype,
+            requires_grad=True,
         )
         query.retain_grad()
         key_cache.retain_grad()
@@ -429,11 +436,11 @@ def test_varlen_fast_attn(
 
     q_fa, k_fa, v_fa = map(clone_with_grad, (query, key_cache, value_cache))
 
-    cu_query_lens = torch.tensor([0] + query_lens, dtype=torch.int32).cumsum(
-        dim=0, dtype=torch.int32
-    )
+    cu_query_lens = torch.tensor(
+        [0] + query_lens, device=device, dtype=torch.int32
+    ).cumsum(dim=0, dtype=torch.int32)
 
-    cu_kv_lens = torch.tensor([0] + kv_lens, dtype=torch.int32).cumsum(
+    cu_kv_lens = torch.tensor([0] + kv_lens, device=device, dtype=torch.int32).cumsum(
         dim=0, dtype=torch.int32
     )
 
@@ -551,9 +558,9 @@ def test_bshd_fast_attn(
     deterministic: bool,
     pytestconfig: pytest.Config,
 ) -> None:
-    torch.set_default_device("musa")
     torch.manual_seed(42)
     torch.musa.manual_seed(42)
+    device = torch.device("musa")
     query_lens = [x[0] for x in seq_lens]
     kv_lens = [x[1] for x in seq_lens]
     num_query_heads = num_heads[0]
@@ -570,16 +577,19 @@ def test_bshd_fast_attn(
     assert len(set(kv_lens)) == 1
     query = torch.randn(
         (batch, max_query_len, num_query_heads, head_size_qk),
+        device=device,
         dtype=dtype,
         requires_grad=True,
     )
     key_cache = torch.randn(
         (batch, max_kv_len, num_kv_heads, head_size_qk),
+        device=device,
         dtype=dtype,
         requires_grad=True,
     )
     value_cache = torch.randn(
         (batch, max_kv_len, num_kv_heads, head_size_v),
+        device=device,
         dtype=dtype,
         requires_grad=True,
     )
