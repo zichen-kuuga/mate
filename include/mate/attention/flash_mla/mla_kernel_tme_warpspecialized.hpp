@@ -151,8 +151,8 @@ struct MlaKernelTmeWarpSpecialized {
     CollectiveEpilogue epilogue;
 
     if constexpr (UseTrivialScheduler) {
-      auto [qo_coord, heads_coord, batch_coord] = static_cast<uint3>(blockIdx);
-      auto blk_coord                            = make_coord(qo_coord, batch_coord, heads_coord);
+      auto [qo_coord, split_coord, batch_coord] = static_cast<uint3>(blockIdx);
+      auto blk_coord                            = make_coord(qo_coord, batch_coord, split_coord);
 
       struct WorkloadInfo {
         int start_block_idx;
@@ -185,9 +185,8 @@ struct MlaKernelTmeWarpSpecialized {
                  warp_squad_role == WarpSquadRole::Consumer2 || warp_squad_role == WarpSquadRole::Consumer3) {
         auto [Q, PageSize, D, H, PageCount, B, TotalQ, MaxQ] = params.problem_size;
         auto [D_latent, D_rope]                              = D;
-        int  num_heads_k                                     = params.mainloop.num_heads_k;
-        auto problem_size = make_shape(Q, cur_seqlen, D_latent, D_latent, H * num_heads_k, num_heads_k, B);
-        auto results      = mainloop.compute(blk_coord,
+        auto problem_size                                    = make_shape(Q, cur_seqlen, D_latent, D_latent, H, 1, B);
+        auto results                                         = mainloop.compute(blk_coord,
                                         params.mainloop,
                                         problem_size,
                                         pipeline_qk_latent,
@@ -204,8 +203,8 @@ struct MlaKernelTmeWarpSpecialized {
 
         typename CollectiveMainloop::TiledMmaPV tiled_mma_pv;
         auto consumer_qo_coord  = get<0>(blk_coord) * NumMmaWarpSquads + consumer_warp_squad_idx;
-        auto problem_size_epi   = make_shape(Q * H, D_latent, H * num_heads_k, num_heads_k, B, TotalQ, MaxQ);
-        auto blk_coord_epilogue = make_coord(qo_coord, heads_coord, _0{}, batch_coord);
+        auto problem_size_epi   = make_shape(Q * H, cur_seqlen, H, 1, B, TotalQ, MaxQ);
+        auto blk_coord_epilogue = make_coord(qo_coord, _0{}, _0{}, batch_coord);
 
         int               split_idx = 0;
         epilogue.template operator()<true>(blk_coord_epilogue,
@@ -264,7 +263,7 @@ struct MlaKernelTmeWarpSpecialized {
 
           WorkloadInfo workload{start_block_idx, end_block_idx, seqlen_k};
 
-          auto blk_coord = make_coord(qo_coord, batch_idx, heads_coord);
+          auto blk_coord = make_coord(qo_coord, batch_idx, 0);
 
           if (warp_squad_role == WarpSquadRole::Producer) {
             mainloop.load(params.mainloop,
@@ -286,8 +285,7 @@ struct MlaKernelTmeWarpSpecialized {
             // int cur_seqlen = params.mainloop.ptr_seqlen[batch_coord];
             int cur_seqlen = workload.seqlen_k;
 
-            int  num_heads_k  = params.mainloop.num_heads_k;
-            auto problem_size = make_shape(Q, cur_seqlen, D_latent, D_latent, H * num_heads_k, num_heads_k, B);
+            auto problem_size = make_shape(Q, cur_seqlen, D_latent, D_latent, H, 1, B);
 
             auto results = mainloop.compute(blk_coord,
                                             params.mainloop,
@@ -306,8 +304,8 @@ struct MlaKernelTmeWarpSpecialized {
 
             typename CollectiveMainloop::TiledMmaPV tiled_mma_pv;
             auto consumer_qo_coord  = get<0>(blk_coord) * NumMmaWarpSquads + consumer_warp_squad_idx;
-            auto problem_size_epi   = make_shape(Q * H, D_latent, H * num_heads_k, num_heads_k, B, TotalQ, MaxQ);
-            auto blk_coord_epilogue = make_coord(qo_coord, heads_coord, _0{}, batch_idx);
+            auto problem_size_epi   = make_shape(Q * H, cur_seqlen, H, 1, B, TotalQ, MaxQ);
+            auto blk_coord_epilogue = make_coord(qo_coord, _0{}, _0{}, batch_idx);
 
             int split_idx = params.tile_scheduler.num_splits_ptr[batch_idx] + n_split_idx;
 

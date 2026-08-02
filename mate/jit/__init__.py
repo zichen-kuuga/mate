@@ -211,9 +211,9 @@ def prewarm_modules(
 
         specs.append(gen_kda_fused_ops_spec())
     if include_mla:
-        from .mla_ops import gen_mla_ops_aot
+        from .mla_ops import gen_mla_ops_spec
 
-        specs.extend(gen_mla_ops_aot())
+        specs.append(gen_mla_ops_spec())
     if include_msa:
         from .msa_ops import gen_msa_ops_aot
 

@@ -10,11 +10,6 @@ import torch.nn.functional as F
 CHUNK_SIZE = 32
 HEAD_SIZE = 128
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("MATE_MUSA_ARCH_LIST") is None,
-    reason="Set MATE_MUSA_ARCH_LIST=3.1 to run JIT-backed KDA tests.",
-)
-
 
 def exclusive_cumsum(seq_lens: list[int]) -> list[int]:
     out = [0]

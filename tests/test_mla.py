@@ -1,58 +1,43 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
-import itertools
-import math
-
 import pytest
 import torch
 import torch_musa  # noqa: F401
+import math
 import mate
-from mate.execution_context import (
-    empty_if_dry_run,
-    is_dry_run_enabled,
-    maybe_fake_tensor_mode,
-)
 from mate.jit.runtime import ffi_to_torch  # noqa: F401
 from mate.mha_interface import flash_attn_with_kvcache
 from mate.testing import supported_musa_compute_capability
 
-USE_FAKE_MODE = is_dry_run_enabled()
-
 
 def generate_kv_from_cache(ckv, kpe, kv_len, batch_size, num_heads):
-    if ckv.dim() == 3:
-        ckv = ckv.unsqueeze(2)
-        kpe = kpe.unsqueeze(2)
-
-    bs_page_num, page_size, num_heads_k, ckv_dim = ckv.shape
+    bs_page_num, page_size, ckv_dim = ckv.shape
     page_num = bs_page_num // batch_size
-    _, _, _, kpe_dim = kpe.shape
-    ckv = ckv.reshape(batch_size, page_num * page_size, num_heads_k, ckv_dim)
-    kpe = kpe.reshape(batch_size, page_num * page_size, num_heads_k, kpe_dim)
-    ckv = ckv[:, :kv_len]
-    kpe = kpe[:, :kv_len]
-    head_ratio = num_heads // num_heads_k
+    _, _, kpe_dim = kpe.shape
+    ckv = ckv.view(batch_size, page_num * page_size, ckv_dim)
+    kpe = kpe.view(batch_size, page_num * page_size, kpe_dim)
+    ckv = ckv[:, :kv_len, :]
+    kpe = kpe[:, :kv_len, :]
     k = (
         torch.cat([ckv, kpe], dim=-1)
-        .repeat_interleave(head_ratio, dim=2)
-        .reshape(batch_size * kv_len, num_heads, ckv_dim + kpe_dim)
+        .view(-1, 1, ckv_dim + kpe_dim)
+        .repeat_interleave(num_heads, dim=1)
     )
-    v = ckv.repeat_interleave(head_ratio, dim=2)
+    # v = ckv.repeat_interleave(num_heads, dim=1)
+    v = ckv.view(batch_size, kv_len, 1, ckv_dim).repeat_interleave(num_heads, dim=2)
 
     return k, v
 
 
 def generate_kv_from_cache_varlen(ckv, kpe, batch_size, num_heads_q, num_heads_k):
-    if ckv.dim() == 3:
-        ckv = ckv.unsqueeze(2)
-        kpe = kpe.unsqueeze(2)
-
-    _, _, num_heads_k_cache, _ = ckv.shape
-    assert num_heads_k_cache == num_heads_k
-    head_ratio = num_heads_q // num_heads_k
-    k = torch.cat([ckv, kpe], dim=-1).repeat_interleave(head_ratio, dim=-2)
-    v = ckv.repeat_interleave(head_ratio, dim=-2)
+    bs_page_num, page_size, ckv_dim = ckv.shape
+    page_num = bs_page_num // batch_size
+    _, _, kpe_dim = kpe.shape
+    ckv = ckv.view(batch_size * page_num, page_size, num_heads_k, ckv_dim)
+    kpe = kpe.view(batch_size * page_num, page_size, num_heads_k, kpe_dim)
+    k = torch.cat([ckv, kpe], dim=-1).repeat_interleave(num_heads_q, dim=-2)
+    v = ckv.repeat_interleave(num_heads_q // num_heads_k, dim=-2)
 
     return k, v
 
@@ -152,7 +137,6 @@ def attention_ref_varlen(
 
 
 @supported_musa_compute_capability([31])
-@maybe_fake_tensor_mode(fake=USE_FAKE_MODE)
 @pytest.mark.parametrize("batch_size", [1, 56, 60])
 @pytest.mark.parametrize("kv_len", [33, 97, 129])
 @pytest.mark.parametrize("qo_len", [1, 3, 5])
@@ -195,18 +179,24 @@ def test_fa_interface(
         0, batch_size * pages_num, device=device, dtype=torch.int32
     ).reshape(batch_size, pages_num)
 
+    k, v = generate_kv_from_cache(ckv, kpe, kv_len, batch_size, num_heads)
+    q = torch.cat([q_nope, q_pe], dim=-1)
+    o_ref, lse_ref = attention_ref(batch_size, q, k, v, causal, sm_scale)
+
     # ckv&kpe should be contiguous
     kv_concat = torch.cat([ckv, kpe], dim=-1)
-    k_cache = kv_concat[:, :, head_dim_ckv:].unsqueeze(2)
-    v_cache = kv_concat[:, :, :head_dim_ckv].unsqueeze(2)
+    use_flash_mla_asm = num_heads == 128
+    k_cache = kv_concat[:, :, head_dim_ckv:]
+    v_cache = kv_concat[:, :, :head_dim_ckv]
+    if not use_flash_mla_asm:
+        k_cache = k_cache.unsqueeze(2)
+        v_cache = v_cache.unsqueeze(2)
 
     workspace_buffer = torch.empty(128 * 1024 * 1024, device=device, dtype=torch.uint8)
 
     scheduler_metadata = None
 
-    if USE_FAKE_MODE:
-        scheduler_metadata = (workspace_buffer, True)
-    elif schedule_mode == "inited":
+    if use_flash_mla_asm and schedule_mode == "inited":
         # Used to init schedule info
         flash_attn_with_kvcache(
             q_pe,
@@ -221,7 +211,7 @@ def test_fa_interface(
             return_softmax_lse=True,
         )
         scheduler_metadata = (workspace_buffer, True)
-    elif schedule_mode == "uninited":
+    elif use_flash_mla_asm and schedule_mode == "uninited":
         scheduler_metadata = (workspace_buffer, False)
 
     o, lse, *rest = flash_attn_with_kvcache(
@@ -236,11 +226,8 @@ def test_fa_interface(
         scheduler_metadata=scheduler_metadata,
         return_softmax_lse=True,
     )
-    lse = lse.transpose(1, 2).contiguous()
-
-    k, v = generate_kv_from_cache(ckv, kpe, kv_len, batch_size, num_heads)
-    q = torch.cat([q_nope, q_pe], dim=-1)
-    o_ref, lse_ref = attention_ref(batch_size, q, k, v, causal, sm_scale)
+    if not use_flash_mla_asm:
+        lse = lse.transpose(1, 2).contiguous()
 
     atol, rtol = 1.5e-2, 1e-2
     torch.testing.assert_close(o, o_ref, atol=atol, rtol=rtol)
@@ -248,20 +235,10 @@ def test_fa_interface(
 
 
 @supported_musa_compute_capability([31])
-@maybe_fake_tensor_mode(fake=USE_FAKE_MODE)
 @pytest.mark.parametrize("batch_size", [1, 56, 60])
 @pytest.mark.parametrize("kv_len", [33, 97, 129])
 @pytest.mark.parametrize("qo_len", [1, 3, 5])
-@pytest.mark.parametrize(
-    "num_heads_q,num_heads_k",
-    [
-        (num_heads_q, num_heads_k)
-        for num_heads_q, num_heads_k in itertools.product(
-            [1, 3, 8, 9, 16, 32, 63, 64, 126, 128], [1, 2, 3, 8]
-        )
-        if num_heads_q % num_heads_k == 0
-    ],
-)
+@pytest.mark.parametrize("num_heads", [8, 16, 32, 64, 128])
 @pytest.mark.parametrize("causal", [False, True])
 @pytest.mark.parametrize("page_size", [64])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.half])
@@ -269,8 +246,7 @@ def test_flashmla_interface(
     batch_size,
     kv_len,
     qo_len,
-    num_heads_q,
-    num_heads_k,
+    num_heads,
     causal,
     page_size,
     dtype,
@@ -280,13 +256,13 @@ def test_flashmla_interface(
     head_dim_ckv = 512
     head_dim_kpe = 64
     q_nope = torch.randn(
-        qo_len, num_heads_q, batch_size, head_dim_ckv, dtype=dtype, device=device
+        qo_len, num_heads, batch_size, head_dim_ckv, dtype=dtype, device=device
     ).permute(2, 0, 1, 3)
     q_pe = torch.randn(
-        qo_len, num_heads_q, batch_size, head_dim_kpe, dtype=dtype, device=device
+        qo_len, num_heads, batch_size, head_dim_kpe, dtype=dtype, device=device
     ).permute(2, 0, 1, 3)
     pages_num = math.ceil(kv_len / page_size)
-    num_layers = num_heads_k + 2
+    num_layers = 3
     ckv = torch.randn(
         batch_size * pages_num,
         page_size,
@@ -303,12 +279,8 @@ def test_flashmla_interface(
         dtype=dtype,
         device=device,
     )
-    if num_heads_k == 1:
-        ckv = ckv[:, :, 1, :]
-        kpe = kpe[:, :, 1, :]
-    else:
-        ckv = ckv[:, :, 1 : num_heads_k + 1, :]
-        kpe = kpe[:, :, 1 : num_heads_k + 1, :]
+    ckv = ckv[:, :, 1, :]
+    kpe = kpe[:, :, 1, :]
 
     sm_scale = 1.0 / ((512 + 64) ** 0.5)  # use head dimension before matrix absorption
     kv_lens = torch.full((batch_size,), kv_len, dtype=torch.int32, device=device)
@@ -316,21 +288,21 @@ def test_flashmla_interface(
         0, batch_size * pages_num, device=device, dtype=torch.int32
     ).reshape(batch_size, pages_num)
 
+    k, v = generate_kv_from_cache(ckv, kpe, kv_len, batch_size, num_heads)
     q = torch.cat([q_nope, q_pe], dim=-1)
 
-    tile_scheduler_metadata, num_splits = empty_if_dry_run(
-        mate.flashmla.get_mla_metadata,
-        empty_values=(
-            torch.empty((1, 8), dtype=torch.int32, device=device),
-            torch.empty((batch_size + 1,), dtype=torch.int32, device=device),
-        ),
-    )(kv_lens, qo_len * num_heads_q // num_heads_k, num_heads_k)
-    kv_cache = torch.cat([ckv, kpe], dim=-1)
-    if kv_cache.dim() == 3:
-        kv_cache = kv_cache.unsqueeze(-2)
+    o_ref, lse_ref = attention_ref(
+        batch_size, q.to("cpu"), k.to("cpu"), v.to("cpu"), causal, sm_scale
+    )
+    o_ref = o_ref.to(device)
+    lse_ref = lse_ref.to(device)
+
+    tile_scheduler_metadata, num_splits = mate.flashmla.get_mla_metadata(
+        kv_lens, qo_len * num_heads // 1, 1
+    )
     o, lse = mate.flashmla.flash_mla_with_kvcache(
         q,
-        kv_cache,
+        torch.cat([ckv, kpe], dim=-1).unsqueeze(-2),
         page_table,
         kv_lens,
         head_dim_ckv,
@@ -340,30 +312,13 @@ def test_flashmla_interface(
         causal,
     )
 
-    k, v = generate_kv_from_cache(ckv, kpe, kv_len, batch_size, num_heads_q)
-    o_ref, lse_ref = attention_ref(
-        batch_size, q.to("cpu"), k.to("cpu"), v.to("cpu"), causal, sm_scale
-    )
-    o_ref = o_ref.to(device)
-    lse_ref = lse_ref.transpose(1, 2).contiguous().to(device)
-
     atol, rtol = 1.5e-2, 1e-2
     torch.testing.assert_close(o, o_ref, atol=atol, rtol=rtol)
     torch.testing.assert_close(lse, lse_ref, atol=atol, rtol=rtol)
 
 
 @supported_musa_compute_capability([31])
-@maybe_fake_tensor_mode(fake=USE_FAKE_MODE)
-@pytest.mark.parametrize(
-    "num_heads_q,num_heads_k",
-    [
-        (num_heads_q, num_heads_k)
-        for num_heads_q, num_heads_k in itertools.product(
-            [1, 3, 8, 9, 16, 32, 63, 64, 126, 128], [1, 2, 3, 8]
-        )
-        if num_heads_q % num_heads_k == 0
-    ],
-)
+@pytest.mark.parametrize("num_heads_q", [8, 16, 32, 64, 128])
 @pytest.mark.parametrize("block_size", [64])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.half])
 @pytest.mark.parametrize("is_causal", [True, False])
@@ -372,8 +327,7 @@ def test_flashmla_interface(
 @pytest.mark.parametrize("max_seqlen_q", [3])
 @torch.inference_mode()
 def test_mla_decode_varlen(
-    num_heads_q: int,
-    num_heads_k: int,
+    num_heads_q: tuple[int, int],
     dtype: torch.dtype,
     block_size: int,
     is_causal,
@@ -382,6 +336,8 @@ def test_mla_decode_varlen(
     max_seqlen_q,
 ) -> None:
     device = torch.device("musa")
+
+    num_heads_k = 1
 
     qo_len = torch.randint(1, max_seqlen_q + 1, (batch_size,))
     kv_lens = torch.full((batch_size,), kv_len, dtype=torch.int32, device=device)
@@ -392,9 +348,8 @@ def test_mla_decode_varlen(
     )
     head_dim_ckv = 512
     head_dim_kpe = 64
-    total_q = batch_size * max_seqlen_q if USE_FAKE_MODE else sum(qo_len)
     q = torch.randn(
-        total_q,
+        sum(qo_len),
         num_heads_q,
         head_dim_ckv + head_dim_kpe,
         dtype=dtype,
@@ -402,23 +357,21 @@ def test_mla_decode_varlen(
     )
     q_nope = q[:, :, :head_dim_ckv]
     q_pe = q[:, :, head_dim_ckv:]
-    pages_num = math.ceil(kv_len / block_size)
+    pages_num = math.ceil(max(kv_lens) / block_size)
     ckv = torch.randn(
         batch_size * pages_num,
         block_size,
-        num_heads_k + 2,
         head_dim_ckv,
         dtype=dtype,
         device=device,
-    )[:, :, 1 : num_heads_k + 1, :]
+    )
     kpe = torch.randn(
         batch_size * pages_num,
         block_size,
-        num_heads_k + 2,
         head_dim_kpe,
         dtype=dtype,
         device=device,
-    )[:, :, 1 : num_heads_k + 1, :]
+    )
     sm_scale = 1.0 / (
         (head_dim_ckv + head_dim_kpe) ** 0.5
     )  # use head dimension before matrix absorption
@@ -430,9 +383,18 @@ def test_mla_decode_varlen(
         dtype=torch.int32,
         device=device,
     ).reshape(batch_size, pages_num)
-    kv_concat = torch.cat([ckv, kpe], dim=-1)
-    workspace_buffer = torch.zeros(128 * 1024 * 1024, device=device, dtype=torch.uint8)
-    scheduler_metadata = (workspace_buffer, USE_FAKE_MODE)
+    k, v = generate_kv_from_cache_varlen(ckv, kpe, batch_size, num_heads_q, num_heads_k)
+
+    kv_concat = torch.cat([ckv, kpe], dim=-1).unsqueeze(2)
+    o_ref, lse_ref = attention_ref_varlen(
+        q, k, v, kv_lens, cu_seqlens_q, page_table, is_causal, sm_scale
+    )
+    scheduler_metadata = None
+    if num_heads_q == 128:
+        workspace_buffer = torch.zeros(
+            128 * 1024 * 1024, device=device, dtype=torch.uint8
+        )
+        scheduler_metadata = (workspace_buffer, False)
     o, lse, *rest = flash_attn_with_kvcache(
         q=q_pe,
         k_cache=kv_concat[..., head_dim_ckv:],
@@ -454,22 +416,13 @@ def test_mla_decode_varlen(
         sm_margin=0,
         return_softmax_lse=True,
     )
-
-    k, v = generate_kv_from_cache_varlen(ckv, kpe, batch_size, num_heads_q, num_heads_k)
-    o_ref, lse_ref = attention_ref_varlen(
-        q, k, v, kv_lens, cu_seqlens_q, page_table, is_causal, sm_scale
-    )
     atol, rtol = 1.5e-2, 1e-2
     torch.testing.assert_close(lse, lse_ref, atol=atol, rtol=rtol)
     torch.testing.assert_close(o, o_ref, atol=atol, rtol=rtol)
 
 
 @supported_musa_compute_capability([31])
-@maybe_fake_tensor_mode(fake=USE_FAKE_MODE)
-@pytest.mark.parametrize(
-    "num_heads_q,num_heads_k",
-    [(32, 1), (128, 1), (2, 2), (8, 2), (9, 3)],
-)
+@pytest.mark.parametrize("num_heads_q", [32, 128])
 @pytest.mark.parametrize("block_size", [64])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.half])
 @pytest.mark.parametrize("is_causal", [True, False])
@@ -479,8 +432,7 @@ def test_mla_decode_varlen(
 @pytest.mark.parametrize("max_seqlen_q", [3])
 @torch.inference_mode()
 def test_mla_q_not_contig(
-    num_heads_q: int,
-    num_heads_k: int,
+    num_heads_q: tuple[int, int],
     dtype: torch.dtype,
     block_size: int,
     is_causal,
@@ -493,6 +445,7 @@ def test_mla_q_not_contig(
 
     head_dim_ckv = 512
     head_dim_kpe = 64
+    num_heads_k = 1
     sm_scale = 1.0 / (
         (head_dim_ckv + head_dim_kpe) ** 0.5
     )  # use head dimension before matrix absorption
@@ -517,10 +470,9 @@ def test_mla_q_not_contig(
             .to(device)
         )
 
-        total_q = batch_size * max_seqlen_q if USE_FAKE_MODE else sum(qo_len)
         q = torch.randn(
             num_heads_q,
-            total_q,
+            sum(qo_len),
             head_dim_ckv + head_dim_kpe,
             dtype=dtype,
             device=device,
@@ -530,23 +482,21 @@ def test_mla_q_not_contig(
     q_pe = q[:, :, head_dim_ckv:]
 
     kv_lens = torch.full((batch_size,), kv_len, dtype=torch.int32, device=device)
-    pages_num = math.ceil(kv_len / block_size)
+    pages_num = math.ceil(max(kv_lens) / block_size)
     ckv = torch.randn(
         batch_size * pages_num,
         block_size,
-        num_heads_k + 2,
         head_dim_ckv,
         dtype=dtype,
         device=device,
-    )[:, :, 1 : num_heads_k + 1, :]
+    )
     kpe = torch.randn(
         batch_size * pages_num,
         block_size,
-        num_heads_k + 2,
         head_dim_kpe,
         dtype=dtype,
         device=device,
-    )[:, :, 1 : num_heads_k + 1, :]
+    )
     page_table = torch.arange(
         0,
         batch_size * pages_num,
@@ -554,16 +504,24 @@ def test_mla_q_not_contig(
         device=device,
     ).reshape(batch_size, pages_num)
 
-    kv_concat = torch.cat([ckv, kpe], dim=-1)
+    if not is_varlen:
+        k, v = generate_kv_from_cache(ckv, kpe, kv_len, batch_size, num_heads_q)
+        o_ref, lse_ref = attention_ref(batch_size, q, k, v, is_causal, sm_scale)
+
+    else:
+        k, v = generate_kv_from_cache_varlen(
+            ckv, kpe, batch_size, num_heads_q, num_heads_k
+        )
+        o_ref, lse_ref = attention_ref_varlen(
+            q, k, v, kv_lens, cu_seqlens_q, page_table, is_causal, sm_scale
+        )
+
+    kv_concat = torch.cat([ckv, kpe], dim=-1).unsqueeze(2)
 
     if not is_varlen:
-        tile_scheduler_metadata, num_splits = empty_if_dry_run(
-            mate.flashmla.get_mla_metadata,
-            empty_values=(
-                torch.empty((1, 8), dtype=torch.int32, device=device),
-                torch.empty((batch_size + 1,), dtype=torch.int32, device=device),
-            ),
-        )(kv_lens, max_seqlen_q * num_heads_q // num_heads_k, num_heads_k)
+        tile_scheduler_metadata, num_splits = mate.flashmla.get_mla_metadata(
+            kv_lens, max_seqlen_q * num_heads_q // 1, 1
+        )
         o, lse = mate.flashmla.flash_mla_with_kvcache(
             q,
             kv_concat,
@@ -576,10 +534,12 @@ def test_mla_q_not_contig(
             is_causal,
         )
     else:
-        workspace_buffer = torch.zeros(
-            128 * 1024 * 1024, device=device, dtype=torch.uint8
-        )
-        scheduler_metadata = (workspace_buffer, USE_FAKE_MODE)
+        scheduler_metadata = None
+        if num_heads_q == 128:
+            workspace_buffer = torch.zeros(
+                128 * 1024 * 1024, device=device, dtype=torch.uint8
+            )
+            scheduler_metadata = (workspace_buffer, False)
         o, lse, *rest = flash_attn_with_kvcache(
             q=q_pe,
             k_cache=kv_concat[..., head_dim_ckv:],
@@ -600,18 +560,6 @@ def test_mla_q_not_contig(
             pack_gqa=None,
             sm_margin=0,
             return_softmax_lse=True,
-        )
-
-    if not is_varlen:
-        k, v = generate_kv_from_cache(ckv, kpe, kv_len, batch_size, num_heads_q)
-        o_ref, lse_ref = attention_ref(batch_size, q, k, v, is_causal, sm_scale)
-        lse_ref = lse_ref.transpose(1, 2).contiguous()
-    else:
-        k, v = generate_kv_from_cache_varlen(
-            ckv, kpe, batch_size, num_heads_q, num_heads_k
-        )
-        o_ref, lse_ref = attention_ref_varlen(
-            q, k, v, kv_lens, cu_seqlens_q, page_table, is_causal, sm_scale
         )
 
     atol, rtol = 1.5e-2, 1e-2

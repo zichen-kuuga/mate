@@ -14,7 +14,6 @@ template <class Element,
           class StrideO,
           class StrideLSE,
           bool VarlenQ,
-          int  HeadRatio,
           int  FragmentSize = 4>
 struct MlaFwdEpilogue {
   struct Arguments {
@@ -62,64 +61,7 @@ struct MlaFwdEpilogue {
       int B      = B_;
       int TotalQ = TotalQ_;
       int MaxQ   = MaxQ_;
-
-      constexpr int h_r = HeadRatio;
-
-      MUTLASS_PRAGMA_UNROLL
-      for (int i = 0; i < size(lse); ++i) {
-        if (lse(i) == -std::numeric_limits<ElementAccumulator>::infinity()) {
-          lse(i) = std::numeric_limits<ElementAccumulator>::infinity();
-        }
-      }
-
-      if constexpr (HeadRatio != 1) {
-        int const k_head_idx = get<1>(blk_coord);
-        int const batch_idx  = get<3>(blk_coord);
-
-        auto o_seq_stride   = get<0>(params.stride_O);
-        auto o_head_stride  = get<0>(get<2>(params.stride_O));
-        auto o_batch_stride = get<1>(get<2>(params.stride_O));
-
-        auto lse_seq_stride   = get<0>(params.stride_LSE);
-        auto lse_head_stride  = get<0>(get<1>(params.stride_LSE));
-        auto lse_batch_stride = get<1>(get<1>(params.stride_LSE));
-
-        Tensor mLSE_in = make_tensor(
-            make_gmem_ptr(params.ptr_LSE),
-            make_shape(make_shape(Int<HeadRatio>{}, VarlenQ ? TotalQ : Q / h_r), HK, VarlenQ ? 1 : B),
-            make_stride(make_stride(lse_head_stride, lse_seq_stride), h_r * lse_head_stride, lse_batch_stride))(
-            _, k_head_idx, VarlenQ ? 0 : batch_idx);
-        Tensor mLSE = [&] {
-          if constexpr (VarlenQ) {
-            return domain_offset(make_coord(make_coord(_0{}, seq_q_begin)), mLSE_in);
-          } else {
-            return mLSE_in;
-          }
-        }();
-        using PackGQAEpilogueManager = ::mate::attention::fmha::PackGQAManager<Element,
-                                                                               HeadRatio,
-                                                                               get<0>(EpilogueTileShape{}),
-                                                                               get<1>(EpilogueTileShape{}),
-                                                                               NumThreadsPerWarpSquad>;
-        PackGQAEpilogueManager::template store_LSE<false>(tiled_mma, lse, mLSE, thread_idx, consumer_qo_coord, Q / h_r);
-
-        Tensor mO_in = make_tensor(
-            make_gmem_ptr(params.ptr_O),
-            make_shape(make_shape(Int<HeadRatio>{}, VarlenQ ? TotalQ : Q / h_r), D_VO, make_shape(HK, VarlenQ ? 1 : B)),
-            make_stride(
-                make_stride(o_head_stride, o_seq_stride), _1{}, make_stride(h_r * o_head_stride, o_batch_stride)))(
-            _, _, make_coord(k_head_idx, VarlenQ ? 0 : batch_idx));
-        Tensor mO = [&] {
-          if constexpr (VarlenQ) {
-            return domain_offset(make_coord(make_coord(_0{}, seq_q_begin), _0{}), mO_in);
-          } else {
-            return mO_in;
-          }
-        }();
-        Tensor acc_mn = make_tensor(acc.data(), layout_acc_mn(tiled_mma, acc.layout()));
-        PackGQAEpilogueManager::template store_O<false>(tiled_mma, acc_mn, mO, thread_idx, consumer_qo_coord, Q / h_r);
-        return;
-      }
+      int h_r    = HQ / HK;
 
       auto mLSE_in = [&] {
         if constexpr (!VarlenQ) {
@@ -129,7 +71,7 @@ struct MlaFwdEpilogue {
         } else {  // domain offset for varlen Q; Q is seqlen_q for current batch.
           return domain_offset(make_coord(seq_q_begin, _0{}, make_coord(_0{}, _0{})),
                                make_tensor(make_gmem_ptr(params.ptr_LSE),
-                                           make_shape(TotalQ, D_VO, make_shape(HK, 1)),
+                                           make_shape(Q, D_VO, make_shape(HK, 1)),
                                            make_stride(_1{}, _0{}, get<1>(params.stride_LSE))));
         }
       }();
@@ -146,8 +88,8 @@ struct MlaFwdEpilogue {
           return make_tensor(make_gmem_ptr(params.ptr_O), make_shape(Q, D_VO, make_shape(HK, B)), params.stride_O);
         } else {  // domain offset for varlen Q; Q is seqlen_q for current batch.
           return domain_offset(
-              make_coord(seq_q_begin, _0{}, make_coord(_0{}, _0{})),
-              make_tensor(make_gmem_ptr(params.ptr_O), make_shape(TotalQ, D_VO, make_shape(HK, 1)), params.stride_O));
+              make_coord(seq_q_begin * HQ, _0{}, make_coord(_0{}, _0{})),
+              make_tensor(make_gmem_ptr(params.ptr_O), make_shape(Q, D_VO, make_shape(HK, 1)), params.stride_O));
         }
       }();
       Tensor mO      = domain_offset(make_coord(get<0>(blk_offset), _0{}, make_coord(_0{}, _0{})), mO_in);
@@ -176,7 +118,14 @@ struct MlaFwdEpilogue {
       for (int i = 0; i < size<0>(tOgO_mn); ++i) {
         int row = consumer_qo_coord * get<0>(EpilogueTileShape{}) + get<0>(tOcO_mn(i, 0));
         if (row < get<0>(problem_size)) {
-          tOgLSE_mn(i, _0{}) = lse(i);
+          if constexpr (!VarlenQ) {
+            tOgLSE_mn(i, _0{}) = lse(i);
+          } else {
+            int h_idx = row % h_r;
+            int q_idx = row / h_r;
+
+            mLSE((h_idx)*TotalQ + q_idx, _0{}, make_coord(_0{}, _0{})) = lse(i);
+          }
 
           MUTLASS_PRAGMA_UNROLL
           for (int j = 0; j < size<1>(tOgO_mn); ++j) {
@@ -186,8 +135,8 @@ struct MlaFwdEpilogue {
         }
       }
     } else {
-      int const h_k        = get<3>(problem_size);
-      int const k_head_idx = get<1>(blk_coord);
+      int const h_k        = 1;
+      int const k_head_idx = 0;
       int const batch_idx  = get<3>(blk_coord);
 
       ElementAccumulator* oaccum_ptr = params.ptr_O_accum + ((split_idx * h_k + k_head_idx) * params.q_seq_per_hk +
