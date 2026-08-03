@@ -87,6 +87,7 @@ Import individual APIs:
 ```python
 from flash_attn_interface import (
     flash_attn_func,
+    flash_attn_qkvpacked_func,
     flash_attn_varlen_func,
     flash_attn_with_kvcache,
     get_scheduler_metadata,
@@ -98,6 +99,7 @@ from flash_attn_interface import (
 The wrapper currently exposes:
 
 - `flash_attn_func`: FlashAttention-compatible dense QKV entry
+- `flash_attn_qkvpacked_func`: FlashAttention-compatible packed QKV entry
 - `flash_attn_varlen_func`: FlashAttention-compatible varlen / ragged FMHA entry
 - `flash_attn_with_kvcache`: FlashAttention-compatible KV-cache entry, including paged KV cache use cases
 - `get_scheduler_metadata`: helper for split-KV scheduler metadata preparation

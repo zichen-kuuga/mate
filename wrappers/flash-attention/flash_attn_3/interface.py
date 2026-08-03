@@ -105,6 +105,49 @@ def flash_attn_func(
     )
 
 
+def flash_attn_qkvpacked_func(
+    qkv: torch.Tensor,
+    softmax_scale: Optional[float] = None,
+    causal: bool = False,
+    q_descale: Optional[torch.Tensor] = None,
+    k_descale: Optional[torch.Tensor] = None,
+    v_descale: Optional[torch.Tensor] = None,
+    window_size: Tuple = (-1, -1),
+    attention_chunk: int = 0,
+    softcap: float = 0.0,
+    deterministic: bool = False,
+    num_heads_q: Optional[int] = None,
+    sm_margin: int = 0,
+    return_attn_probs: bool = False,
+):
+    if qkv.dim() == 5:
+        assert qkv.shape[-3] == 3
+        q, k, v = qkv.unbind(dim=-3)
+    else:
+        assert qkv.dim() == 4
+        assert num_heads_q is not None
+        num_heads_k = (qkv.shape[-2] - num_heads_q) // 2
+        assert num_heads_k * 2 + num_heads_q == qkv.shape[-2]
+        q, k, v = qkv.split([num_heads_q, num_heads_k, num_heads_k], dim=-2)
+
+    return flash_attn_func(
+        q=q,
+        k=k,
+        v=v,
+        softmax_scale=softmax_scale,
+        causal=causal,
+        q_descale=q_descale,
+        k_descale=k_descale,
+        v_descale=v_descale,
+        window_size=window_size,
+        attention_chunk=attention_chunk,
+        softcap=softcap,
+        deterministic=deterministic,
+        sm_margin=sm_margin,
+        return_attn_probs=return_attn_probs,
+    )
+
+
 def flash_attn_varlen_func(
     q: torch.Tensor,
     k: torch.Tensor,
