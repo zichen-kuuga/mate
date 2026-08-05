@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 from typing import Optional
 
 import torch
@@ -14,7 +15,34 @@ from ..common import (
     check_type,
 )
 from ..launcher import get_mubin_launch_function, render_mubin_launcher
-from .dispatch import get_flash_attention_mubin_dispatcher
+from .dispatch import (
+    FlashAttentionMubinDispatcher,
+    get_flash_attention_mubin_dispatcher,
+)
+from .types import FlashAttentionMubinId
+
+
+@functools.cache
+def _get_flash_attention_mubin_runtime() -> FlashAttentionMubinDispatcher:
+    module_dir = ensure_mubin_module_artifacts("flash_attention")
+    return get_flash_attention_mubin_dispatcher(module_dir / "kernel_map.json")
+
+
+@functools.cache
+def _get_flash_attention_mubin_launch_plan(
+    dispatcher: FlashAttentionMubinDispatcher,
+    asm_id: FlashAttentionMubinId,
+):
+    entry = dispatcher.resolve_kernel_entry(asm_id)
+    kernel_path = dispatcher.resolve_kernel_path(asm_id)
+    launch = get_mubin_launch_function(
+        "flash_attention",
+        entry.kernel_name,
+        render_mubin_launcher(
+            "flash_attention", func_name=entry.kernel_name, spec=asm_id
+        ),
+    )
+    return str(kernel_path), launch
 
 
 def flash_atten_varlen_asm_mubin(
@@ -181,21 +209,13 @@ def flash_atten_varlen_asm_mubin(
         max_q_launch = None
         max_kv_launch = None
 
-    module_dir = ensure_mubin_module_artifacts("flash_attention")
-    dispatcher = get_flash_attention_mubin_dispatcher(module_dir / "kernel_map.json")
+    dispatcher = _get_flash_attention_mubin_runtime()
     asm_id = dispatcher.get_asm_id(
         q_ffi.dtype, is_causal, dispatch_is_varlen, headdim_qk
     )
-    entry = dispatcher.resolve_kernel_entry(asm_id)
-    kernel_path = dispatcher.resolve_kernel_path(asm_id, module_dir / "mubin")
-    launcher_source = render_mubin_launcher(
-        "flash_attention", func_name=entry.kernel_name, spec=asm_id
-    )
-    launch = get_mubin_launch_function(
-        "flash_attention", entry.kernel_name, launcher_source
-    )
+    kernel_path, launch = _get_flash_attention_mubin_launch_plan(dispatcher, asm_id)
     launch(
-        str(kernel_path),
+        kernel_path,
         q_launch,
         k_launch,
         v_launch,

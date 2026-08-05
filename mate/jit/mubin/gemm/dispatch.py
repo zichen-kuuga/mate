@@ -3,7 +3,6 @@ import functools
 import hashlib
 import json
 from pathlib import Path
-from typing import Callable
 
 import torch
 
@@ -127,6 +126,7 @@ def is_n_spilt_gemm_kernel(block: GemmKernelBlock, args: MoeGemmArgs) -> bool:
 class MoeGemmMubinDispatcher:
     def __init__(self, kernel_map_path: Path):
         self.kernel_map_path = Path(kernel_map_path)
+        self.module_dir = self.kernel_map_path.parent
         self._kernel_hash_map = {
             entry.dispatch_hash: entry
             for entry in load_kernel_map(self.kernel_map_path)
@@ -401,16 +401,11 @@ class MoeGemmMubinDispatcher:
             raise ValueError(f"No MoE GEMM mubin kernel found for hash {asm_id_hash}")
         return entry
 
-    def resolve_kernel(
-        self,
-        args: MoeGemmArgs,
-        get_asm_id: Callable[[MoeGemmArgs], GemmMubinId],
-        mubin_dir: Path,
-    ):
-        asm_id = get_asm_id(args)
+    @functools.cache
+    def resolve_kernel_artifact(self, asm_id: GemmMubinId):
         entry = self.resolve_kernel_entry(asm_id)
-        path = ensure_mubin_kernel_artifact("gemm", Path(mubin_dir).parent, entry)
-        return asm_id, entry, path
+        path = ensure_mubin_kernel_artifact("gemm", self.module_dir, entry)
+        return entry, path
 
 
 @functools.cache

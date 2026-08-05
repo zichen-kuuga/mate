@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 from typing import Optional
 
 import torch
@@ -15,7 +16,34 @@ from ..common import (
     check_type,
 )
 from ..launcher import get_mubin_launch_function, render_mubin_launcher
-from .dispatch import get_sage_attention_mubin_dispatcher
+from .dispatch import (
+    SageAttentionMubinDispatcher,
+    get_sage_attention_mubin_dispatcher,
+)
+from .types import SageAttentionMubinId
+
+
+@functools.cache
+def _get_sage_attention_mubin_runtime() -> SageAttentionMubinDispatcher:
+    module_dir = ensure_mubin_module_artifacts("sage_attention")
+    return get_sage_attention_mubin_dispatcher(module_dir / "kernel_map.json")
+
+
+@functools.cache
+def _get_sage_attention_mubin_launch_plan(
+    dispatcher: SageAttentionMubinDispatcher,
+    asm_id: SageAttentionMubinId,
+):
+    entry = dispatcher.resolve_kernel_entry(asm_id)
+    kernel_path = dispatcher.resolve_kernel_path(asm_id)
+    launch = get_mubin_launch_function(
+        "sage_attention",
+        entry.kernel_name,
+        render_mubin_launcher(
+            "sage_attention", func_name=entry.kernel_name, spec=asm_id
+        ),
+    )
+    return str(kernel_path), launch
 
 
 def sage_attn_quantized_mubin(
@@ -156,8 +184,7 @@ def sage_attn_quantized_mubin(
         check_type(scale_tensor, torch.float32)
         check_shape(scale_tensor, scale_shape)
 
-    module_dir = ensure_mubin_module_artifacts("sage_attention")
-    dispatcher = get_sage_attention_mubin_dispatcher(module_dir / "kernel_map.json")
+    dispatcher = _get_sage_attention_mubin_runtime()
     asm_id = dispatcher.get_asm_id(
         q_ffi.dtype,
         k_ffi.dtype,
@@ -168,16 +195,9 @@ def sage_attn_quantized_mubin(
         quant_mode,
         fp8_output,
     )
-    entry = dispatcher.resolve_kernel_entry(asm_id)
-    kernel_path = dispatcher.resolve_kernel_path(asm_id, module_dir / "mubin")
-    launcher_source = render_mubin_launcher(
-        "sage_attention", func_name=entry.kernel_name, spec=asm_id
-    )
-    launch = get_mubin_launch_function(
-        "sage_attention", entry.kernel_name, launcher_source
-    )
+    kernel_path, launch = _get_sage_attention_mubin_launch_plan(dispatcher, asm_id)
     launch(
-        str(kernel_path),
+        kernel_path,
         out,
         out_scale,
         out_lse,
@@ -339,8 +359,7 @@ def sage_attn_quantized_with_kvcache_mubin(
         check_type(scale_tensor, torch.float32)
         check_shape(scale_tensor, scale_shape)
 
-    module_dir = ensure_mubin_module_artifacts("sage_attention")
-    dispatcher = get_sage_attention_mubin_dispatcher(module_dir / "kernel_map.json")
+    dispatcher = _get_sage_attention_mubin_runtime()
     asm_id = dispatcher.get_asm_id(
         q_ffi.dtype,
         k_cache_ffi.dtype,
@@ -351,16 +370,9 @@ def sage_attn_quantized_with_kvcache_mubin(
         quant_mode,
         fp8_output,
     )
-    entry = dispatcher.resolve_kernel_entry(asm_id)
-    kernel_path = dispatcher.resolve_kernel_path(asm_id, module_dir / "mubin")
-    launcher_source = render_mubin_launcher(
-        "sage_attention", func_name=entry.kernel_name, spec=asm_id
-    )
-    launch = get_mubin_launch_function(
-        "sage_attention", entry.kernel_name, launcher_source
-    )
+    kernel_path, launch = _get_sage_attention_mubin_launch_plan(dispatcher, asm_id)
     launch(
-        str(kernel_path),
+        kernel_path,
         out,
         out_scale,
         out_lse,

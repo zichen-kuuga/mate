@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 from types import SimpleNamespace
 from typing import Optional, Tuple
 
@@ -16,10 +17,38 @@ from ..common import (
     get_asm_dtype_from_torch_dtype,
 )
 from ..launcher import get_mubin_launch_function, render_mubin_launcher
-from .dispatch import get_flash_mla_mubin_dispatcher
+from .dispatch import FlashMLAMubinDispatcher, get_flash_mla_mubin_dispatcher
+from .types import FlashMLAMubinId
 
 
 _FLASH_MLA_METADATA_SIZE = 8
+
+
+@functools.cache
+def _get_flash_mla_mubin_runtime() -> FlashMLAMubinDispatcher:
+    module_dir = ensure_mubin_module_artifacts("flash_mla")
+    return get_flash_mla_mubin_dispatcher(module_dir / "kernel_map.json")
+
+
+@functools.cache
+def _get_flash_mla_mubin_launch_plan(
+    dispatcher: FlashMLAMubinDispatcher,
+    asm_id: FlashMLAMubinId,
+):
+    entry = dispatcher.resolve_kernel_entry(asm_id)
+    kernel_path = dispatcher.resolve_kernel_path(asm_id)
+    launcher_spec = SimpleNamespace(
+        dtype=get_asm_dtype_from_torch_dtype(asm_id.dtype),
+        is_varlen_q=asm_id.is_varlen_q,
+    )
+    launch = get_mubin_launch_function(
+        "flash_mla",
+        entry.kernel_name,
+        render_mubin_launcher(
+            "flash_mla", func_name=entry.kernel_name, spec=launcher_spec
+        ),
+    )
+    return str(kernel_path), launch
 
 
 def _check_same_dtype(tensors: Tuple, expected_dtype) -> None:
@@ -186,21 +215,11 @@ def flash_mla_asm_mubin(
         check_shape(out_ffi, (total_q, num_heads, 512))
         check_shape(out_lse_ffi, (num_heads, total_q))
 
-    module_dir = ensure_mubin_module_artifacts("flash_mla")
-    dispatcher = get_flash_mla_mubin_dispatcher(module_dir / "kernel_map.json")
+    dispatcher = _get_flash_mla_mubin_runtime()
     asm_id = dispatcher.get_asm_id(q_nope_ffi.dtype, is_causal, is_varlen_q)
-    entry = dispatcher.resolve_kernel_entry(asm_id)
-    kernel_path = dispatcher.resolve_kernel_path(asm_id, module_dir / "mubin")
-    launcher_spec = SimpleNamespace(
-        dtype=get_asm_dtype_from_torch_dtype(asm_id.dtype),
-        is_varlen_q=asm_id.is_varlen_q,
-    )
-    launcher_source = render_mubin_launcher(
-        "flash_mla", func_name=entry.kernel_name, spec=launcher_spec
-    )
-    launch = get_mubin_launch_function("flash_mla", entry.kernel_name, launcher_source)
+    kernel_path, launch = _get_flash_mla_mubin_launch_plan(dispatcher, asm_id)
     launch(
-        str(kernel_path),
+        kernel_path,
         q_nope_torch,
         q_pe_torch,
         ckv_torch,

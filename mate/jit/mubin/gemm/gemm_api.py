@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 from typing import Optional, Tuple, Union
 
 import torch
@@ -16,8 +17,34 @@ from ..common import (
     check_type,
 )
 from ..launcher import get_mubin_launch_function, render_gemm_mubin_launcher
-from .dispatch import get_moe_gemm_mubin_dispatcher
-from .types import MoeGemmArgs, MxScaleMode, TensorMajor, TensorQuantMode
+from .dispatch import MoeGemmMubinDispatcher, get_moe_gemm_mubin_dispatcher
+from .types import (
+    GemmMubinId,
+    MoeGemmArgs,
+    MxScaleMode,
+    TensorMajor,
+    TensorQuantMode,
+)
+
+
+@functools.cache
+def _get_gemm_mubin_runtime() -> MoeGemmMubinDispatcher:
+    module_dir = ensure_mubin_module_artifacts("gemm")
+    return get_moe_gemm_mubin_dispatcher(module_dir / "kernel_map.json")
+
+
+@functools.cache
+def _get_gemm_mubin_launch_plan(
+    dispatcher: MoeGemmMubinDispatcher,
+    asm_id: GemmMubinId,
+):
+    entry, kernel_path = dispatcher.resolve_kernel_artifact(asm_id)
+    launch = get_mubin_launch_function(
+        "gemm",
+        entry.kernel_name,
+        render_gemm_mubin_launcher(asm_id, entry.kernel_name),
+    )
+    return str(kernel_path), launch
 
 
 def _resolve_mp_counts(
@@ -153,20 +180,11 @@ def ragged_moe_gemm_8bit_mubin(
         p_signal=None,
     )
 
-    module_dir = ensure_mubin_module_artifacts("gemm")
-    dispatcher = get_moe_gemm_mubin_dispatcher(module_dir / "kernel_map.json")
-    asm_id, entry, kernel_path = dispatcher.resolve_kernel(
-        args,
-        dispatcher.get_ragged_asm_id,
-        module_dir / "mubin",
-    )
-    launch = get_mubin_launch_function(
-        "gemm",
-        entry.kernel_name,
-        render_gemm_mubin_launcher(asm_id, entry.kernel_name),
-    )
+    dispatcher = _get_gemm_mubin_runtime()
+    asm_id = dispatcher.get_ragged_asm_id(args)
+    kernel_path, launch = _get_gemm_mubin_launch_plan(dispatcher, asm_id)
     launch(
-        str(kernel_path),
+        kernel_path,
         input_a[0],
         input_b[0],
         out_torch,
@@ -321,20 +339,11 @@ def masked_moe_gemm_8bit_mubin(
         p_signal=signal_view,
     )
 
-    module_dir = ensure_mubin_module_artifacts("gemm")
-    dispatcher = get_moe_gemm_mubin_dispatcher(module_dir / "kernel_map.json")
-    asm_id, entry, kernel_path = dispatcher.resolve_kernel(
-        args,
-        dispatcher.get_masked_asm_id,
-        module_dir / "mubin",
-    )
-    launch = get_mubin_launch_function(
-        "gemm",
-        entry.kernel_name,
-        render_gemm_mubin_launcher(asm_id, entry.kernel_name),
-    )
+    dispatcher = _get_gemm_mubin_runtime()
+    asm_id = dispatcher.get_masked_asm_id(args)
+    kernel_path, launch = _get_gemm_mubin_launch_plan(dispatcher, asm_id)
     launch(
-        str(kernel_path),
+        kernel_path,
         input_a[0],
         input_b[0],
         torch_out,
@@ -532,20 +541,11 @@ def ragged_moe_gemm_w4a8_mubin(
         p_signal=None,
     )
 
-    module_dir = ensure_mubin_module_artifacts("gemm")
-    dispatcher = get_moe_gemm_mubin_dispatcher(module_dir / "kernel_map.json")
-    asm_id, entry, kernel_path = dispatcher.resolve_kernel(
-        args,
-        dispatcher.get_w4a8_ragged_asm_id,
-        module_dir / "mubin",
-    )
-    launch = get_mubin_launch_function(
-        "gemm",
-        entry.kernel_name,
-        render_gemm_mubin_launcher(asm_id, entry.kernel_name),
-    )
+    dispatcher = _get_gemm_mubin_runtime()
+    asm_id = dispatcher.get_w4a8_ragged_asm_id(args)
+    kernel_path, launch = _get_gemm_mubin_launch_plan(dispatcher, asm_id)
     launch(
-        str(kernel_path),
+        kernel_path,
         a,
         packed_b,
         out_torch,
@@ -751,20 +751,11 @@ def masked_moe_gemm_w4a8_mubin(
         p_signal=signal,
     )
 
-    module_dir = ensure_mubin_module_artifacts("gemm")
-    dispatcher = get_moe_gemm_mubin_dispatcher(module_dir / "kernel_map.json")
-    asm_id, entry, kernel_path = dispatcher.resolve_kernel(
-        args,
-        dispatcher.get_w4a8_masked_asm_id,
-        module_dir / "mubin",
-    )
-    launch = get_mubin_launch_function(
-        "gemm",
-        entry.kernel_name,
-        render_gemm_mubin_launcher(asm_id, entry.kernel_name),
-    )
+    dispatcher = _get_gemm_mubin_runtime()
+    asm_id = dispatcher.get_w4a8_masked_asm_id(args)
+    kernel_path, launch = _get_gemm_mubin_launch_plan(dispatcher, asm_id)
     launch(
-        str(kernel_path),
+        kernel_path,
         a,
         packed_b,
         out_torch,
@@ -910,20 +901,11 @@ def ragged_k_moe_gemm_8bit_mubin(
         p_signal=None,
     )
 
-    module_dir = ensure_mubin_module_artifacts("gemm")
-    dispatcher = get_moe_gemm_mubin_dispatcher(module_dir / "kernel_map.json")
-    asm_id, entry, kernel_path = dispatcher.resolve_kernel(
-        args,
-        dispatcher.get_k_contig_asm_id,
-        module_dir / "mubin",
-    )
-    launch = get_mubin_launch_function(
-        "gemm",
-        entry.kernel_name,
-        render_gemm_mubin_launcher(asm_id, entry.kernel_name),
-    )
+    dispatcher = _get_gemm_mubin_runtime()
+    asm_id = dispatcher.get_k_contig_asm_id(args)
+    kernel_path, launch = _get_gemm_mubin_launch_plan(dispatcher, asm_id)
     launch(
-        str(kernel_path),
+        kernel_path,
         input_a[0],
         input_b[0],
         out_torch,
@@ -1071,20 +1053,11 @@ def m_grouped_contig_gemm_8bit_mubin(
         p_signal=None,
     )
 
-    module_dir = ensure_mubin_module_artifacts("gemm")
-    dispatcher = get_moe_gemm_mubin_dispatcher(module_dir / "kernel_map.json")
-    asm_id, entry, kernel_path = dispatcher.resolve_kernel(
-        args,
-        dispatcher.get_ragged_expert_layout_asm_id,
-        module_dir / "mubin",
-    )
-    launch = get_mubin_launch_function(
-        "gemm",
-        entry.kernel_name,
-        render_gemm_mubin_launcher(asm_id, entry.kernel_name),
-    )
+    dispatcher = _get_gemm_mubin_runtime()
+    asm_id = dispatcher.get_ragged_expert_layout_asm_id(args)
+    kernel_path, launch = _get_gemm_mubin_launch_plan(dispatcher, asm_id)
     launch(
-        str(kernel_path),
+        kernel_path,
         input_a[0],
         input_b[0],
         torch_out,
@@ -1205,20 +1178,11 @@ def ragged_moe_gemm_16bit_mubin(
         p_signal=None,
     )
 
-    module_dir = ensure_mubin_module_artifacts("gemm")
-    dispatcher = get_moe_gemm_mubin_dispatcher(module_dir / "kernel_map.json")
-    asm_id, entry, kernel_path = dispatcher.resolve_kernel(
-        args,
-        dispatcher.get_ragged_asm_id,
-        module_dir / "mubin",
-    )
-    launch = get_mubin_launch_function(
-        "gemm",
-        entry.kernel_name,
-        render_gemm_mubin_launcher(asm_id, entry.kernel_name),
-    )
+    dispatcher = _get_gemm_mubin_runtime()
+    asm_id = dispatcher.get_ragged_asm_id(args)
+    kernel_path, launch = _get_gemm_mubin_launch_plan(dispatcher, asm_id)
     launch(
-        str(kernel_path),
+        kernel_path,
         a_torch,
         b_torch,
         torch_out,
@@ -1342,20 +1306,11 @@ def masked_moe_gemm_16bit_mubin(
         p_signal=signal_view,
     )
 
-    module_dir = ensure_mubin_module_artifacts("gemm")
-    dispatcher = get_moe_gemm_mubin_dispatcher(module_dir / "kernel_map.json")
-    asm_id, entry, kernel_path = dispatcher.resolve_kernel(
-        args,
-        dispatcher.get_masked_asm_id,
-        module_dir / "mubin",
-    )
-    launch = get_mubin_launch_function(
-        "gemm",
-        entry.kernel_name,
-        render_gemm_mubin_launcher(asm_id, entry.kernel_name),
-    )
+    dispatcher = _get_gemm_mubin_runtime()
+    asm_id = dispatcher.get_masked_asm_id(args)
+    kernel_path, launch = _get_gemm_mubin_launch_plan(dispatcher, asm_id)
     launch(
-        str(kernel_path),
+        kernel_path,
         a_torch,
         b_torch,
         torch_out,
@@ -1479,20 +1434,11 @@ def ragged_k_moe_gemm_16bit_mubin(
         p_signal=None,
     )
 
-    module_dir = ensure_mubin_module_artifacts("gemm")
-    dispatcher = get_moe_gemm_mubin_dispatcher(module_dir / "kernel_map.json")
-    asm_id, entry, kernel_path = dispatcher.resolve_kernel(
-        args,
-        dispatcher.get_k_contig_asm_id,
-        module_dir / "mubin",
-    )
-    launch = get_mubin_launch_function(
-        "gemm",
-        entry.kernel_name,
-        render_gemm_mubin_launcher(asm_id, entry.kernel_name),
-    )
+    dispatcher = _get_gemm_mubin_runtime()
+    asm_id = dispatcher.get_k_contig_asm_id(args)
+    kernel_path, launch = _get_gemm_mubin_launch_plan(dispatcher, asm_id)
     launch(
-        str(kernel_path),
+        kernel_path,
         a_torch,
         b_torch,
         out_torch,
@@ -1617,20 +1563,11 @@ def m_grouped_contig_gemm_16bit_mubin(
         p_signal=None,
     )
 
-    module_dir = ensure_mubin_module_artifacts("gemm")
-    dispatcher = get_moe_gemm_mubin_dispatcher(module_dir / "kernel_map.json")
-    asm_id, entry, kernel_path = dispatcher.resolve_kernel(
-        args,
-        dispatcher.get_ragged_expert_layout_asm_id,
-        module_dir / "mubin",
-    )
-    launch = get_mubin_launch_function(
-        "gemm",
-        entry.kernel_name,
-        render_gemm_mubin_launcher(asm_id, entry.kernel_name),
-    )
+    dispatcher = _get_gemm_mubin_runtime()
+    asm_id = dispatcher.get_ragged_expert_layout_asm_id(args)
+    kernel_path, launch = _get_gemm_mubin_launch_plan(dispatcher, asm_id)
     launch(
-        str(kernel_path),
+        kernel_path,
         a_torch,
         b_torch,
         torch_out,
@@ -1784,20 +1721,11 @@ def groupwise_gemm_8bit_fp8output_mubin(
         p_signal=None,
     )
 
-    module_dir = ensure_mubin_module_artifacts("gemm")
-    dispatcher = get_moe_gemm_mubin_dispatcher(module_dir / "kernel_map.json")
-    asm_id, entry, kernel_path = dispatcher.resolve_kernel(
-        args,
-        dispatcher.get_normal_gemm_id,
-        module_dir / "mubin",
-    )
-    launch = get_mubin_launch_function(
-        "gemm",
-        entry.kernel_name,
-        render_gemm_mubin_launcher(asm_id, entry.kernel_name),
-    )
+    dispatcher = _get_gemm_mubin_runtime()
+    asm_id = dispatcher.get_normal_gemm_id(args)
+    kernel_path, launch = _get_gemm_mubin_launch_plan(dispatcher, asm_id)
     launch(
-        str(kernel_path),
+        kernel_path,
         input_a[0],
         input_b[0],
         out_torch,
