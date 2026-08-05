@@ -100,7 +100,7 @@ tests:
         containerImage: "sh-harbor.mthreads.com/qa/ubuntu-22-04-mudnn-test-image:v2"
         cluster: "cdfarm"
         podNodeSelector: "In=GPU_CHIP=ph1;In=GPU_TYPE=s5000;In=DDK_VERSION=master"
-        podResources: "requests=ephemeral-storage=50Gi;limits=ephemeral-storage=50Gi;requests=cpu=64;limits=cpu=64;requests=memory=500Gi;limits=memory=500Gi;requests=mthreads.com/gpu=1;limits=mthreads.com/gpu=1;"
+        podResources: "requests=ephemeral-storage=50Gi;limits=ephemeral-storage=50Gi;requests=cpu=32;limits=cpu=64;requests=memory=128Gi;limits=memory=500Gi;requests=mthreads.com/gpu=1;limits=mthreads.com/gpu=1;"
 
 notification:
   dingtalk:
