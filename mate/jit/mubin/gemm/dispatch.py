@@ -1,5 +1,6 @@
 from dataclasses import asdict, replace
 import functools
+import math
 import hashlib
 import json
 from pathlib import Path
@@ -138,13 +139,17 @@ class MoeGemmMubinDispatcher:
         if base_score == 0:
             return base_score
 
-        average_group_m = args.m // args.num_expert
-        upper_average_group_m = int(average_group_m * 1.04)
-        lower_average_group_m = int(average_group_m * 0.96)
+        average_group_m = float(args.m) / args.num_expert
+        upper_average_group_m = float(average_group_m * 1.04)
+        lower_average_group_m = float(average_group_m * 0.96)
         deviate_group_count = args.num_expert // 3
-        lower_average_group_m_tile = ceil_div(lower_average_group_m, block.tile_m)
-        upper_average_group_m_tile = ceil_div(upper_average_group_m, block.tile_m)
-        average_group_m_tile = ceil_div(upper_average_group_m, block.tile_m)
+        lower_average_group_m_tile = int(
+            math.ceil(lower_average_group_m / block.tile_m)
+        )
+        upper_average_group_m_tile = int(
+            math.ceil(upper_average_group_m / block.tile_m)
+        )
+        average_group_m_tile = int(math.ceil(upper_average_group_m / block.tile_m))
         m_tile = (
             lower_average_group_m_tile * deviate_group_count
             + upper_average_group_m_tile * deviate_group_count

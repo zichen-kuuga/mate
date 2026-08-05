@@ -144,6 +144,12 @@ def ragged_moe_gemm_8bit_mubin(
     check_contiguous(ragged_tokens_info)
     check_contiguous(out)
 
+    if m == 0 or n == 0:
+        return None
+    if k == 0:
+        out_torch.zero_()
+        return None
+
     if alignment_m not in (128, 256):
         raise ValueError("alignment_m must be 128 or 256")
 

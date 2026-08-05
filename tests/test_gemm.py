@@ -124,6 +124,7 @@ def test_moe_gemm_quant_recipe_validation():
 
 def get_ragged_moe_gemm_16bit_cases():
     return [
+        [1, 0, 0],
         [111],
         [111, 222, 333, 444],
         [4096 for _ in range(8)],
@@ -174,8 +175,9 @@ def test_ragged_moe_gemm_16bit(
         m_base = 0
         for i in range(num_expert):
             r = slice(m_base, m_base + ms_per_group[i])
+            aligned_r = slice(m_base, m_base + aligned_ms[i])
             m_indices[r] = i
-            ref_d[r] = torch.matmul(a[r], b[i].t())
+            ref_d[r] = torch.matmul(a[aligned_r], b[i].t())[: ms_per_group[i]]
             m_base += aligned_ms[i]
 
         g.replay()
@@ -183,8 +185,9 @@ def test_ragged_moe_gemm_16bit(
         m_base = 0
         for i in range(num_expert):
             r = slice(m_base, m_base + ms_per_group[i])
+            aligned_r = slice(m_base, m_base + aligned_ms[i])
             m_indices[r] = i
-            ref_d[r] = torch.matmul(a[r], b[i].t())
+            ref_d[r] = torch.matmul(a[aligned_r], b[i].t())[: ms_per_group[i]]
             m_base += aligned_ms[i]
 
         mate.gemm.ragged_m_moe_gemm_16bit(
@@ -289,6 +292,7 @@ def test_masked_moe_gemm_16bit(
 
 def get_ragged_moe_gemm_8bit_cases():
     return [
+        [1, 0, 0],
         [111],
         [111, 222, 333, 444],
         [256],
@@ -927,12 +931,13 @@ def test_m_contig_gemm_16bit(
 
     m_indices = torch.tensor(ms_per_group, device="musa", dtype=torch.int32)
 
-    ref_d = torch.zeros((m, n), device="musa", dtype=data_type)
+    ref_d = torch.zeros((m, n), device="musa", dtype=torch.float)
 
     m_base = 0
     for i in range(num_expert):
         r = slice(m_base, m_base + ms_per_group[i])
-        ref_d[r] = torch.matmul(a[r], b[i])
+        if ms_per_group[i] > 0:
+            ref_d[r] = torch.matmul(a[r].float(), b[i].float())
         m_base += ms_per_group[i]
 
     mate.gemm.ragged_m_moe_gemm_16bit(
@@ -945,9 +950,7 @@ def test_m_contig_gemm_16bit(
         major_b_mode="N",
     )
 
-    torch.testing.assert_close(
-        d.to(data_type), ref_d.to(data_type), rtol=5e-3, atol=5e-3
-    )
+    torch.testing.assert_close(d.float(), ref_d, rtol=5e-3, atol=5e-3)
 
 
 @supported_musa_compute_capability([31])
