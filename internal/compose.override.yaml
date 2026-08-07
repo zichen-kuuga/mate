@@ -1,0 +1,26 @@
+services:
+  internal-base:
+    image: ${MATE_INTERNAL_BASE_IMAGE:-mate-internal-base:local}
+    build:
+      context: ./internal
+      dockerfile: docker/Dockerfile.dev
+      network: host
+      args:
+        MTCC_ARCHIVE: ${MATE_INTERNAL_MTCC_ARCHIVE:-mtcc-x86_64-linux-gnu-ubuntu.tar.gz}
+        MUSA_ASM_ARCHIVE: ${MATE_INTERNAL_MUSA_ASM_ARCHIVE:-musa_asm.tar.gz}
+        MTCC_SHA256: ${MATE_INTERNAL_MTCC_SHA256:-}
+        MUSA_ASM_SHA256: ${MATE_INTERNAL_MUSA_ASM_SHA256:-}
+      additional_contexts:
+        mate_dev_base: ${MATE_DEV_BASE_CONTEXT:-service:dev-base}
+        internal_artifacts: ${MATE_INTERNAL_ARTIFACTS:-./internal/artifacts}
+
+  dev:
+    image: ${MATE_INTERNAL_DEV_IMAGE:-mate-internal:local}
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.dev
+      args:
+        USER_UID: ${MATE_USER_UID:-1000}
+        USER_GID: ${MATE_USER_GID:-1000}
+      additional_contexts:
+        mate_dev_base: ${MATE_INTERNAL_BASE_CONTEXT:-service:internal-base}

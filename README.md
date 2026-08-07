@@ -86,6 +86,9 @@ cd mate
 python -m pip install --no-build-isolation --no-deps -e . -v
 ```
 
+A complete Docker Compose and VS Code Dev Container workflow is documented in
+[`docker/README.md`](docker/README.md).
+
 For a local wheel instead of an editable install:
 
 ```bash
@@ -210,6 +213,7 @@ MATE includes a guarded MUSA allocator that can replace the default `torch_musa`
 - CLI documentation: [docs/mate_cli.md](docs/mate_cli.md)
 - Guard allocator debugging: [docs/guard_allocator.md](docs/guard_allocator.md)
 - Environment variables: [docs/environment_variables.md](docs/environment_variables.md)
+- Development container: [docker/README.md](docker/README.md)
 - FlashAttention-3 compatibility summary: [docs/source/wrappers/flash_attention_forward_compatibility.md](docs/source/wrappers/flash_attention_forward_compatibility.md)
 
 ## Acknowledgement

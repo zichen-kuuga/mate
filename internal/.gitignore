@@ -1,0 +1,6 @@
+artifacts/*
+!artifacts/README.md
+.env
+*.local
+*.export_report.json
+public-export/

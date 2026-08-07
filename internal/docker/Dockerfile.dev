@@ -1,0 +1,58 @@
+FROM mate_dev_base AS internal-base
+
+LABEL org.opencontainers.image.title="MATE internal development base" \
+      org.opencontainers.image.description="Reusable private compiler overlay for the MATE development base"
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+ARG MTCC_SHA256=""
+ARG MUSA_ASM_SHA256=""
+ARG MTCC_ARCHIVE=mtcc-x86_64-linux-gnu-ubuntu.tar.gz
+ARG MUSA_ASM_ARCHIVE=musa_asm.tar.gz
+
+RUN --mount=type=bind,from=internal_artifacts,source=.,target=/artifacts,readonly \
+    set -eux; \
+    for archive_name in "${MTCC_ARCHIVE}" "${MUSA_ASM_ARCHIVE}"; do \
+        case "${archive_name}" in \
+            ""|.|..|*/*|*\\*) \
+                echo "Internal archive names must be safe basenames" >&2; \
+                exit 1; \
+                ;; \
+        esac; \
+    done; \
+    mtcc_archive="/artifacts/${MTCC_ARCHIVE}"; \
+    musa_asm_archive="/artifacts/${MUSA_ASM_ARCHIVE}"; \
+    test -f "${mtcc_archive}" || { \
+        echo "Missing internal MTCC archive: ${MTCC_ARCHIVE}" >&2; \
+        exit 1; \
+    }; \
+    test -f "${musa_asm_archive}" || { \
+        echo "Missing internal MUSA ASM archive: ${MUSA_ASM_ARCHIVE}" >&2; \
+        exit 1; \
+    }; \
+    if [ -n "${MTCC_SHA256}" ]; then \
+        printf '%s  %s\n' "${MTCC_SHA256}" "${mtcc_archive}" \
+            | sha256sum --check --strict; \
+    fi; \
+    if [ -n "${MUSA_ASM_SHA256}" ]; then \
+        printf '%s  %s\n' "${MUSA_ASM_SHA256}" "${musa_asm_archive}" \
+            | sha256sum --check --strict; \
+    fi; \
+    build_dir="$(mktemp -d /tmp/mate-internal.XXXXXX)"; \
+    trap 'rm -rf "${build_dir}"' EXIT; \
+    mkdir -p "${build_dir}/mtcc" "${build_dir}/musa-asm"; \
+    tar -xzf "${mtcc_archive}" -C "${build_dir}/mtcc"; \
+    mtcc_installer="$(find "${build_dir}/mtcc" -type f -name install.sh -print -quit)"; \
+    test -n "${mtcc_installer}"; \
+    (cd "$(dirname "${mtcc_installer}")" && bash ./install.sh); \
+    tar -xzf "${musa_asm_archive}" -C "${build_dir}/musa-asm"; \
+    asm_root="$(find "${build_dir}/musa-asm" -type d -name musa_asm -print -quit)"; \
+    if [ -z "${asm_root}" ]; then \
+        asm_root="${build_dir}/musa-asm"; \
+    fi; \
+    test -d "${asm_root}/build/bin"; \
+    test -d "${asm_root}/build/lib"; \
+    test -d "${asm_root}/include"; \
+    cp -a "${asm_root}/build/bin/." /usr/local/musa/bin/; \
+    cp -a "${asm_root}/build/lib/." /usr/local/musa/lib/; \
+    cp -a "${asm_root}/include/." /usr/local/musa/include/

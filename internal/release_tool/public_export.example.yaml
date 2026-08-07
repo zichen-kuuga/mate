@@ -1,0 +1,42 @@
+# The exporter always drops internal/ and .ciConfig.yaml. These mandatory
+# exclusions cannot be disabled or replaced by this manifest.
+public_repo:
+  url: git@github.com:MooreThreads/mate.git
+  branch: main
+
+commit:
+  author_name: MooreThreads OSS Bot
+  author_email: oss-bot@users.noreply.github.com
+  message: Publish clean public snapshot
+
+submodules:
+  - path: 3rdparty/mutlass
+    url: https://github.com/MooreThreads/mutlass.git
+    branch: main
+    commit: REPLACE_WITH_PUBLIC_MUTLASS_COMMIT
+
+drop_paths:
+  - .ciConfig.yaml
+
+text_rewrites:
+  - from: git@sh-code.mthreads.com:sw/mutlass.git
+    to: https://github.com/MooreThreads/mutlass.git
+  - from: git@sh-code.mthreads.com:sw/mate.git
+    to: git@github.com:MooreThreads/mate.git
+  - from: git@sh-code.mthreads.com:mirror/github.com/pre-commit/pre-commit-hooks
+    to: https://github.com/pre-commit/pre-commit-hooks
+  - from: git@sh-code.mthreads.com:mirror/github.com/Lucas-C/pre-commit-hooks
+    to: https://github.com/Lucas-C/pre-commit-hooks
+  - from: git@sh-code.mthreads.com:mirror/github.com/pre-commit/mirrors-clang-format
+    to: https://github.com/pre-commit/mirrors-clang-format
+  - from: git@sh-code.mthreads.com:mirror/github.com/pre-commit/mirrors-mypy
+    to: https://github.com/pre-commit/mirrors-mypy
+  - from: git@sh-code.mthreads.com:mirror/github.com/astral-sh/ruff-pre-commit
+    to: https://github.com/astral-sh/ruff-pre-commit
+
+deny_patterns:
+  - sh-code\.mthreads\.com
+  - sh-moss\.mthreads\.com
+  - sh-harbor\.mthreads\.com
+  - git@sh-code\.mthreads\.com
+  - /musa/internal/

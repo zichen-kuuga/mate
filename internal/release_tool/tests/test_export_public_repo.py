@@ -1,0 +1,461 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from internal.release_tool.export_public_repo import (
+    ExportError,
+    INTERNAL_AGENT_BLOCK_END,
+    INTERNAL_AGENT_BLOCK_START,
+    _report_path_for,
+    _scan_output_repo,
+    export_public_repo,
+    load_config,
+)
+
+
+def _git(
+    repo: Path, *args: str, check: bool = True
+) -> subprocess.CompletedProcess[str]:
+    result = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if check and result.returncode != 0:
+        raise AssertionError(result.stderr or result.stdout)
+    return result
+
+
+def _commit(repo: Path, message: str = "test snapshot") -> str:
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", message)
+    return _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+def _init_repo(path: Path, files: dict[str, str]) -> tuple[Path, str]:
+    path.mkdir(parents=True)
+    _git(path, "init", "-q", "-b", "main")
+    _git(path, "config", "user.name", "MATE Export Test")
+    _git(path, "config", "user.email", "mate-export@example.invalid")
+    for relative, content in files.items():
+        target = path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    return path, _commit(path, "initial")
+
+
+@dataclass
+class ExportCase:
+    source: Path
+    public: Path
+    submodule: Path
+    submodule_commit: str
+    config: Path
+    output: Path
+
+
+def _write_config(
+    path: Path,
+    *,
+    public: Path,
+    submodule: Path,
+    submodule_commit: str,
+    drop_paths: list[str] | None = None,
+    deny_patterns: list[str] | None = None,
+    text_rewrites: list[dict[str, str]] | None = None,
+) -> None:
+    data: dict[str, Any] = {
+        "public_repo": {"url": str(public), "branch": "main"},
+        "commit": {
+            "author_name": "MATE Export Test",
+            "author_email": "mate-export@example.invalid",
+            "message": "Export test snapshot",
+        },
+        "submodules": [
+            {
+                "path": "3rdparty/mutlass",
+                "url": str(submodule),
+                "branch": "main",
+                "commit": submodule_commit,
+            }
+        ],
+        "drop_paths": drop_paths or [],
+        "text_rewrites": text_rewrites or [],
+        "deny_patterns": deny_patterns or [],
+    }
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+@pytest.fixture
+def export_case(tmp_path: Path) -> ExportCase:
+    submodule, submodule_commit = _init_repo(
+        tmp_path / "public-mutlass",
+        {"README.md": "public MUTLASS\n"},
+    )
+    public, _ = _init_repo(
+        tmp_path / "public-mate",
+        {"README.md": "old public snapshot\n"},
+    )
+    source, _ = _init_repo(
+        tmp_path / "internal-mate",
+        {"README.md": "new source snapshot\n"},
+    )
+    config = tmp_path / "export.yaml"
+    _write_config(
+        config,
+        public=public,
+        submodule=submodule,
+        submodule_commit=submodule_commit,
+    )
+    return ExportCase(
+        source=source,
+        public=public,
+        submodule=submodule,
+        submodule_commit=submodule_commit,
+        config=config,
+        output=tmp_path / "public-review",
+    )
+
+
+def _report(case: ExportCase) -> dict[str, Any]:
+    return json.loads(_report_path_for(case.output).read_text(encoding="utf-8"))
+
+
+def test_mandatory_drops_remove_source_and_public_sentinels(
+    export_case: ExportCase,
+) -> None:
+    source = export_case.source
+    (source / ".ciConfig.yaml").write_text("private CI\n", encoding="utf-8")
+    (source / "internal").mkdir()
+    (source / "internal" / "tracked.txt").write_text(
+        "tracked private data\n", encoding="utf-8"
+    )
+    (source / ".gitignore").write_text("internal/forced.txt\n", encoding="utf-8")
+    (source / "internal" / "forced.txt").write_text(
+        "force-added private data\n", encoding="utf-8"
+    )
+    _git(source, "add", "-A")
+    _git(source, "add", "-f", "internal/forced.txt")
+    _git(source, "commit", "-m", "add private sentinels")
+    (source / "internal" / "untracked.txt").write_text(
+        "untracked private data\n", encoding="utf-8"
+    )
+
+    public = export_case.public
+    (public / ".ciConfig.yaml").write_text("stale private CI\n", encoding="utf-8")
+    (public / "internal").mkdir()
+    (public / "internal" / "stale.txt").write_text(
+        "stale private data\n", encoding="utf-8"
+    )
+    _commit(public, "add stale private paths")
+
+    result = export_public_repo(
+        source,
+        export_case.config,
+        export_case.output,
+    )
+
+    assert result["result_mode"] == "commit"
+    assert not (export_case.output / "internal").exists()
+    assert not (export_case.output / ".ciConfig.yaml").exists()
+    tracked = set(_git(export_case.output, "ls-files").stdout.splitlines())
+    assert not any(
+        path == "internal" or path.startswith("internal/") for path in tracked
+    )
+    assert ".ciConfig.yaml" not in tracked
+    report = _report(export_case)
+    assert report["drop_policy"]["mandatory"] == [
+        "internal/",
+        ".ciConfig.yaml",
+    ]
+    assert set(report["dropped_paths"]["mandatory"]) == {
+        "internal",
+        ".ciConfig.yaml",
+    }
+    assert report["status"] == "ok"
+
+
+def test_dry_run_validates_without_creating_output(
+    export_case: ExportCase,
+) -> None:
+    result = export_public_repo(
+        export_case.source,
+        export_case.config,
+        export_case.output,
+        dry_run=True,
+    )
+
+    assert result["result_mode"] == "dry-run"
+    assert result["commit"] is None
+    assert result["private_agent_block"] == {
+        "path": "AGENTS.md",
+        "removed": 0,
+    }
+    assert not export_case.output.exists()
+    assert _report(export_case)["status"] == "ok"
+
+
+def test_internal_agent_block_is_removed_and_public_skills_remain(
+    export_case: ExportCase,
+) -> None:
+    source = export_case.source
+    (source / "AGENTS.md").write_text(
+        "# Public agent rules\n\n"
+        "Use public skills.\n\n"
+        f"{INTERNAL_AGENT_BLOCK_START}\n"
+        "Read internal/AGENTS.md and internal/skills/private/SKILL.md.\n"
+        f"{INTERNAL_AGENT_BLOCK_END}\n\n"
+        "Run public tests.\n",
+        encoding="utf-8",
+    )
+    public_skill = source / "skills" / "public-skill" / "SKILL.md"
+    public_skill.parent.mkdir(parents=True)
+    public_skill.write_text("public skill\n", encoding="utf-8")
+    private_skill = source / "internal" / "skills" / "private" / "SKILL.md"
+    private_skill.parent.mkdir(parents=True)
+    private_skill.write_text("private skill\n", encoding="utf-8")
+    _commit(source, "add public and private agent skills")
+
+    result = export_public_repo(
+        source,
+        export_case.config,
+        export_case.output,
+    )
+
+    exported_agents = (export_case.output / "AGENTS.md").read_text(encoding="utf-8")
+    assert exported_agents == (
+        "# Public agent rules\n\nUse public skills.\n\n\nRun public tests.\n"
+    )
+    assert (export_case.output / "skills/public-skill/SKILL.md").is_file()
+    assert not (export_case.output / "internal").exists()
+    assert result["private_agent_block"] == {
+        "path": "AGENTS.md",
+        "removed": 1,
+    }
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        f"public\n{INTERNAL_AGENT_BLOCK_START}\nprivate\n",
+        f"public\n{INTERNAL_AGENT_BLOCK_END}\n",
+        f"{INTERNAL_AGENT_BLOCK_END}\n{INTERNAL_AGENT_BLOCK_START}\n",
+        (
+            f"{INTERNAL_AGENT_BLOCK_START}\n"
+            f"{INTERNAL_AGENT_BLOCK_START}\n"
+            f"{INTERNAL_AGENT_BLOCK_END}\n"
+            f"{INTERNAL_AGENT_BLOCK_END}\n"
+        ),
+        (f"prefix {INTERNAL_AGENT_BLOCK_START}\n{INTERNAL_AGENT_BLOCK_END}\n"),
+    ],
+)
+def test_malformed_internal_agent_block_fails_closed(
+    export_case: ExportCase,
+    content: str,
+) -> None:
+    (export_case.source / "AGENTS.md").write_text(content, encoding="utf-8")
+    _commit(export_case.source, "add malformed private agent block")
+
+    with pytest.raises(ExportError, match="malformed private agent block"):
+        export_public_repo(
+            export_case.source,
+            export_case.config,
+            export_case.output,
+        )
+
+    assert not export_case.output.exists()
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        "internal/skills/private/SKILL.md",
+        r"internal\skills\private\SKILL.md",
+        "internal/AGENTS.md",
+    ],
+)
+def test_internal_skill_reference_outside_private_block_fails_scan(
+    export_case: ExportCase,
+    reference: str,
+) -> None:
+    (export_case.source / "AGENTS.md").write_text(
+        f"Read {reference}.\n",
+        encoding="utf-8",
+    )
+    _commit(export_case.source, "add leaked private skill reference")
+
+    with pytest.raises(ExportError, match="Leak scan failed"):
+        export_public_repo(
+            export_case.source,
+            export_case.config,
+            export_case.output,
+        )
+
+    assert not export_case.output.exists()
+
+
+def test_sensitive_text_fails_and_report_redacts_match(
+    export_case: ExportCase,
+) -> None:
+    marker = "SENSITIVE-VALUE-123"
+    (export_case.source / "public.txt").write_text(
+        f"do not publish {marker}\n", encoding="utf-8"
+    )
+    _commit(export_case.source, "add accidental secret")
+    _write_config(
+        export_case.config,
+        public=export_case.public,
+        submodule=export_case.submodule,
+        submodule_commit=export_case.submodule_commit,
+        deny_patterns=[r"SENSITIVE-[A-Z0-9-]+"],
+    )
+
+    with pytest.raises(ExportError, match="Leak scan failed"):
+        export_public_repo(
+            export_case.source,
+            export_case.config,
+            export_case.output,
+        )
+
+    report_text = _report_path_for(export_case.output).read_text(encoding="utf-8")
+    assert marker not in report_text
+    assert '"match"' not in report_text
+    assert not export_case.output.exists()
+
+
+def test_sensitive_filename_fails_without_leaking_filename(
+    export_case: ExportCase,
+) -> None:
+    marker = "SENSITIVE-NAME"
+    sensitive_file = export_case.source / "docs" / f"{marker}.txt"
+    sensitive_file.parent.mkdir()
+    sensitive_file.write_text("ordinary contents\n", encoding="utf-8")
+    _commit(export_case.source, "add sensitive filename")
+    _write_config(
+        export_case.config,
+        public=export_case.public,
+        submodule=export_case.submodule,
+        submodule_commit=export_case.submodule_commit,
+        deny_patterns=[marker],
+    )
+
+    with pytest.raises(ExportError, match="Leak scan failed"):
+        export_public_repo(
+            export_case.source,
+            export_case.config,
+            export_case.output,
+        )
+
+    report_text = _report_path_for(export_case.output).read_text(encoding="utf-8")
+    assert marker not in report_text
+
+
+@pytest.mark.parametrize(
+    "unsafe_path",
+    [
+        "../outside",
+        "/absolute/path",
+        "safe/../../outside",
+        r"C:\private",
+    ],
+)
+def test_unsafe_drop_paths_are_rejected(
+    export_case: ExportCase, unsafe_path: str
+) -> None:
+    _write_config(
+        export_case.config,
+        public=export_case.public,
+        submodule=export_case.submodule,
+        submodule_commit=export_case.submodule_commit,
+        drop_paths=[unsafe_path],
+    )
+
+    with pytest.raises(ExportError, match="relative path|unsafe path"):
+        load_config(export_case.config)
+
+
+def test_escaping_symlink_fails_closed_and_redacts_target(
+    export_case: ExportCase,
+) -> None:
+    marker = "SENSITIVE-LINK-TARGET"
+    link = export_case.source / "docs" / "outside"
+    link.parent.mkdir()
+    os.symlink(f"../../{marker}", link)
+    _commit(export_case.source, "add unsafe symlink")
+    _write_config(
+        export_case.config,
+        public=export_case.public,
+        submodule=export_case.submodule,
+        submodule_commit=export_case.submodule_commit,
+        deny_patterns=[marker],
+    )
+
+    with pytest.raises(ExportError, match="Leak scan failed"):
+        export_public_repo(
+            export_case.source,
+            export_case.config,
+            export_case.output,
+        )
+
+    report_text = _report_path_for(export_case.output).read_text(encoding="utf-8")
+    assert marker not in report_text
+    assert "unsafe_symlink" in report_text
+
+
+def test_internal_source_with_github_push_remote_is_rejected(
+    export_case: ExportCase,
+) -> None:
+    _git(
+        export_case.source,
+        "remote",
+        "add",
+        "publish",
+        "git@github.com:MooreThreads/mate.git",
+    )
+
+    with pytest.raises(ExportError, match="GitHub push URL"):
+        export_public_repo(
+            export_case.source,
+            export_case.config,
+            export_case.output,
+        )
+
+    assert not export_case.output.exists()
+
+
+def test_remote_and_gitmodules_scans_do_not_return_match_text(
+    tmp_path: Path,
+) -> None:
+    marker = "SENSITIVE-REMOTE"
+    repo, _ = _init_repo(
+        tmp_path / "scan-repo",
+        {
+            ".gitmodules": (
+                '[submodule "sample"]\n'
+                "\tpath = sample\n"
+                f"\turl = https://example.invalid/{marker}.git\n"
+            )
+        },
+    )
+    _git(
+        repo,
+        "remote",
+        "add",
+        "origin",
+        f"https://example.invalid/{marker}.git",
+    )
+
+    hits = _scan_output_repo(repo, [marker])
+
+    assert {hit["kind"] for hit in hits} >= {"gitmodules", "remote"}
+    assert marker not in json.dumps(hits)
+    assert all("match" not in hit for hit in hits)

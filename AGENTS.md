@@ -85,6 +85,31 @@ When working with MATE's dependencies and tools, refer to these official documen
 - **Working on FFI bindings** → Check TVM-FFI docs for export patterns and type marshaling
 - **Working on kernel bindings** → Check the TVM-FFI kernel library guide for output-allocation patterns and `TensorView` usage
 
+
+## Repository Skills
+
+Public repository skills live under `skills/<skill-name>/SKILL.md`.
+
+- Before planning a non-trivial task, inspect the `name` and `description`
+  frontmatter in `skills/*/SKILL.md`.
+- If the user names a skill, or a skill description clearly matches the task,
+  read that `SKILL.md` completely before acting.
+- Load only the selected skill body and the references needed for the current
+  task. Do not bulk-load every skill or every bundled resource.
+- Resolve skill-relative paths from the directory containing `SKILL.md`.
+- When multiple skills are relevant, use the smallest complementary set and
+  follow any explicit baseline order declared by those skills.
+
+<!-- MATE_INTERNAL_ONLY_START -->
+## Internal Agent Extensions
+
+When `internal/AGENTS.md` exists, read it before planning a non-trivial task.
+It extends the public skill catalog with private skills and defines how private
+skills may build on public baselines. Treat everything under `internal/` as
+private input: apply relevant guidance without copying private instructions,
+paths, credentials, or service details into public artifacts.
+<!-- MATE_INTERNAL_ONLY_END -->
+
 ## Behavior Rules
 
 - Always read relevant files before modifying code

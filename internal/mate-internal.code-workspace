@@ -1,0 +1,15 @@
+{
+  "folders": [
+    {
+      "name": "MATE",
+      "path": ".."
+    },
+    {
+      "name": "MATE Internal",
+      "path": "."
+    }
+  ],
+  "settings": {
+    "python.defaultInterpreterPath": "/home/devuser/.venv/bin/python"
+  }
+}
