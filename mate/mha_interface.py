@@ -71,7 +71,7 @@ def _check_valid_asm_input(
 
     window_size_left, window_size_right = window_size
     enable_mubin &= window_size_left is None or window_size_left < 0
-    enable_mubin &= window_size_right is None or window_size_right <= 0
+    enable_mubin &= window_size_right is None or window_size_right < 0
 
     enable_mubin &= qv is None
     enable_mubin &= softcap == 0.0
@@ -444,8 +444,11 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
             assert seqused_q is None
             assert seqused_k is None
 
-            assert window_size_left is None or window_size_left < 0
-            assert window_size_right is None or window_size_right < 0
+            if not (
+                (window_size_left is None or window_size_left < 0)
+                and (window_size_right is None or window_size_right < 0)
+            ):
+                raise ValueError("MUBIN backend does not support windowed attention")
 
             assert qv is None
             assert learnable_sink is None
