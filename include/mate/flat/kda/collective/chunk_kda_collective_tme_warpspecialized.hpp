@@ -358,6 +358,7 @@ struct ChunkKdaCollectiveTmeWarpSpecialized {
         NumStateWarps + NumOutputWarps,  // OperandsConsumed
         NumOutputWarps,                  // PReady
         NumProducerWarps,                // DtBiasLoaded
+        mutlass::NumWarpsPerWarpSquad,   // BetaLoaded
         mutlass::NumWarpsPerWarpSquad,   // InverseReadySmemReady
         NumStateWarps + NumOutputWarps,  // VUpdatedConsumed
         NumOutputWarps,                  // StateConsumed
@@ -794,6 +795,7 @@ struct ChunkKdaCollectiveTmeWarpSpecialized {
       // we put load_beta after warpsquad_wait to avoid the weird compiler MTGPU-DEPENDENCY-GRAPH warning
       bool is_not_full_chunk = IsFinalChunk::value && work_desc.actual_len(chunk_idx) < kChunk;
       load_beta(sBeta, params, problem_size, work_desc, chunk_idx, local_tid, is_not_full_chunk);
+      named_barrier_arrive_and_wait(KdaNamedBarrier::BetaLoaded);
       CollectiveInverseNxN inverse_nxn;
       auto sInverseOut = make_tensor(make_smem_ptr(shared_storage.smem_inverse.data()), SmemLayoutInverseA{})(_, _, 0);
       inverse_nxn(

@@ -7,6 +7,8 @@ import pytest
 import torch
 import torch.nn.functional as F
 
+from mate.testing import repeat_check
+
 CHUNK_SIZE = 32
 HEAD_SIZE = 128
 
@@ -743,6 +745,7 @@ CHUNKED_KDA_CASES = [
     ),
     DENSE_KDA_CASES,
 )
+@repeat_check(outputs="result", repeat=3, scope=_run_fused_kda)
 def test_kda_fused_matches_reference(
     dtype_name: str,
     use_qk_l2norm_in_kernel: bool,
@@ -787,6 +790,7 @@ def test_kda_fused_matches_reference(
     ),
     VARLEN_KDA_CASES,
 )
+@repeat_check(outputs="result", repeat=3, scope=_run_fused_kda)
 def test_kda_fused_varlen_matches_reference(
     dtype_name: str,
     use_qk_l2norm_in_kernel: bool,
@@ -813,6 +817,7 @@ def test_kda_fused_varlen_matches_reference(
     )
 
 
+@repeat_check(outputs="result", repeat=3, scope=_run_fused_kda)
 def test_kda_fused_varlen_int32_cu_seqlens_matches_reference() -> None:
     _test_kda_kernel(
         dtype_name="bfloat16",
@@ -829,6 +834,7 @@ def test_kda_fused_varlen_int32_cu_seqlens_matches_reference() -> None:
     )
 
 
+@repeat_check(outputs="result", repeat=3, scope=_run_fused_kda)
 def test_kda_fused_single_chunk_zero_v_with_initial_state_matches_reference() -> None:
     _test_kda_kernel(
         dtype_name="bfloat16",
@@ -847,6 +853,7 @@ def test_kda_fused_single_chunk_zero_v_with_initial_state_matches_reference() ->
     )
 
 
+@repeat_check(outputs="result", repeat=3, scope=_run_fused_kda)
 def test_kda_fused_varlen_single_sequence_four_chunks_matches_reference() -> None:
     _test_kda_kernel(
         dtype_name="bfloat16",
