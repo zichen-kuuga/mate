@@ -37,7 +37,7 @@ builds:
 
 tests:
   - job: "test.mate_cts"
-    name: "jenkins/test_mate_others_ph1"
+    name: "jenkins/test_mate_ph1"
     parameters:
         linuxDdkPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/musa_Ubuntu_amd64.deb"
         matePackageUrl: "https://sh-moss.mthreads.com/sw-pr/mate/${branch}/${commitId}/${commitId}_mate.tar.gz"
@@ -59,44 +59,10 @@ tests:
           PATH=/usr/local/musa/bin:$PATH
           LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:/usr/local/musa/lib:/usr/local/musa/lib/stubs:$LD_LIBRARY_PATH
           MATE_MUSA_ARCH_LIST=3.1
-          MATE_PYTEST_SHARD_TOTAL=2
-          MATE_PYTEST_SHARD_INDEX=0
           MATE_MUBIN_REPOSITORY_BASE_URL=https://sh-repo.mthreads.com/repo/repository
           MATE_MUBIN_REPOSITORY=sw-compute-mate-mubin-generic-local
           TORCH_ALLOW_TF32_MUBLAS_OVERRIDE=1
-        runCmd: "MATE_DRY_RUN=1 python -m pytest -n auto -v test_sparse_mla.py --max-worker-restart 0 && unset MATE_DRY_RUN && python -m pytest -v ."
-        containerImage: "sh-harbor.mthreads.com/qa/ubuntu-22-04-mudnn-test-image:v2"
-        cluster: "cdfarm"
-        podNodeSelector: "In=GPU_CHIP=ph1;In=GPU_TYPE=s5000;In=DDK_VERSION=master"
-        podResources: "requests=ephemeral-storage=50Gi;limits=ephemeral-storage=50Gi;requests=cpu=12;limits=cpu=12;requests=memory=100Gi;limits=memory=100Gi;requests=mthreads.com/gpu=1;limits=mthreads.com/gpu=1;"
-  - job: "test.mate_cts"
-    name: "jenkins/test_mate_fmha_ph1"
-    parameters:
-        linuxDdkPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/musa_Ubuntu_amd64.deb"
-        matePackageUrl: "https://sh-moss.mthreads.com/sw-pr/mate/${branch}/${commitId}/${commitId}_mate.tar.gz"
-        musaToolkitsPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/musa_toolkits_install_full.tar.gz"
-        musaRuntimePackageUrl: ""
-        mtccPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/master/2026-08-01/others/mtcc-x86_64-linux-gnu-ubuntu.tar.gz"
-        muDNNPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/mudnn.PH1.tar.gz"
-        mcclPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/mccl.PH1.tar.gz"
-        muAlgPackageUrl: "https://sh-moss.mthreads.com/sw-build/computeQA/cuda_compatible/newest/master/muAlg.tar"
-        muThrustPackageUrl: "https://sh-moss.mthreads.com/sw-build/computeQA/cuda_compatible/newest/master/muThrust.tar"
-        torchPackageUrl: "https://oss.mthreads.com/release-ci/computeQA/cuda_compatible/CI/sw-release/musa/external/5.1.0/deb/AI-Frameworks/torch-2.9.1-cp310-cp310-linux_x86_64.whl"
-        torchMusaPackageUrl: "https://oss.mthreads.com/release-ci/computeQA/cuda_compatible/CI/sw-release/musa/external/5.1.0/deb/AI-Frameworks/torch_musa-2.9.1-cp310-cp310-linux_x86_64.whl"
-        # tilelangMusaPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/ai_framework/s5000/tilelang_musa.tar.gz"
-        tilelangMusaPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/release_musa_5.2.0/2026-06-30/tilelang_musa_0.1.8.tar.gz"
-        tvmPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/release_musa_4.3.0/2026-04-10/others/tvm.tar.gz"
-        tritonMusaPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/triton_py310.tar.gz"
-        condaPackageUrl: "https://sh-moss.mthreads.com/dependency/musa/miniforge/mudnn_py310.tar.gz"
-        exports: |
-          PATH=/usr/local/musa/bin:$PATH
-          LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:/usr/local/musa/lib:/usr/local/musa/lib/stubs:$LD_LIBRARY_PATH
-          MATE_MUSA_ARCH_LIST=3.1
-          MATE_PYTEST_SHARD_TOTAL=2
-          MATE_PYTEST_SHARD_INDEX=1
-          MATE_MUBIN_REPOSITORY_BASE_URL=https://sh-repo.mthreads.com/repo/repository
-          MATE_MUBIN_REPOSITORY=sw-compute-mate-mubin-generic-local
-        runCmd: "MATE_DRY_RUN=1 python -m pytest -n auto -v test_fmha.py test_fmha_bwd.py --max-worker-restart 0 && unset MATE_DRY_RUN && python -m pytest -v ."
+        runCmd: "cd .. && python scripts/ci_test_selector.py plan --base origin/master --head HEAD --output ci-plan.json && python scripts/ci_test_selector.py run --plan ci-plan.json --ci-job mate"
         containerImage: "sh-harbor.mthreads.com/qa/ubuntu-22-04-mudnn-test-image:v2"
         cluster: "cdfarm"
         podNodeSelector: "In=GPU_CHIP=ph1;In=GPU_TYPE=s5000;In=DDK_VERSION=master"
