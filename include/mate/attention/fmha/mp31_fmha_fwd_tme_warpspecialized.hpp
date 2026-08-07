@@ -1087,9 +1087,9 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       if constexpr (IsPagedKV) {
         if constexpr (UseLSULoadV) {
           if constexpr (HasQv) {
-            paged_kv_manager.template load_V(n_block, sV(_, _, smem_pipe_write.index()));
+            paged_kv_manager.load_V(n_block, sV(_, _, smem_pipe_write.index()));
           } else {
-            paged_kv_manager.template load_V(n_block, sV_lsu(_, _, smem_pipe_write.index()));
+            paged_kv_manager.load_V(n_block, sV_lsu(_, _, smem_pipe_write.index()));
           }
           mute::ldgsts_wait();
           pipeline_v.producer_commit(smem_pipe_write);
