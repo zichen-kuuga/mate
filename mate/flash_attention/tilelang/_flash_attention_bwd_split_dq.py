@@ -10,6 +10,7 @@ from ._flash_attention_bwd_common import (
     _annotate_sqmma,
     _tilelang_dtype_nbytes,
 )
+from tvm import tir
 # fmt: on
 
 
@@ -221,6 +222,9 @@ def flashattn_bwd_ws_split_dq(
             T.assume(do_stride_h % 8 == 0)
             T.assume(dq_stride_s % 8 == 0)
             T.assume(dq_stride_h % 8 == 0)
+            if has_softcap:
+                softcap_scale = T.alloc_var(T.float32)
+                softcap_scale = smscale / softcap
             if not is_varlen:
                 T.assume(q_stride_b % 8 == 0)
                 T.assume(k_stride_b % 8 == 0)
@@ -322,8 +326,20 @@ def flashattn_bwd_ws_split_dq(
             causal_offset = local_seq_kv - local_seq_q
             kv_loop_start = begin_seq_kv
             kv_loop_end = end_seq_kv
-            if is_causal:
+            if has_window_left:
+                kv_local_start = T.alloc_var(T.int32)
+                kv_local_start = bx * block_M + causal_offset - window_size_left
+                kv_local_start = T.if_then_else(kv_local_start > 0, kv_local_start, 0)
+                kv_local_start = T.if_then_else(
+                    kv_local_start < local_seq_kv, kv_local_start, local_seq_kv
+                )
+                kv_loop_start = (
+                    begin_seq_kv + T.floordiv(kv_local_start, block_N) * block_N
+                )
+            if is_causal or has_window_right:
                 causal_kv_local_end = (bx + 1) * block_M + causal_offset
+                if has_window_right:
+                    causal_kv_local_end = causal_kv_local_end + window_size_right
                 causal_kv_local_end = T.if_then_else(
                     causal_kv_local_end > 0, causal_kv_local_end, 0
                 )
@@ -562,7 +578,11 @@ def flashattn_bwd_ws_split_dq(
                             )
                     if has_softcap:
                         for i, j in T.Parallel(block_M, block_N):
-                            softcap_tanh = T.tanh(accs_accum[i, j] * smscale / softcap)
+                            softcap_tanh = tir.call_extern(
+                                "float32",
+                                "__musa_tanh_f",
+                                accs_accum[i, j] * softcap_scale,
+                            )
                             softcap_deriv[i, j] = 1.0 - softcap_tanh * softcap_tanh
                             accs_accum[i, j] = softcap_tanh * softcap
                         if (kv_start + block_N) > end_seq_kv:
