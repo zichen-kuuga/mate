@@ -173,7 +173,9 @@
         "csrc/mate_utils.hpp",
         "csrc/op_utils.hpp",
         "csrc/tvm_ffi_utils.hpp",
-        "include/mate/common/**"
+        "include/mate/common/**",
+        "mate/**/operator/__init__.py",
+        "mate/**/operator/operator.py"
       ],
       "full": true
     },
@@ -270,6 +272,7 @@
     {
       "id": "fmha-python",
       "patterns": [
+        "mate/**/operator/fmha.py",
         "mate/mha_interface.py",
         "mate/jit/attention/**",
         "csrc/templates/attention/fmha/**",
