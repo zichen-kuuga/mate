@@ -6,7 +6,6 @@ import tilelang
 from tilelang.autotuner import *
 import tilelang.language as T
 import itertools
-from tvm import tir
 from ...utils import cosize
 
 TARGET = "musa"

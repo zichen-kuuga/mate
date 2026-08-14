@@ -10,7 +10,6 @@ from ._flash_attention_bwd_common import (
     _annotate_sqmma,
     _tilelang_dtype_nbytes,
 )
-from tvm import tir
 
 
 @tilelang.jit(
@@ -570,7 +569,7 @@ def flashattn_bwd_ws_split(
                     # tme load k
                     phase_producer = T.alloc_var(T.int32)
                     phase_producer = 0
-                    T.copy(
+                    T.tma_copy(
                         kv_block(
                             K,
                             bz,
@@ -582,7 +581,7 @@ def flashattn_bwd_ws_split(
                         K_shared_0,
                         barrier=bar_k,
                     )
-                    T.copy(
+                    T.tma_copy(
                         kv_block(
                             K,
                             bz,
@@ -667,7 +666,7 @@ def flashattn_bwd_ws_split(
                     ):
                         T.barrier_wait(bar_qa0_free, phase_producer ^ 1)
                         _annotate_sqmma(Qa_shared_0, k_major=True)
-                        T.copy(
+                        T.tma_copy(
                             q_block(Q, bz, q_start, begin_seq_q, by, 0),
                             Qa_shared_0,
                             barrier=bar_qa0_ready,
@@ -676,7 +675,7 @@ def flashattn_bwd_ws_split(
 
                         T.barrier_wait(bar_qa1_free, phase_producer ^ 1)
                         _annotate_sqmma(Qa_shared_1, k_major=True)
-                        T.copy(
+                        T.tma_copy(
                             q_block(Q, bz, q_start, begin_seq_q, by, dim // 2),
                             Qa_shared_1,
                             barrier=bar_qa1_ready,
@@ -685,7 +684,7 @@ def flashattn_bwd_ws_split(
 
                         T.barrier_wait(bar_doa0_free, phase_producer ^ 1)
                         _annotate_sqmma(dOa_shared_0, k_major=True)
-                        T.copy(
+                        T.tma_copy(
                             q_block(dO, bz, q_start, begin_seq_q, by, 0),
                             dOa_shared_0,
                             barrier=bar_doa0_ready,
@@ -694,7 +693,7 @@ def flashattn_bwd_ws_split(
 
                         T.barrier_wait(bar_doa1_free, phase_producer ^ 1)
                         _annotate_sqmma(dOa_shared_1, k_major=True)
-                        T.copy(
+                        T.tma_copy(
                             q_block(dO, bz, q_start, begin_seq_q, by, dim // 2),
                             dOa_shared_1,
                             barrier=bar_doa1_ready,
@@ -705,7 +704,7 @@ def flashattn_bwd_ws_split(
                         _annotate_sqmma(
                             dOb_shared_0, k_major=False, continuity=dim // 4
                         )
-                        T.copy(
+                        T.tma_copy(
                             q_block(dO, bz, q_start, begin_seq_q, by, 0),
                             dOb_shared_0,
                             barrier=bar_dob0_ready,
@@ -716,7 +715,7 @@ def flashattn_bwd_ws_split(
                         _annotate_sqmma(
                             dOb_shared_1, k_major=False, continuity=dim // 4
                         )
-                        T.copy(
+                        T.tma_copy(
                             q_block(dO, bz, q_start, begin_seq_q, by, dim // 2),
                             dOb_shared_1,
                             barrier=bar_dob1_ready,
@@ -725,7 +724,7 @@ def flashattn_bwd_ws_split(
 
                         T.barrier_wait(bar_qb0_free, phase_producer)
                         _annotate_sqmma(Qb_shared_0, k_major=False, continuity=dim // 4)
-                        T.copy(
+                        T.tma_copy(
                             q_block(Q, bz, q_start, begin_seq_q, by, 0),
                             Qb_shared_0,
                             barrier=bar_qb0_ready,
@@ -734,7 +733,7 @@ def flashattn_bwd_ws_split(
 
                         T.barrier_wait(bar_qb1_free, phase_producer)
                         _annotate_sqmma(Qb_shared_1, k_major=False, continuity=dim // 4)
-                        T.copy(
+                        T.tma_copy(
                             q_block(Q, bz, q_start, begin_seq_q, by, dim // 2),
                             Qb_shared_1,
                             barrier=bar_qb1_ready,
@@ -1028,10 +1027,8 @@ def flashattn_bwd_ws_split(
                         if has_softcap:
                             if recompute_delta:
                                 for i, j in T.Parallel(block_M, block_N):
-                                    softcap_tanh = tir.call_extern(
-                                        "float32",
-                                        "__musa_tanh_f",
-                                        accs_accum[i, j] * softcap_scale,
+                                    softcap_tanh = T.tanh(
+                                        accs_accum[i, j] * smscale / softcap
                                     )
                                     accs_cast[i, j] = 1.0 - softcap_tanh * softcap_tanh
                                     accs_accum[i, j] = T.exp2(
@@ -1136,10 +1133,8 @@ def flashattn_bwd_ws_split(
                                         q_start + i < end_seq_q,
                                         True,
                                     )
-                                    softcap_tanh = tir.call_extern(
-                                        "float32",
-                                        "__musa_tanh_f",
-                                        accs_accum[i, j] * softcap_scale,
+                                    softcap_tanh = T.tanh(
+                                        accs_accum[i, j] * smscale / softcap
                                     )
                                     dp_accum[i, j] = (
                                         (dp_accum[i, j] - delta_buffer[i])

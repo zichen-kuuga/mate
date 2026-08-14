@@ -14,8 +14,8 @@ builds:
         torchPackageUrl: "https://sh-moss.mthreads.com/ai-daily/ai-product/torch_musa/2.9.1.post1-py310/ubuntu-s5000/20260709/torch-2.9.1.post1%2Bmusa5.2.0-cp310-cp310-linux_x86_64.whl"
         torchMusaPackageUrl: "https://sh-moss.mthreads.com/ai-daily/ai-product/torch_musa/2.9.1.post1-py310/ubuntu-s5000/20260709/torch_musa-2.9.1.post1%2Bmusa5.2.0-cp310-cp310-linux_x86_64.whl"
         # tilelangMusaPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/ai_framework/s5000/tilelang_musa.tar.gz"
-        tilelangMusaPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/release_musa_5.2.0/2026-06-30/tilelang_musa_0.1.8.tar.gz"
-        tvmPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/release_musa_4.3.0/2026-04-10/others/tvm.tar.gz"
+        tilelangMusaPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/master/2026-08-13/tilelang_musa.tar.gz"
+        tvmPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/release_musa_4.3.0/2026-07-26/tvm.tar.gz"
         tritonMusaPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/triton_py310.tar.gz"
         condaPackageUrl: "https://sh-moss.mthreads.com/dependency/musa/miniforge/mudnn_py310.tar.gz"
         exports: |
@@ -51,8 +51,8 @@ tests:
         torchPackageUrl: "https://sh-moss.mthreads.com/ai-daily/ai-product/torch_musa/2.9.1.post1-py310/ubuntu-s5000/20260709/torch-2.9.1.post1%2Bmusa5.2.0-cp310-cp310-linux_x86_64.whl"
         torchMusaPackageUrl: "https://sh-moss.mthreads.com/ai-daily/ai-product/torch_musa/2.9.1.post1-py310/ubuntu-s5000/20260709/torch_musa-2.9.1.post1%2Bmusa5.2.0-cp310-cp310-linux_x86_64.whl"
         # tilelangMusaPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/ai_framework/s5000/tilelang_musa.tar.gz"
-        tilelangMusaPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/release_musa_5.2.0/2026-06-30/tilelang_musa_0.1.8.tar.gz"
-        tvmPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/release_musa_4.3.0/2026-04-10/others/tvm.tar.gz"
+        tilelangMusaPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/master/2026-08-13/tilelang_musa.tar.gz"
+        tvmPackageUrl: "https://sh-moss.mthreads.com/sw-daily/musa/release_musa_4.3.0/2026-07-26/tvm.tar.gz"
         tritonMusaPackageUrl: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/triton_py310.tar.gz"
         condaPackageUrl: "https://sh-moss.mthreads.com/dependency/musa/miniforge/mudnn_py310.tar.gz"
         exports: |

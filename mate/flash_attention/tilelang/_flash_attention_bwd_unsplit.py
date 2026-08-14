@@ -342,7 +342,7 @@ def flashattn_bwd_ws_unsplit(
                     phase_producer = 0
                     warprole = T.alloc_var(T.int32)
                     warprole = (tid - producer_start) // 32
-                    T.copy(
+                    T.tma_copy(
                         kv_block(
                             K, bz, begin_seq_kv + block_kv_start, begin_seq_kv, kv_group
                         ),
@@ -412,7 +412,7 @@ def flashattn_bwd_ws_unsplit(
                             T.barrier_wait(bar_qa_free, phase_producer ^ 1)
                             _annotate_sqmma(Qa_shared, k_major=True)
                             if tid == producer_start:
-                                T.copy(
+                                T.tma_copy(
                                     q_block(Q, bz, q_start, begin_seq_q, by),
                                     Qa_shared,
                                     barrier=bar_qa_ready,
@@ -423,7 +423,7 @@ def flashattn_bwd_ws_unsplit(
                             T.barrier_wait(bar_doa_free, phase_producer ^ 1)
                             _annotate_sqmma(dOa_shared, k_major=True)
                             if tid == producer_start + 32:
-                                T.copy(
+                                T.tma_copy(
                                     q_block(dO, bz, q_start, begin_seq_q, by),
                                     dOa_shared,
                                     barrier=bar_doa_ready,
@@ -434,7 +434,7 @@ def flashattn_bwd_ws_unsplit(
                             T.barrier_wait(bar_dob_free, phase_producer ^ 1)
                             _annotate_sqmma(dOb_shared, k_major=False, continuity=dim)
                             if tid == producer_start + 32 * 2:
-                                T.copy(
+                                T.tma_copy(
                                     q_block(dO, bz, q_start, begin_seq_q, by),
                                     dOb_shared,
                                     barrier=bar_dob_ready,
@@ -447,7 +447,7 @@ def flashattn_bwd_ws_unsplit(
                                 Qb_shared, k_major=False, continuity=dim // 2
                             )
                             if tid == producer_start + 32 * 3:
-                                T.copy(
+                                T.tma_copy(
                                     q_block(Q, bz, q_start, begin_seq_q, by),
                                     Qb_shared,
                                     barrier=bar_qb_ready,

@@ -4,7 +4,6 @@ from typing import Any
 import torch
 import tilelang
 from tilelang import language as T
-from tvm import tir
 
 from ...utils import cosize
 from ...mate_runtime import resolve_num_mps
@@ -192,7 +191,7 @@ def sparse_attention_fwd_kernel(
             logical_bx = bx
             while logical_bx < logical_blocks:
                 if is_persistence:
-                    tir.call_extern("void", "__musa_loop_transparent_outermost")
+                    T.call_extern("void", "__musa_loop_transparent_outermost")
                 g_i = by
                 s_i = logical_bx if head_repeats == 1 else (logical_bx // head_repeats)
                 q_i = s_i
@@ -202,11 +201,13 @@ def sparse_attention_fwd_kernel(
                 )
                 h1 = h0 + heads_per_block
                 if tid < 512:
-                    T.copy(q[s_i, h0:h1, 0 : dim_qk // 2], q_shared_l, barrier=bar_q)
-                    T.copy(
+                    T.tma_copy(
+                        q[s_i, h0:h1, 0 : dim_qk // 2], q_shared_l, barrier=bar_q
+                    )
+                    T.tma_copy(
                         q[s_i, h0:h1, dim_qk // 2 : dim_qk], q_shared_r, barrier=bar_q
                     )
-                    T.copy(q[s_i, h0:h1, dim_qk:], q_tail_shared, barrier=bar_q)
+                    T.tma_copy(q[s_i, h0:h1, dim_qk:], q_tail_shared, barrier=bar_q)
 
                     T.barrier_arrive(bar_q)
                     T.barrier_wait(bar_q, logical_phase[0] & 1)

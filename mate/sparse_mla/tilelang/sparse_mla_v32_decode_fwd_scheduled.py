@@ -4,7 +4,6 @@ from typing import Any
 import torch
 import tilelang
 from tilelang import language as T
-from tvm import tir
 import math
 
 from ...utils import cosize
@@ -100,10 +99,10 @@ def sparse_attention_fwd_kernel(
     indices_strides = (indices_stride_b, indices_stride_s, indices_stride_g, 1)
     if use_int64_cosize:
         q_cosize = cosize(
-            q_shape, tuple(tir.Cast("int64", stride) for stride in q_strides)
+            q_shape, tuple(T.cast(stride, "int64") for stride in q_strides)
         )
         kv_cosize = cosize(
-            kv_shape, tuple(tir.Cast("int64", stride) for stride in kv_strides)
+            kv_shape, tuple(T.cast(stride, "int64") for stride in kv_strides)
         )
     else:
         q_cosize = cosize(q_shape, q_strides)
@@ -273,7 +272,7 @@ def sparse_attention_fwd_kernel(
             h1 = h0 + heads_per_block
             tid = T.get_thread_binding()
             for b_i in range(begin_idx, end_idx + 1, 1):
-                tir.call_extern("void", "__musa_loop_transparent_outermost")
+                T.call_extern("void", "__musa_loop_transparent_outermost")
                 start_block_idx = T.alloc_var(T.int32)
                 end_block_idx = T.alloc_var(T.int32)
                 n_split_idx = T.alloc_var(T.int32)
@@ -294,17 +293,17 @@ def sparse_attention_fwd_kernel(
                 is_unsplit = (num_splits[b_i + 1] - num_splits[b_i]) == 1
                 if tid < 512:
                     # T.barrier_wait(bar_q_free, (b_i - begin_idx+1) & 1)
-                    T.copy(
+                    T.tma_copy(
                         q[b_i, s_i, h0:h1, 0 : dim_qk // 2],
                         q_shared_l,
                         barrier=bar_q,
                     )
-                    T.copy(
+                    T.tma_copy(
                         q[b_i, s_i, h0:h1, dim_qk // 2 : dim_qk],
                         q_shared_r,
                         barrier=bar_q,
                     )
-                    T.copy(
+                    T.tma_copy(
                         q[b_i, s_i, h0:h1, dim_qk:],
                         q_tail_shared,
                         barrier=bar_q,

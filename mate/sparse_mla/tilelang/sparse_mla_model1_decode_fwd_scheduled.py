@@ -12,7 +12,6 @@ if not hasattr(torch, "uint64"):
     torch.uint64 = torch.int64
 import tilelang
 from tilelang import language as T
-from tvm import tir
 
 from ...utils import cosize
 from .sparse_mla_decode_scheduled_common import (
@@ -177,34 +176,32 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
         )
     if use_int64_cosize:
         q_cosize = cosize(
-            q_shape, tuple(tir.Cast("int64", stride) for stride in q_strides)
+            q_shape, tuple(T.cast(stride, "int64") for stride in q_strides)
         )
         kv_nope_cosize = cosize(
             kv_nope_shape,
-            tuple(tir.Cast("int64", stride) for stride in kv_nope_strides),
+            tuple(T.cast(stride, "int64") for stride in kv_nope_strides),
         )
         kv_rope_cosize = cosize(
             kv_rope_shape,
-            tuple(tir.Cast("int64", stride) for stride in kv_rope_strides),
+            tuple(T.cast(stride, "int64") for stride in kv_rope_strides),
         )
         quant_scales_cosize = cosize(
             quant_scales_shape,
-            tuple(tir.Cast("int64", stride) for stride in quant_scales_strides),
+            tuple(T.cast(stride, "int64") for stride in quant_scales_strides),
         )
         if has_extra:
             extra_kv_nope_cosize = cosize(
                 extra_kv_nope_shape,
-                tuple(tir.Cast("int64", stride) for stride in extra_kv_nope_strides),
+                tuple(T.cast(stride, "int64") for stride in extra_kv_nope_strides),
             )
             extra_kv_rope_cosize = cosize(
                 extra_kv_rope_shape,
-                tuple(tir.Cast("int64", stride) for stride in extra_kv_rope_strides),
+                tuple(T.cast(stride, "int64") for stride in extra_kv_rope_strides),
             )
             extra_quant_scales_cosize = cosize(
                 extra_quant_scales_shape,
-                tuple(
-                    tir.Cast("int64", stride) for stride in extra_quant_scales_strides
-                ),
+                tuple(T.cast(stride, "int64") for stride in extra_quant_scales_strides),
             )
     else:
         q_cosize = cosize(q_shape, q_strides)
@@ -585,7 +582,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
             T.fill(phase_count, 0)
 
             for b_i in range(begin_idx, end_idx + 1, 1):
-                tir.call_extern("void", "__musa_loop_transparent_outermost")
+                T.call_extern("void", "__musa_loop_transparent_outermost")
                 start_block_idx = T.alloc_var(T.int32)
                 end_block_idx = T.alloc_var(T.int32)
                 n_split_idx = T.alloc_var(T.int32)
@@ -613,17 +610,15 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 is_unsplit = (num_splits[b_i + 1] - num_splits[b_i]) == 1
 
                 if tid < producer_start:
-                    T.copy(
+                    T.tma_copy(
                         q[b_i, s_i, h0:h1, 0:256],
                         q_shared_l,
                         barrier=bar_q,
-                        src_robust_desc=q_robust_desc,
                     )
-                    T.copy(
+                    T.tma_copy(
                         q[b_i, s_i, h0:h1, 256:512],
                         q_shared_r,
                         barrier=bar_q,
-                        src_robust_desc=q_robust_desc,
                     )
                     T.ptx_commit_group()
                     T.ptx_wait_group(0)

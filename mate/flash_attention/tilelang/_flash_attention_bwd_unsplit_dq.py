@@ -10,7 +10,6 @@ from ._flash_attention_bwd_common import (
     _annotate_sqmma,
     _tilelang_dtype_nbytes,
 )
-from tvm import tir
 # fmt: on
 
 
@@ -131,15 +130,15 @@ def flashattn_bwd_ws_unsplit_dq(
 
     def q_block(tensor, batch_idx, q_start, begin_seq, head):
         if is_varlen:
-            return tensor[q_start : q_start + block_M, head, :]
+            return tensor[q_start : q_start + block_M, head, 0:dim]
         local_q_start = q_start - begin_seq
-        return tensor[batch_idx, local_q_start : local_q_start + block_M, head, :]
+        return tensor[batch_idx, local_q_start : local_q_start + block_M, head, 0:dim]
 
     def kv_block(tensor, batch_idx, kv_start, begin_seq, head):
         if is_varlen:
-            return tensor[kv_start : kv_start + block_N, head, :]
+            return tensor[kv_start : kv_start + block_N, head, 0:dim]
         local_kv_start = kv_start - begin_seq
-        return tensor[batch_idx, local_kv_start : local_kv_start + block_N, head, :]
+        return tensor[batch_idx, local_kv_start : local_kv_start + block_N, head, 0:dim]
 
     def kv_elem(tensor, batch_idx, kv_idx, begin_seq, head, dim_idx):
         if is_varlen:
@@ -321,14 +320,14 @@ def flashattn_bwd_ws_unsplit_dq(
             if tid < producer_threads:
                 phase_producer = T.alloc_var(T.int32)
                 phase_producer = 0
-                T.copy(
+                T.tma_copy(
                     q_block(Q, bz, block_q_start, begin_seq_q, by),
                     Qa_shared_0,
                     barrier=bar_q_ready,
                 )
                 T.barrier_arrive(bar_q_ready)
 
-                T.copy(
+                T.tma_copy(
                     q_block(dO, bz, block_q_start, begin_seq_q, by),
                     dOa_shared_0,
                     barrier=bar_do_ready,
@@ -339,7 +338,7 @@ def flashattn_bwd_ws_unsplit_dq(
                     T.barrier_arrive(bar_producer_protect)
 
                     T.barrier_wait(bar_kt0_free, phase_producer ^ 1)
-                    T.copy(
+                    T.tma_copy(
                         kv_block(K, bz, kv_start, begin_seq_kv, kv_group),
                         Kt_shared_0,
                         barrier=bar_kt0_ready,
@@ -347,7 +346,7 @@ def flashattn_bwd_ws_unsplit_dq(
                     T.barrier_arrive(bar_kt0_ready)
 
                     T.barrier_wait(bar_vt0_free, phase_producer ^ 1)
-                    T.copy(
+                    T.tma_copy(
                         kv_block(V, bz, kv_start, begin_seq_kv, kv_group),
                         Vt_shared_0,
                         barrier=bar_vt0_ready,
@@ -477,11 +476,7 @@ def flashattn_bwd_ws_unsplit_dq(
                     )
                     if has_softcap:
                         for i, j in T.Parallel(block_M, block_N):
-                            softcap_tanh = tir.call_extern(
-                                "float32",
-                                "__musa_tanh_f",
-                                accs_accum[i, j] * softcap_scale,
-                            )
+                            softcap_tanh = T.tanh(accs_accum[i, j] * smscale / softcap)
                             softcap_deriv[i, j] = 1.0 - softcap_tanh * softcap_tanh
                             accs_accum[i, j] = softcap_tanh * softcap
                         if (kv_start + block_N) > end_seq_kv:

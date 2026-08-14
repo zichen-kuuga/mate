@@ -16,7 +16,6 @@ separate kernels because their index streams are not contiguous sequence packs.
 import torch
 import tilelang
 from tilelang import language as T
-from tvm import tir
 
 from ...utils import cosize
 from .sparse_mla_prefill_common import (

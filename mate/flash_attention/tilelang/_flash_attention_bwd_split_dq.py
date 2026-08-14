@@ -10,7 +10,6 @@ from ._flash_attention_bwd_common import (
     _annotate_sqmma,
     _tilelang_dtype_nbytes,
 )
-from tvm import tir
 # fmt: on
 
 
@@ -361,24 +360,24 @@ def flashattn_bwd_ws_split_dq(
                 phase_producer = 0
                 k0_reg_buffer = T.alloc_fragment([block_N, dim // 2], dtype)
                 k1_reg_buffer = T.alloc_fragment([block_N, dim // 2], dtype)
-                T.copy(
+                T.tma_copy(
                     q_block(Q, bz, block_q_start, begin_seq_q, by, 0),
                     Qa_shared_0,
                     barrier=bar_q_ready,
                 )
-                T.copy(
+                T.tma_copy(
                     q_block(Q, bz, block_q_start, begin_seq_q, by, dim // 2),
                     Qa_shared_1,
                     barrier=bar_q_ready,
                 )
                 T.barrier_arrive(bar_q_ready)
 
-                T.copy(
+                T.tma_copy(
                     q_block(dO, bz, block_q_start, begin_seq_q, by, 0),
                     dOa_shared_0,
                     barrier=bar_do_ready,
                 )
-                T.copy(
+                T.tma_copy(
                     q_block(dO, bz, block_q_start, begin_seq_q, by, dim // 2),
                     dOa_shared_1,
                     barrier=bar_do_ready,
@@ -388,7 +387,7 @@ def flashattn_bwd_ws_split_dq(
                 # preload K
                 T.barrier_wait(bar_kt0_free, 1)
                 _annotate_sqmma(Kt_shared_0, k_major=True)
-                T.copy(
+                T.tma_copy(
                     kv_block(K, bz, kv_loop_start, begin_seq_kv, kv_group, 0),
                     Kt_shared_0,
                     barrier=bar_kt0_ready,
@@ -397,7 +396,7 @@ def flashattn_bwd_ws_split_dq(
 
                 T.barrier_wait(bar_kt1_free, 1)
                 _annotate_sqmma(Kt_shared_1, k_major=True)
-                T.copy(
+                T.tma_copy(
                     kv_block(K, bz, kv_loop_start, begin_seq_kv, kv_group, dim // 2),
                     Kt_shared_1,
                     barrier=bar_kt1_ready,
@@ -413,7 +412,7 @@ def flashattn_bwd_ws_split_dq(
 
                 for kv_start in range(kv_loop_start, kv_loop_end, block_N):
                     _annotate_sqmma(Vt_shared_0, k_major=True)
-                    T.copy(
+                    T.tma_copy(
                         kv_block(V, bz, kv_start, begin_seq_kv, kv_group, 0),
                         Vt_shared_0,
                         barrier=bar_vt0_ready,
@@ -423,7 +422,7 @@ def flashattn_bwd_ws_split_dq(
 
                     T.barrier_wait(bar_vt1_free, phase_producer)
                     _annotate_sqmma(Vt_shared_1, k_major=True)
-                    T.copy(
+                    T.tma_copy(
                         kv_block(V, bz, kv_start, begin_seq_kv, kv_group, dim // 2),
                         Vt_shared_1,
                         barrier=bar_vt1_ready,
@@ -432,7 +431,7 @@ def flashattn_bwd_ws_split_dq(
 
                     T.barrier_wait(bar_kt0_free, phase_producer)
                     _annotate_sqmma(Kt_shared_0, k_major=True)
-                    T.copy(
+                    T.tma_copy(
                         kv_block(K, bz, kv_start + block_N, begin_seq_kv, kv_group, 0),
                         Kt_shared_0,
                         barrier=bar_kt0_ready,
@@ -441,7 +440,7 @@ def flashattn_bwd_ws_split_dq(
 
                     T.barrier_wait(bar_kt1_free, phase_producer)
                     _annotate_sqmma(Kt_shared_1, k_major=True)
-                    T.copy(
+                    T.tma_copy(
                         kv_block(
                             K, bz, kv_start + block_N, begin_seq_kv, kv_group, dim // 2
                         ),
@@ -578,11 +577,7 @@ def flashattn_bwd_ws_split_dq(
                             )
                     if has_softcap:
                         for i, j in T.Parallel(block_M, block_N):
-                            softcap_tanh = tir.call_extern(
-                                "float32",
-                                "__musa_tanh_f",
-                                accs_accum[i, j] * softcap_scale,
-                            )
+                            softcap_tanh = T.tanh(accs_accum[i, j] * smscale / softcap)
                             softcap_deriv[i, j] = 1.0 - softcap_tanh * softcap_tanh
                             accs_accum[i, j] = softcap_tanh * softcap
                         if (kv_start + block_N) > end_seq_kv:

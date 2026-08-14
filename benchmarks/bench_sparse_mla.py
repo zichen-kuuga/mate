@@ -488,11 +488,11 @@ def _make_v32_prefill_graph_runner(
 
     def run_graph():
         args = [q, kv, indices]
+        args.extend((out, max_logits, lse))
         if topk_length is not None:
             args.append(topk_length)
         if attn_sink is not None:
             args.append(attn_sink)
-        args.extend((out, max_logits, lse))
         kernel(*args)
         return out, max_logits, lse
 
@@ -542,11 +542,11 @@ def _make_model1_prefill_graph_runner(
 
     def run_graph():
         args = [q, kv, indices]
+        args.extend((out, max_logits, lse))
         if topk_length is not None:
             args.append(topk_length)
         if attn_sink is not None:
             args.append(attn_sink)
-        args.extend((out, max_logits, lse))
         kernel(*args)
         return out, max_logits, lse
 
