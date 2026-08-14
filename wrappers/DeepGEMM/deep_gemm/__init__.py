@@ -7,14 +7,20 @@ from .interface import (
     # legacy aliases
     fp8_einsum,
     fp8_m_grouped_gemm_nt_masked,
+    fp8_fp4_gemm_nt,
     fp8_gemm_nt,
     fp8_mqa_logits,
     fp8_paged_mqa_logits,
     get_paged_mqa_logits_metadata,
     m_grouped_bf16_gemm_nt_contiguous,
     m_grouped_bf16_gemm_nt_masked,
+    m_grouped_fp8_fp4_gemm_nt_contiguous,
+    m_grouped_fp8_fp4_gemm_nt_masked,
     m_grouped_fp8_gemm_nt_contiguous,
     m_grouped_fp8_gemm_nt_masked,
+    k_grouped_bf16_gemm_tn_contiguous,
+    k_grouped_fp8_gemm_tn_contiguous,
+    tf32_hc_prenorm_gemm,
 )
 from . import testing as testing
 from . import utils as utils
@@ -78,10 +84,16 @@ __all__ = [
     "bf16_gemm_nt",
     "m_grouped_bf16_gemm_nt_contiguous",
     "m_grouped_bf16_gemm_nt_masked",
+    "m_grouped_fp8_fp4_gemm_nt_contiguous",
+    "m_grouped_fp8_fp4_gemm_nt_masked",
     "m_grouped_fp8_gemm_nt_contiguous",
     "m_grouped_fp8_gemm_nt_masked",
+    "k_grouped_bf16_gemm_tn_contiguous",
+    "k_grouped_fp8_gemm_tn_contiguous",
+    "fp8_fp4_gemm_nt",
     "fp8_gemm_nt",
     "fp8_einsum",
+    "tf32_hc_prenorm_gemm",
     # MQA
     "get_paged_mqa_logits_metadata",
     "fp8_paged_mqa_logits",

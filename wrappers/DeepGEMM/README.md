@@ -92,8 +92,11 @@ from deep_gemm import (
     bf16_gemm_nt,
     m_grouped_bf16_gemm_nt_contiguous,
     m_grouped_bf16_gemm_nt_masked,
-    m_grouped_fp8_gemm_nt_contiguous,
-    m_grouped_fp8_gemm_nt_masked,
+    m_grouped_fp8_fp4_gemm_nt_contiguous,
+    m_grouped_fp8_fp4_gemm_nt_masked,
+    k_grouped_fp8_gemm_tn_contiguous,
+    k_grouped_bf16_gemm_tn_contiguous,
+    fp8_fp4_gemm_nt,
     fp8_gemm_nt,
     fp8_einsum,
     tf32_hc_prenorm_gemm,
@@ -113,12 +116,17 @@ Grouped GEMM:
 
 - `m_grouped_bf16_gemm_nt_contiguous`
 - `m_grouped_bf16_gemm_nt_masked`
+- `m_grouped_fp8_fp4_gemm_nt_contiguous`
+- `m_grouped_fp8_fp4_gemm_nt_masked`
 - `m_grouped_fp8_gemm_nt_contiguous`
 - `m_grouped_fp8_gemm_nt_masked`
+- `k_grouped_fp8_gemm_tn_contiguous`
+- `k_grouped_bf16_gemm_tn_contiguous`
 - Legacy aliases: `fp8_m_grouped_gemm_nt_masked`, `bf16_m_grouped_gemm_nt_masked`
 
 Dense FP8 GEMM:
 
+- `fp8_fp4_gemm_nt`
 - `fp8_gemm_nt`
 - `fp8_einsum`
 
@@ -159,9 +167,24 @@ export MATE_DEEPGEMM_MK_ALIGNMENT=256
 ```
 
 Only `128` and `256` are supported. Use the returned value when padding each
-expert segment and building `m_indices` for
+expert segment and building `grouped_layout` for
 `m_grouped_{fp8,bf16}_gemm_nt_contiguous`. Set the environment variable before
 starting Python; the helper reads and caches the value on first use.
+
+The grouped wrapper uses the DeepGEMM 559d79f parameter names and order, while
+retaining MATE-only `alignment_m`, `backend`, and overlap parameters at the end
+of the signatures. PSUM and zero-padding layouts remain unsupported. The
+wrapper keeps runnable MATE defaults for unsupported capabilities.
+
+The grouped `m_grouped_fp8_fp4_*` entry points dispatch FP8-by-FP8 operands to
+the existing FP8 path. FP8 E4M3 A plus packed E2M1 FP4 B dispatches to MATE's
+native W4A8 backend. Native MATE scale tuples work with the wrapper defaults;
+DeepGEMM FP32 logical scales are adapted for `recipe_a=(1, 128)` and
+`recipe_b=(1, 32)` when `K=128`. Larger K is rejected because the current MATE
+W4A8 kernel has one A scale per row. The dense `fp8_fp4_gemm_nt` entry point
+still rejects packed FP4 operands.
+For K-grouped GEMM, `c=None` clears D, an independent C is copied to D, and
+`c is d` keeps in-place accumulation.
 
 ## Quick Start
 

@@ -1,5 +1,5 @@
 import torch
-from typing import Optional, Tuple
+from typing import Optional, Tuple, Union
 
 from mate.deep_gemm import (
     fp8_einsum as mate_fp8_einsum,
@@ -13,11 +13,20 @@ from mate.gemm import (
     gemm_fp8_nt_groupwise,
     masked_moe_gemm_16bit,
     masked_moe_gemm_8bit,
+    masked_moe_gemm_mixed_dtype,
     ragged_k_moe_gemm_8bit,
+    ragged_k_moe_gemm_16bit,
     ragged_m_moe_gemm_16bit,
     ragged_m_moe_gemm_8bit,
+    ragged_moe_gemm_mixed_dtype,
 )
 from .utils import get_mk_alignment_for_contiguous_layout
+from .utils.w4a8 import _is_packed_fp4, _prepare_m_grouped_w4a8_operands
+
+
+def _reject_unsupported_parameters(parameter: object) -> None:
+    if parameter is not None:
+        raise ValueError("parameter is not supported by Mate; leave it unset")
 
 
 def bf16_gemm_nt(
@@ -31,7 +40,9 @@ def bf16_gemm_nt(
 
     if a.dim() != 2 or b.dim() != 2 or d.dim() != 2:
         raise ValueError("bf16_gemm_nt expects 2D a, b and d tensors")
-    if a.dtype != torch.bfloat16 or b.dtype != torch.bfloat16:
+    a_is_bf16 = a.dtype == torch.bfloat16
+    b_is_bf16 = b.dtype == torch.bfloat16
+    if not a_is_bf16 or not b_is_bf16:
         raise ValueError("bf16_gemm_nt expects bf16 a and b tensors")
     if d.dtype not in (torch.bfloat16, torch.float32):
         raise ValueError("bf16_gemm_nt expects bf16 or fp32 d tensor")
@@ -64,17 +75,25 @@ def m_grouped_bf16_gemm_nt_contiguous(
     a: torch.Tensor,
     b: torch.Tensor,
     d: torch.Tensor,
-    m_indices: torch.Tensor,
+    grouped_layout: torch.Tensor,
+    compiled_dims: str = "nk",
+    use_psum_layout: Optional[bool] = None,
+    ensure_zero_padding: Optional[bool] = None,
+    expected_m_for_psum_layout: Optional[int] = None,
     alignment_m: Optional[int] = None,
     backend: str = "auto",
 ):
+    _ = compiled_dims
+    _reject_unsupported_parameters(use_psum_layout)
+    _reject_unsupported_parameters(ensure_zero_padding)
+    _reject_unsupported_parameters(expected_m_for_psum_layout)
     if alignment_m is None:
         alignment_m = get_mk_alignment_for_contiguous_layout()
 
     ragged_m_moe_gemm_16bit(
         a,
         b,
-        m_indices,
+        grouped_layout,
         d,
         alignment_m=alignment_m,
         backend=backend,
@@ -89,7 +108,7 @@ def m_grouped_bf16_gemm_nt_masked(
     expected_m: int,
     compiled_dims: str = "nk",
     enable_overlap: bool = False,
-    signal: torch.Tensor = None,
+    signal: Optional[torch.Tensor] = None,
     backend: str = "auto",
 ):
     res = masked_moe_gemm_16bit(
@@ -106,26 +125,71 @@ def m_grouped_bf16_gemm_nt_masked(
     return res[2:] if enable_overlap else None
 
 
-def m_grouped_fp8_gemm_nt_contiguous(
+def m_grouped_fp8_fp4_gemm_nt_contiguous(
     a: Tuple[torch.Tensor, torch.Tensor],
-    b: Tuple[torch.Tensor, torch.Tensor],
+    b: Tuple[
+        torch.Tensor,
+        Union[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]],
+    ],
     d: torch.Tensor,
-    m_indices: torch.Tensor,
+    grouped_layout: torch.Tensor,
     recipe: Optional[Tuple[int, int, int]] = None,
+    recipe_a: Optional[Tuple[int, int]] = None,
+    recipe_b: Optional[Tuple[int, int]] = None,
     compiled_dims: str = "nk",
-    disable_ue8m0_cast: bool = True,
+    disable_ue8m0_cast: Optional[bool] = None,
+    use_psum_layout: Optional[bool] = None,
+    ensure_zero_padding: Optional[bool] = None,
+    expected_m_for_psum_layout: Optional[int] = None,
     alignment_m: Optional[int] = None,
     backend: str = "auto",
 ):
-    if not disable_ue8m0_cast:
-        raise Exception("m_grouped_fp8_gemm_nt_contiguous UE8M0 cast is not supported!")
+    _ = compiled_dims
+    _reject_unsupported_parameters(disable_ue8m0_cast)
+    _reject_unsupported_parameters(use_psum_layout)
+    _reject_unsupported_parameters(ensure_zero_padding)
+    _reject_unsupported_parameters(expected_m_for_psum_layout)
+
+    a_is_fp4 = _is_packed_fp4(a[0])
+    b_is_fp4 = _is_packed_fp4(b[0])
+    a_is_fp8 = a[0].dtype in (torch.float8_e4m3fn, torch.float8_e5m2)
+    b_is_fp8 = b[0].dtype in (torch.float8_e4m3fn, torch.float8_e5m2)
+
+    if a_is_fp4:
+        raise NotImplementedError("Mate W4A8 does not support packed FP4 A")
+    if a_is_fp8 and b_is_fp4:
+        w4a8_a, w4a8_b = _prepare_m_grouped_w4a8_operands(
+            a, b, recipe, recipe_a, recipe_b
+        )
+
+        ragged_moe_gemm_mixed_dtype(
+            w4a8_a,
+            w4a8_b,
+            grouped_layout,
+            d,
+            alignment_m=alignment_m,
+            mixed_dtype="fp4fp8",
+            backend=backend,
+            a_quant_recipe=(1, -1),
+            b_quant_recipe=(1, 32),
+        )
+        return None
+    if b_is_fp4:
+        raise ValueError("Mate W4A8 requires FP8 E4M3 A and packed FP4 B")
+
+    _reject_unsupported_parameters(recipe_a)
+    _reject_unsupported_parameters(recipe_b)
+    if not a_is_fp8 or not b_is_fp8:
+        raise ValueError(
+            "m_grouped_fp8_fp4_gemm_nt_contiguous expects FP8 A and B tensors"
+        )
     if alignment_m is None:
         alignment_m = get_mk_alignment_for_contiguous_layout()
 
     ragged_m_moe_gemm_8bit(
         a,
         b,
-        m_indices,
+        grouped_layout,
         d,
         scale_granularity_mnk=recipe,
         alignment_m=alignment_m,
@@ -133,21 +197,60 @@ def m_grouped_fp8_gemm_nt_contiguous(
     )
 
 
-def m_grouped_fp8_gemm_nt_masked(
+def m_grouped_fp8_fp4_gemm_nt_masked(
     a: Tuple[torch.Tensor, torch.Tensor],
-    b: Tuple[torch.Tensor, torch.Tensor],
+    b: Tuple[
+        torch.Tensor,
+        Union[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]],
+    ],
     d: torch.Tensor,
     masked_m: torch.Tensor,
     expected_m: int,
     recipe: Optional[Tuple[int, int, int]] = None,
+    recipe_a: Optional[Tuple[int, int]] = None,
+    recipe_b: Optional[Tuple[int, int]] = None,
     compiled_dims: str = "nk",
-    disable_ue8m0_cast: bool = True,
+    disable_ue8m0_cast: Optional[bool] = None,
     enable_overlap: bool = False,
-    signal: torch.Tensor = None,
+    signal: Optional[torch.Tensor] = None,
     backend: str = "auto",
 ):
-    if not disable_ue8m0_cast:
-        raise Exception("m_grouped_fp8_gemm_nt_masked UE8M0 cast is not supported!")
+    _ = compiled_dims
+    _reject_unsupported_parameters(disable_ue8m0_cast)
+
+    a_is_fp4 = _is_packed_fp4(a[0])
+    b_is_fp4 = _is_packed_fp4(b[0])
+    a_is_fp8 = a[0].dtype in (torch.float8_e4m3fn, torch.float8_e5m2)
+    b_is_fp8 = b[0].dtype in (torch.float8_e4m3fn, torch.float8_e5m2)
+
+    if a_is_fp4:
+        raise NotImplementedError("Mate W4A8 does not support packed FP4 A")
+    if a_is_fp8 and b_is_fp4:
+        w4a8_a, w4a8_b = _prepare_m_grouped_w4a8_operands(
+            a, b, recipe, recipe_a, recipe_b
+        )
+
+        res = masked_moe_gemm_mixed_dtype(
+            w4a8_a,
+            w4a8_b,
+            masked_m,
+            d,
+            expect_tokens=expected_m,
+            enable_overlap=enable_overlap,
+            signal=signal,
+            mixed_dtype="fp4fp8",
+            backend=backend,
+            a_quant_recipe=(1, -1),
+            b_quant_recipe=(1, 32),
+        )
+        return res[2:] if enable_overlap else None
+    if b_is_fp4:
+        raise ValueError("Mate W4A8 requires FP8 E4M3 A and packed FP4 B")
+
+    _reject_unsupported_parameters(recipe_a)
+    _reject_unsupported_parameters(recipe_b)
+    if not a_is_fp8 or not b_is_fp8:
+        raise ValueError("m_grouped_fp8_fp4_gemm_nt_masked expects FP8 A and B tensors")
 
     res = masked_moe_gemm_8bit(
         a,
@@ -168,42 +271,120 @@ def k_grouped_fp8_gemm_tn_contiguous(
     a: Tuple[torch.Tensor, torch.Tensor],
     b: Tuple[torch.Tensor, torch.Tensor],
     d: torch.Tensor,
-    ks: list[int],
-    ks_tensor: torch.Tensor,
+    ks_cpu: Optional[list[int]],
+    grouped_layout: torch.Tensor,
     c: Optional[torch.Tensor] = None,
-    recipe: Optional[Tuple[int, int, int]] = None,
-    compiled_dims: str = "nk",
+    recipe: Tuple[int, int, int] = (1, 1, 128),
+    compiled_dims: str = "mn",
+    use_psum_layout: Optional[bool] = None,
 ):
+    _ = compiled_dims
+    _reject_unsupported_parameters(ks_cpu)
+    _reject_unsupported_parameters(use_psum_layout)
+    if a[0].shape[0] != b[0].shape[0]:
+        raise ValueError("a.shape[0] and b.shape[0] must be the same")
+    if c is not None:
+        if c.shape != d.shape:
+            raise ValueError("c and d must have the same shape")
+        if c.dtype != d.dtype:
+            raise ValueError("c and d must have the same dtype")
+        if c.device != d.device:
+            raise ValueError("c and d must be on the same device")
+        if not c.is_contiguous():
+            raise ValueError("c must be contiguous")
+        if c is not d:
+            d.copy_(c)
+    else:
+        d.zero_()
+
     ragged_k_moe_gemm_8bit(
         a,
         b,
-        ks_tensor,
+        grouped_layout,
         d,
-        major_a_mode="M",
-        major_b_mode="N",
         scale_granularity_mnk=recipe,
     )
 
+    return d
 
-# legacy deepgemm api
+
+def k_grouped_bf16_gemm_tn_contiguous(
+    a: torch.Tensor,
+    b: torch.Tensor,
+    d: torch.Tensor,
+    ks_cpu: Optional[list[int]],
+    grouped_layout: torch.Tensor,
+    c: Optional[torch.Tensor] = None,
+    compiled_dims: str = "mn",
+    use_psum_layout: Optional[bool] = None,
+):
+    _ = compiled_dims
+    _reject_unsupported_parameters(ks_cpu)
+    _reject_unsupported_parameters(use_psum_layout)
+    if a.shape[0] != b.shape[0]:
+        raise ValueError("a.shape[0] and b.shape[0] must be the same")
+    if c is not None:
+        if c.shape != d.shape:
+            raise ValueError("c and d must have the same shape")
+        if c.dtype != d.dtype:
+            raise ValueError("c and d must have the same dtype")
+        if c.device != d.device:
+            raise ValueError("c and d must be on the same device")
+        if not c.is_contiguous():
+            raise ValueError("c must be contiguous")
+        if c is not d:
+            d.copy_(c)
+    else:
+        d.zero_()
+    ragged_k_moe_gemm_16bit(a, b, grouped_layout, d)
+
+    return d
+
+
+# Legacy DeepGEMM API.
+m_grouped_fp8_gemm_nt_contiguous = m_grouped_fp8_fp4_gemm_nt_contiguous
+m_grouped_fp8_gemm_nt_masked = m_grouped_fp8_fp4_gemm_nt_masked
 fp8_m_grouped_gemm_nt_masked = m_grouped_fp8_gemm_nt_masked
 bf16_m_grouped_gemm_nt_masked = m_grouped_bf16_gemm_nt_masked
 
 
-def fp8_gemm_nt(
+def fp8_fp4_gemm_nt(
     a: Tuple[torch.Tensor, torch.Tensor],
     b: Tuple[torch.Tensor, torch.Tensor],
     d: torch.Tensor,
     c: Optional[torch.Tensor] = None,
     recipe: Optional[Tuple[int, int, int]] = None,
+    recipe_a: Optional[Tuple[int, int]] = None,
+    recipe_b: Optional[Tuple[int, int]] = None,
     compiled_dims: str = "nk",
-    disable_ue8m0_cast: bool = True,
+    disable_ue8m0_cast: Optional[bool] = None,
 ):
-    assert c is None, "Not support GEMM with C"
+    _ = compiled_dims
+    _reject_unsupported_parameters(c)
+    _reject_unsupported_parameters(recipe_a)
+    _reject_unsupported_parameters(recipe_b)
+    _reject_unsupported_parameters(disable_ue8m0_cast)
+
+    a_is_fp4 = _is_packed_fp4(a[0])
+    b_is_fp4 = _is_packed_fp4(b[0])
+    a_is_fp8 = a[0].dtype in (torch.float8_e4m3fn, torch.float8_e5m2)
+    b_is_fp8 = b[0].dtype in (torch.float8_e4m3fn, torch.float8_e5m2)
+
+    if a_is_fp4 or b_is_fp4:
+        raise NotImplementedError(
+            "fp8_fp4_gemm_nt does not support packed FP4 inputs yet; "
+            "Mate W4A8 uses different scale and recipe layouts"
+        )
+    if not a_is_fp8 or not b_is_fp8:
+        raise ValueError("fp8_fp4_gemm_nt expects FP8 A and B tensors")
 
     return gemm_fp8_nt_groupwise(
         a[0], b[0], a[1], b[1], scale_granularity_mnk=recipe, out=d
     )
+
+
+# Legacy DeepGEMM API.
+fp8_gemm_nt = fp8_fp4_gemm_nt
 
 
 def fp8_einsum(
@@ -228,7 +409,10 @@ def tf32_hc_prenorm_gemm(
 
 
 def get_paged_mqa_logits_metadata(
-    context_lens: torch.Tensor, block_kv: int, num_mps: int = 0
+    context_lens: torch.Tensor,
+    block_kv: int,
+    num_mps: int = 0,
+    indices: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     r"""Get metadata for paged MQA logits
 
@@ -239,25 +423,29 @@ def get_paged_mqa_logits_metadata(
     block_kv: Tensor
         Block size of kv cache, **must be 64 now**.
     num_mps: int
-        Number of MP to execute. 0 means use all MPs of the current device
+        Number of MPs to execute. 0 means use all MPs of the current device.
+    indices: Tensor, optional
+        Not supported by Mate; must be left unset.
 
     Returns
     -------
     Tensor
         Schedule metadata, shape ``(num_mps + 1, 2)``
     """
+    _reject_unsupported_parameters(indices)
     return mate_get_paged_mqa_logits_metadata(context_lens, block_kv, num_mps)
 
 
 def fp8_paged_mqa_logits(
     q: torch.Tensor,
-    fused_kv_cache: torch.Tensor,
+    kv_cache: torch.Tensor,
     weights: torch.Tensor,
     context_lens: torch.Tensor,
     block_table: torch.Tensor,
     schedule_meta: torch.Tensor,
     max_context_len: int,
-    clean_logits: bool,
+    clean_logits: bool = False,
+    indices: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     r"""FP8 Paged MQA logits
 
@@ -265,7 +453,7 @@ def fp8_paged_mqa_logits(
     ----------
     q: Tensor
         The FP8 query tensor with shape ``(batch_size, next_n, heads, index_dim)``
-    fused_kv_cache: Tensor
+    kv_cache: Tensor
         The FP8 kv cache with fp32 scale, shape ``(num_blocks, block_size, 1, index_dim + 4)``
     weights: Tensor
         The FP32 weight tensor for each query, shape ``(batch_size * next_n, heads)``
@@ -291,15 +479,18 @@ def fp8_paged_mqa_logits(
         Maximum context length
     clean_logits: bool
         Whether to zero-fill logit positions that are out of the valid KV range
+    indices: Tensor, optional
+        Not supported by Mate; must be left unset.
 
     Returns
     -------
     Tensor
         FP32 logits, shape ``(batch_size * next_n, max_context_len)``
     """
+    _reject_unsupported_parameters(indices)
     return mate_fp8_paged_mqa_logits(
         q,
-        fused_kv_cache,
+        kv_cache,
         weights,
         context_lens,
         block_table,
