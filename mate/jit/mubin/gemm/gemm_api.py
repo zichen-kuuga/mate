@@ -73,6 +73,7 @@ def _quant_tile_from_recipes(
     return 1
 
 
+@functools.lru_cache(maxsize=256)
 def _estimate_optimal_block(
     m: int,
     n: int,
