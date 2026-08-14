@@ -1204,7 +1204,7 @@ class FmhaOperator(Operator[FmhaWorkload, FmhaInputs, FmhaOutputs, FmhaReference
         else:
             key_mask = arange < cache_expanded
         if cache_leftpad is not None:
-            key_mask &= arange >= cache_leftpad.unsqueeze(-1)
+            key_mask = key_mask & (arange >= cache_leftpad.unsqueeze(-1))
 
         rotary_seqlens = (
             cache_seqlens // 2 if workload.has_rotary_seqlens else cache_seqlens

@@ -110,7 +110,7 @@ def _online_same_dtype_p_reference(
                 kv_positions = logical_block * 128 + torch.arange(128, device="cpu")
                 valid = kv_positions < kv_len
                 if causal:
-                    valid &= kv_positions <= q_idx + qo_offset
+                    valid = valid & (kv_positions <= q_idx + qo_offset)
                 scores = scores.masked_fill(~valid, -torch.inf)
 
                 block_max = scores.max()

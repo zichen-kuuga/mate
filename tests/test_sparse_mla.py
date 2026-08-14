@@ -396,10 +396,12 @@ def check_is_allclose(
             return False
         return True
 
-    anomalies_check_passed = True
-    anomalies_check_passed &= deal_with_anomalies(float("inf"))
-    anomalies_check_passed &= deal_with_anomalies(float("-inf"))
-    anomalies_check_passed &= deal_with_anomalies(float("nan"))
+    anomaly_checks = [
+        deal_with_anomalies(float("inf")),
+        deal_with_anomalies(float("-inf")),
+        deal_with_anomalies(float("nan")),
+    ]
+    anomalies_check_passed = all(anomaly_checks)
 
     cos_diff = get_cos_diff(ans, ref)
     raw_abs_err = torch.abs(ans - ref)

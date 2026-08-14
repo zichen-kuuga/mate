@@ -395,7 +395,7 @@ def _prefill_stats(
     if topk_length is not None:
         topk = indices.shape[-1]
         pos = torch.arange(topk, device=indices.device).view(1, 1, topk)
-        valid_mask &= pos < topk_length.view(case.seq_len_q, 1, 1)
+        valid_mask = valid_mask & (pos < topk_length.view(case.seq_len_q, 1, 1))
     num_valid_indices = int(valid_mask.sum().item())
 
     extra_topk = case.extra_topk if case.extra_topk > 0 else 0
