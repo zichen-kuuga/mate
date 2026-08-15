@@ -12,6 +12,9 @@ from mate.jit.gemm.deep_gemm.gemm import (
     GEMM_TYPE_NORMAL,
     get_deep_gemm_gemm_module,
 )
+from mate.jit.gemm.masked_moe_gemm_mixed_dtype import (
+    masked_moe_gemm_mixed_dtype_mutlass,
+)
 from mate.jit.gemm_ops import get_gemm_ops_module
 from mate.jit.mubin.gemm import (
     groupwise_gemm_8bit_fp8output_mubin,
@@ -60,6 +63,57 @@ def _resolve_moe_gemm_quant_recipe(
         raise TypeError(f"{name} must be a tuple of two int values")
 
     return cast(Tuple[int, int], quant_recipe)
+
+
+_W4A8_MUTLASS_A_QUANT_RECIPES = ((1, -1), (1, 128))
+
+
+def check_w4a8_mutlass(
+    input_a: Tuple[torch.Tensor, torch.Tensor],
+    input_b: Tuple[torch.Tensor, torch.Tensor],
+    masked_tokens_info: torch.Tensor,
+    out: torch.Tensor,
+    a_quant_recipe: Tuple[int, int],
+    enable_overlap: bool,
+) -> bool:
+    if enable_overlap or a_quant_recipe not in _W4A8_MUTLASS_A_QUANT_RECIPES:
+        return False
+
+    a, scale_a = input_a
+    b, scale_b = input_b
+
+    tensors = (a, scale_a, b, scale_b, masked_tokens_info, out)
+    if not all(isinstance(tensor, torch.Tensor) for tensor in tensors):
+        return False
+    if not (
+        a.ndim == scale_a.ndim == b.ndim == scale_b.ndim == out.ndim == 3
+        and masked_tokens_info.ndim == 1
+    ):
+        return False
+
+    groups, max_m, k = map(int, a.shape)
+    n = int(b.shape[1])
+    scale_a_k_blocks = 1 if a_quant_recipe == (1, -1) else ceil_div(k, 128)
+    contiguous_tensors = (a, b, scale_b, masked_tokens_info, out)
+    scale_a_layout_supported = a_quant_recipe == (1, -1) or (
+        scale_a.stride(-1) == 1 or scale_a.stride(1) == 1
+    )
+    return (
+        all(tensor.device == a.device for tensor in tensors)
+        and all(tensor.stride(-1) == 1 for tensor in contiguous_tensors)
+        and scale_a_layout_supported
+        and a.dtype == torch.float8_e4m3fn
+        and scale_a.dtype == torch.float32
+        and b.dtype == torch.int8
+        and scale_b.dtype == torch.bfloat16
+        and masked_tokens_info.dtype == torch.int32
+        and out.dtype in (torch.float16, torch.bfloat16)
+        and tuple(scale_a.shape) == (groups, max_m, scale_a_k_blocks)
+        and tuple(b.shape) == (groups, n, ceil_div(k, 2))
+        and tuple(scale_b.shape) == (groups, n, ceil_div(k, 128))
+        and tuple(masked_tokens_info.shape) == (groups,)
+        and tuple(out.shape) == (groups, max_m, n)
+    )
 
 
 @mate_api
@@ -687,7 +741,7 @@ def masked_moe_gemm_mixed_dtype(
     signal: Optional[torch.Tensor] = None,
     *,
     mixed_dtype: GemmMixedDType | str,
-    backend: Optional[Literal["auto", "mubin"]] = "auto",
+    backend: Optional[Literal["auto", "mubin", "mutlass"]] = "auto",
     a_quant_recipe: Tuple[int, int],
     b_quant_recipe: Tuple[int, int],
 ):
@@ -711,8 +765,11 @@ def masked_moe_gemm_mixed_dtype(
         FP4FP8 requires E4M3.
         **scale_tensor** shape and dtype are selected by ``a_quant_recipe``. For
         ``a_quant_recipe=(1, -1)``, it has shape ``(num_expert, max_tokens, 1)``.
+        For ``a_quant_recipe=(1, 128)``, it has shape ``(num_expert,
+        max_tokens, ceil_div(hidden_size, 128))``.
     input_b : Tuple[Tensor, Union[Tensor, Tuple[Tensor, Tensor]]]
-        For S4FP8, scales is one BF16 tensor. For FP4FP8, scales is
+        For S4FP8, scales is one BF16 tensor with shape ``(num_expert,
+        out_hidden_size, ceil_div(hidden_size, 128))``. For FP4FP8, scales is
         ``(residual_e8m0, epilogue_fp32)`` with shapes ``(num_expert,
         out_hidden_size, ceil_div(hidden_size, 32))`` and ``(num_expert,
         out_hidden_size)``.
@@ -723,7 +780,8 @@ def masked_moe_gemm_mixed_dtype(
         Output tensor with shape ``(num_expert, max_tokens, out_hidden_size)``.
         S4FP8 supports FP16 or BF16; FP4FP8 requires BF16.
     expect_tokens : Optional[int]
-        Expected number of tokens. If None, defaults to 0.
+        Expected typical number of tokens per expert. A positive value participates
+        in automatic backend selection. If None or 0, the tensor capacity is used.
     enable_overlap : Optional[bool]
         Whether to enable Single-Batch Overlap (SBO). Default is False.
     signal : Optional[Tensor]
@@ -737,11 +795,20 @@ def masked_moe_gemm_mixed_dtype(
         ``GemmMixedDType.FP4FP8`` and ``"fp4fp8"`` mean E2M1 FP4 weights and
         E4M3 activations.
     backend : Optional[str]
-        Backend selector. Only ``"auto"`` and ``"mubin"`` are supported.
+        Backend selector. ``"mutlass"`` uses the JIT/AOT MP31 kernel.
+        ``"auto"`` selects it for compatible non-overlap inputs with
+        ``min(max_tokens, expect_tokens) <= 32`` when ``expect_tokens`` is
+        positive, and otherwise uses ``max_tokens`` as the threshold input.
+        Grouped-A ``a_quant_recipe=(1, 128)`` always selects MUTLASS when its
+        tensor contract is compatible because MUBIN grouped-A support is not
+        available.
     a_quant_recipe : Tuple[int, int]
         Quantization block-size recipe for input A. The tuple is interpreted as
         ``(m, k)``. ``-1`` means the corresponding axis is not split into
-        smaller quantization blocks. Currently, only ``(1, -1)`` is supported.
+        smaller quantization blocks. ``(1, -1)`` and ``(1, 128)`` are supported
+        by the MUTLASS backend for ``GemmMixedDType.S4FP8``. MUBIN supports only
+        ``(1, -1)``. Grouped Scale-A may be contiguous in either its M or K-block
+        dimension. FP4FP8 supports only ``(1, -1)``.
     b_quant_recipe : Tuple[int, int]
         Quantization block-size recipe for input B. The tuple is interpreted as
         ``(n, k)``. ``-1`` means the corresponding axis is not split into
@@ -764,23 +831,78 @@ def masked_moe_gemm_mixed_dtype(
         expect_tokens = 0
 
     backend = cast(
-        Literal["auto", "mubin"],
-        resolve_backend(backend, supported=("mubin",), default="auto"),
+        Literal["auto", "mubin", "mutlass"],
+        resolve_backend(backend, supported=("mubin", "mutlass"), default="auto"),
     )
-    if backend == "auto":
-        backend = "mubin"
     mixed_dtype = _resolve_gemm_mixed_dtype(mixed_dtype)
     a_quant_recipe = _resolve_moe_gemm_quant_recipe("a_quant_recipe", a_quant_recipe)
     b_quant_recipe = _resolve_moe_gemm_quant_recipe("b_quant_recipe", b_quant_recipe)
-    expected_b_recipe = (1, 32) if mixed_dtype == GemmMixedDType.FP4FP8 else (1, 128)
-    if (
-        a_quant_recipe != (1, -1)
-        or b_quant_recipe != expected_b_recipe
-        or backend != "mubin"
+    if mixed_dtype == GemmMixedDType.FP4FP8:
+        if (
+            a_quant_recipe != (1, -1)
+            or b_quant_recipe != (1, 32)
+            or backend == "mutlass"
+        ):
+            raise NotImplementedError(
+                f"mixed_dtype={mixed_dtype.value}, a_quant_recipe={a_quant_recipe}, "
+                f"b_quant_recipe={b_quant_recipe}, backend={backend} is not supported"
+            )
+        backend = "mubin"
+    elif not (
+        mixed_dtype == GemmMixedDType.S4FP8
+        and a_quant_recipe in _W4A8_MUTLASS_A_QUANT_RECIPES
+        and b_quant_recipe == (1, 128)
     ):
         raise NotImplementedError(
             f"mixed_dtype={mixed_dtype.value}, a_quant_recipe={a_quant_recipe}, "
             f"b_quant_recipe={b_quant_recipe}, backend={backend} is not supported"
+        )
+
+    mutlass_input_b = cast(Tuple[torch.Tensor, torch.Tensor], input_b)
+    if backend != "mubin":
+        mutlass_enabled = check_w4a8_mutlass(
+            input_a,
+            mutlass_input_b,
+            masked_tokens_info,
+            out,
+            a_quant_recipe,
+            enable_overlap,
+        )
+        if backend == "auto":
+            if a_quant_recipe == (1, 128):
+                if not mutlass_enabled:
+                    raise NotImplementedError(
+                        'backend="mutlass" requires non-overlap E4M3 A with FP32 scales matching a_quant_recipe, '
+                        "packed INT4/INT8 B with BF16 scales, FP16/BF16 output, "
+                        "supported Scale-A major order, and compatible contiguous tensor layouts"
+                    )
+                backend = "mutlass"
+            elif mutlass_enabled:
+                max_m = int(input_a[0].shape[1])
+                dispatch_m = min(max_m, expect_tokens) if expect_tokens > 0 else max_m
+                backend = "mutlass" if dispatch_m <= 32 else "mubin"
+            else:
+                backend = "mubin"
+        elif not mutlass_enabled:
+            raise NotImplementedError(
+                'backend="mutlass" requires non-overlap E4M3 A with FP32 scales matching a_quant_recipe, '
+                "packed INT4/INT8 B with BF16 scales, FP16/BF16 output, "
+                "supported Scale-A major order, and compatible contiguous tensor layouts"
+            )
+
+    if backend == "mutlass":
+        return masked_moe_gemm_mixed_dtype_mutlass(
+            input_a,
+            mutlass_input_b,
+            masked_tokens_info,
+            out,
+            expect_tokens,
+            a_quant_recipe,
+        )
+
+    if a_quant_recipe != (1, -1):
+        raise NotImplementedError(
+            f'a_quant_recipe={a_quant_recipe}, backend="mubin" is not supported'
         )
 
     if not enable_overlap:

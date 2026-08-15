@@ -215,6 +215,14 @@
       ]
     },
     {
+      "id": "masked-moe-mixed-gemm",
+      "patterns": [
+        "mate/jit/gemm/masked_moe_gemm_mixed_dtype.py",
+        "csrc/templates/gemm/masked_moe_gemm_mixed_dtype/**"
+      ],
+      "test_sets": ["gemm"]
+    },
+    {
       "id": "deep-gemm",
       "patterns": [
         "mate/deep_gemm.py",

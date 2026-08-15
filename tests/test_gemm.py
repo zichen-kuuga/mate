@@ -36,15 +36,45 @@ def _dequant_w4a8_a_per_channel(x: torch.Tensor, scale: torch.Tensor) -> torch.T
     return x.float() * scale
 
 
+def _quantize_w4a8_a_grouped(x: torch.Tensor, out_dtype: torch.dtype):
+    block_k = 128
+    k = x.size(-1)
+    padded_k = ceil_div(k, block_k) * block_k
+    padded = torch.zeros((*x.shape[:-1], padded_k), device=x.device, dtype=x.dtype)
+    padded[..., :k].copy_(x)
+    blocks = padded.reshape(*x.shape[:-1], padded_k // block_k, block_k)
+    fp8_amax = torch.tensor(
+        torch.finfo(out_dtype).max, device=x.device, dtype=torch.float32
+    )
+    abs_max = blocks.abs().amax(dim=-1).clamp(1e-4)
+    scale = torch.pow(2.0, torch.ceil(torch.log2(abs_max / fp8_amax)))
+    quantized = (blocks / (scale.unsqueeze(-1) + 1e-8)).to(out_dtype)
+    return quantized.reshape(*x.shape[:-1], padded_k)[..., :k].contiguous(), scale
+
+
+def _dequant_w4a8_a_grouped(x: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+    expanded_scale = scale.repeat_interleave(128, dim=-1)[..., : x.size(-1)]
+    return x.float() * expanded_scale
+
+
 def _make_w4a8_b_nk(num_expert: int, n: int, k: int, device):
     b = torch.rand((num_expert, n, k), device=device, dtype=torch.float) * 2 - 1
-    b_blocks = b.reshape(num_expert, n, k // 128, 128)
+    padded_k = ceil_div(k, 128) * 128
+    padded_b = torch.zeros((num_expert, n, padded_k), device=device, dtype=torch.float)
+    padded_b[..., :k].copy_(b)
+    b_blocks = padded_b.reshape(num_expert, n, padded_k // 128, 128)
     scale_b = (b_blocks.abs().amax(dim=3).clamp(1e-4) / 7.0).to(torch.bfloat16)
-    b_int4 = (
+    padded_b_int4 = (
         (b_blocks / scale_b.float().unsqueeze(-1)).round().clamp(-8, 7).to(torch.int8)
     )
-    b_int4 = b_int4.reshape(num_expert, n, k).contiguous()
-    return b_int4, _pack_int4_k(b_int4), scale_b
+    b_int4 = padded_b_int4.reshape(num_expert, n, padded_k)[..., :k].contiguous()
+    packed_input = b_int4
+    if k % 2:
+        packed_input = torch.zeros(
+            (num_expert, n, k + 1), device=device, dtype=torch.int8
+        )
+        packed_input[..., :k].copy_(b_int4)
+    return b_int4, _pack_int4_k(packed_input), scale_b
 
 
 def _dequant_w4a8_b_nk(
@@ -95,10 +125,12 @@ def _w4a8_ragged_cases():
     ]
 
 
-def _w4a8_masked_cases():
+def mixed_dtype_masked_moe_gemm_test_cases():
     return [
         ([64, 128], 512, 512, 128),
         ([256, 256], 1024, 1024, 512),
+        ([0, 1, 17, 32], 256, 384, 256),
+        ([1, 16, 17, 64], 256, 384, 16),
     ]
 
 
@@ -607,7 +639,10 @@ def test_ragged_moe_gemm_mixed_dtype(
 
 
 @supported_musa_compute_capability([31])
-@pytest.mark.parametrize("ms_per_group,n,k,expected_m", _w4a8_masked_cases())
+@pytest.mark.parametrize(
+    "ms_per_group,n,k,expected_m",
+    mixed_dtype_masked_moe_gemm_test_cases(),
+)
 @pytest.mark.parametrize(
     "mixed_dtype,a_fp8_type,out_dtype",
     [
@@ -619,6 +654,12 @@ def test_ragged_moe_gemm_mixed_dtype(
     ],
 )
 @pytest.mark.parametrize("enable_overlap", [False, True])
+@pytest.mark.parametrize("backend", ["auto", "mubin", "mutlass"])
+@pytest.mark.parametrize(
+    "a_quant_recipe,scale_a_major",
+    [((1, -1), "K"), ((1, 128), "K"), ((1, 128), "M")],
+    ids=["Apertoken", "Apergroup-Kmajor", "Apergroup-Mmajor"],
+)
 def test_masked_moe_gemm_mixed_dtype(
     ms_per_group,
     n,
@@ -628,14 +669,45 @@ def test_masked_moe_gemm_mixed_dtype(
     a_fp8_type,
     out_dtype,
     enable_overlap,
+    backend,
+    a_quant_recipe,
+    scale_a_major,
 ):
+    if mixed_dtype == mate.gemm.GemmMixedDType.FP4FP8 and a_quant_recipe != (1, -1):
+        pytest.skip("FP4FP8 does not support grouped A quantization")
+    if mixed_dtype == mate.gemm.GemmMixedDType.FP4FP8 and backend == "mutlass":
+        pytest.skip("MUTLASS does not support FP4FP8")
+    if a_quant_recipe == (1, 128) and backend == "mubin":
+        pytest.skip("MUBIN does not support grouped A quantization")
+    if (backend == "mutlass" or a_quant_recipe == (1, 128)) and (
+        a_fp8_type != torch.float8_e4m3fn or enable_overlap
+    ):
+        pytest.skip("MUTLASS does not support this dtype or overlap configuration")
+
     torch.manual_seed(1)
     num_expert = len(ms_per_group)
     max_m = max(ms_per_group)
     device = torch.device("musa")
 
     a = torch.rand((num_expert, max_m, k), device=device, dtype=torch.float)
-    fp8_a, scale_a = _quantize_w4a8_a_per_channel(a, a_fp8_type)
+    if a_quant_recipe == (1, -1):
+        fp8_a, scale_a = _quantize_w4a8_a_per_channel(a, a_fp8_type)
+        dequant_a = _dequant_w4a8_a_per_channel(fp8_a, scale_a)
+        if backend == "mutlass":
+            scale_a_storage = torch.empty(
+                (*scale_a.shape[:-1], 2), device=device, dtype=scale_a.dtype
+            )
+            scale_a_storage[..., ::2].copy_(scale_a)
+            scale_a = scale_a_storage[..., ::2]
+            assert scale_a.stride(-1) == 2
+    else:
+        fp8_a, scale_a = _quantize_w4a8_a_grouped(a, a_fp8_type)
+        dequant_a = _dequant_w4a8_a_grouped(fp8_a, scale_a)
+        if scale_a_major == "M":
+            scale_a = scale_a.transpose(1, 2).contiguous().transpose(1, 2)
+            assert scale_a.stride(1) == 1
+            assert scale_a.stride(2) > 1
+
     if mixed_dtype == mate.gemm.GemmMixedDType.FP4FP8:
         effective_b, packed_b, residual_e8m0, epilogue_fp32 = _make_fp4fp8_b_nk(
             num_expert, n, k, device
@@ -658,7 +730,6 @@ def test_masked_moe_gemm_mixed_dtype(
             device=device,
         )
 
-    dequant_a = _dequant_w4a8_a_per_channel(fp8_a, scale_a)
     ref = torch.zeros((num_expert, max_m, n), device=device, dtype=torch.float)
     for expert_id, expert_m in enumerate(ms_per_group):
         if mixed_dtype == mate.gemm.GemmMixedDType.FP4FP8:
@@ -678,8 +749,8 @@ def test_masked_moe_gemm_mixed_dtype(
         enable_overlap=enable_overlap,
         signal=signal,
         mixed_dtype=mixed_dtype,
-        backend="mubin",
-        a_quant_recipe=(1, -1),
+        backend=backend,
+        a_quant_recipe=a_quant_recipe,
         b_quant_recipe=b_quant_recipe,
     )
 
