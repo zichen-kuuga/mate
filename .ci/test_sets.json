@@ -329,10 +329,10 @@
       "id": "msa",
       "patterns": [
         "mate/msa_interface.py",
-        "mate/jit/msa_fwd.py",
         "mate/jit/msa_ops.py",
         "include/mate/attention/msa/**",
-        "csrc/templates/attention/msa/**"
+        "csrc/templates/attention/msa/**",
+        "mate/testing/operator/msa.py"
       ],
       "test_sets": ["msa"]
     },
