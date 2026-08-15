@@ -1408,14 +1408,15 @@ class FmhaOperator(Operator[FmhaWorkload, FmhaInputs, FmhaOutputs, FmhaReference
         torch.Tensor | None,
         torch.Tensor | None,
     ]:
+        random_dtype = torch.bfloat16 if dtype == torch.float8_e4m3fn else dtype
         padded = torch.randn(
             len(lengths),
             maximum,
             num_heads,
             head_dim,
-            dtype=dtype,
+            dtype=random_dtype,
             device=device,
-        )
+        ).to(dtype)
         if layout is FmhaLayout.NORMAL:
             return padded, padded, None, None, None, None
         if mask is None:

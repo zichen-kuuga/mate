@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
 import gc
+from dataclasses import replace
 from itertools import product
 from typing import Any, Sequence
 
@@ -11,12 +12,14 @@ import torch_musa  # noqa: F401
 
 from mate import flash_attn_combine  # noqa: F401
 from mate.execution_context import is_dry_run_enabled
+from mate.testing.flash_attn import attention_ref
 from mate.testing.operator import OpMode
 from mate.testing.operator.fmha import (
     FmhaApi,
     FmhaInputMode,
     FmhaLayout,
     FmhaOperator,
+    FmhaReference,
     FmhaVerifyMode,
     FmhaWorkload,
     UnsupportedFmhaWorkload,
@@ -164,6 +167,35 @@ DENSE_WORKLOADS = [
         (0, 65),
         (-1, 0, 5),
         ("auto", "mutlass"),
+    )
+]
+
+FP8_SOFTCAP_ALL_MASKED_WORKLOADS = [
+    FmhaWorkload(
+        api=FmhaApi.VARLEN,
+        verify_mode=FmhaVerifyMode.ADVANCED,
+        batch_size=9,
+        seqlen_q=seqlen_q,
+        seqlen_k=seqlen_k,
+        num_heads_q=num_heads_q,
+        num_heads_kv=num_heads_kv,
+        head_dim_qk=head_dim,
+        head_dim_v=head_dim,
+        dtype=torch.float8_e4m3fn,
+        seed=0,
+        causal=causal,
+        window_size=(seqlen_k // 2, 0),
+        attention_chunk=seqlen_k,
+        softcap=15.0,
+        num_splits=1,
+        pack_gqa=False,
+        return_softmax_lse=False,
+        compare_lse=False,
+    )
+    for seqlen_q, seqlen_k, num_heads_q, num_heads_kv, head_dim, causal in (
+        (1024, 1023, 6, 6, 128, False),
+        (1024, 1023, 6, 2, 256, False),
+        (1024, 1024, 6, 2, 128, True),
     )
 ]
 
@@ -423,6 +455,74 @@ def test_mubin_accepts_large_singleton_batch_strides(
 @torch.inference_mode()
 def test_varlen_func_bshd(workload: FmhaWorkload) -> None:
     _run_fmha_workload(workload)
+
+
+@supported_musa_compute_capability([31])
+@pytest.mark.parametrize("workload", FP8_SOFTCAP_ALL_MASKED_WORKLOADS, ids=str)
+@torch.inference_mode()
+def test_fp8_softcap_all_masked_block(workload: FmhaWorkload) -> None:
+    operator = FmhaOperator()
+    mode = OpMode.DRY_RUN if is_dry_run_enabled() else OpMode.NORMAL
+
+    with operator.use_mode(mode):
+        inputs = operator.generate(replace(workload, dtype=workload.reference_dtype))
+        assert inputs.q_padded is not None
+        assert inputs.k_padded is not None
+        assert inputs.v_padded is not None
+        assert workload.num_heads_kv is not None
+
+        fp8_dtype = workload.dtype
+        q_ref = (
+            (inputs.q_padded * workload.softcap / 4)
+            .to(fp8_dtype)
+            .to(workload.reference_dtype)
+        )
+        k_ref = inputs.k_padded.to(fp8_dtype).to(workload.reference_dtype)
+        v_ref = inputs.v_padded.to(fp8_dtype).to(workload.reference_dtype)
+        inputs.q_padded, inputs.k_padded, inputs.v_padded = q_ref, k_ref, v_ref
+        inputs.q, inputs.k, inputs.v = (
+            q_ref.to(fp8_dtype),
+            k_ref.to(fp8_dtype),
+            v_ref.to(fp8_dtype),
+        )
+        inputs.q_descale, inputs.k_descale, inputs.v_descale = [
+            torch.rand(
+                workload.batch_size,
+                workload.num_heads_kv,
+                device=workload.device,
+                dtype=torch.float32,
+            )
+            * 2
+            for _ in range(3)
+        ]
+        inputs.workload = workload
+
+        reference = None
+        if mode is OpMode.NORMAL:
+            reference_args = dict(
+                q=q_ref,
+                k=k_ref,
+                v=v_ref,
+                causal=workload.causal,
+                q_descale=inputs.q_descale,
+                k_descale=inputs.k_descale,
+                v_descale=inputs.v_descale,
+                window_size=workload.window_size,
+                attention_chunk=workload.attention_chunk,
+                softcap=workload.softcap,
+            )
+            out_ref, _, _ = attention_ref(**reference_args)
+            baseline_out, _, _ = attention_ref(
+                **reference_args,
+                upcast=False,
+                reorder_ops=True,
+                intermediate_dtype=fp8_dtype,
+            )
+            reference = FmhaReference(out=out_ref, baseline_out=baseline_out)
+
+        outputs = operator.call(inputs)
+        if reference is not None:
+            operator.verify(inputs, outputs, reference)
 
 
 @supported_musa_compute_capability([31])
