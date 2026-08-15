@@ -66,6 +66,12 @@ def flash_atten_varlen_asm_mubin(
     headdim_qk = q.shape[-1]
     if headdim_qk <= 0 or (headdim_qk > 128 and headdim_qk != 192):
         raise ValueError("HeadDim unsupported")
+    headdim_v = v.shape[-1]
+    if headdim_qk % 2 != 0 or headdim_v % 2 != 0:
+        raise ValueError(
+            "FP16/BF16 Q/K and V head dimensions must be divisible by 2, "
+            f"got Q/K={headdim_qk} and V={headdim_v}"
+        )
 
     is_varlen = input_cu_seqlen_q is not None or input_cu_seqlen_k is not None
 

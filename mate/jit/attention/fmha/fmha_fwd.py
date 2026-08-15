@@ -659,6 +659,18 @@ def _fmha_fwd(
         "inputs must be float16, bfloat16, float8_e4m3fn, or float8_e5m2"
     )
     assert q.dtype == k.dtype == v.dtype, "inputs must have the same dtype"
+    if q.dtype in (torch.float16, torch.bfloat16) and (
+        head_dim % 2 != 0 or head_dim_v % 2 != 0
+    ):
+        raise ValueError(
+            "FP16/BF16 Q/K and V head dimensions must be divisible by 2, "
+            f"got Q/K={head_dim} and V={head_dim_v}"
+        )
+    if q.dtype in _FP8_DTYPES and (head_dim % 4 != 0 or head_dim_v % 4 != 0):
+        raise ValueError(
+            "FP8 Q/K and V head dimensions must be divisible by 4, "
+            f"got Q/K={head_dim} and V={head_dim_v}"
+        )
     if q_v is not None:
         assert q_v.dtype == q.dtype, "q_v must have the same dtype as q, k and v"
     if k_new is not None:
