@@ -382,6 +382,10 @@ installs, not the delivered wheel source.
      - ``flash_kda``
      - ``flash_kda``
      - FlashKDA style integration
+   * - ``wrappers/FlashInfer``
+     - ``flashinfer-python``
+     - ``flashinfer``
+     - FlashInfer style integration
    * - ``wrappers/DeepGEMM``
      - ``deep-gemm``
      - ``deep_gemm``
@@ -411,8 +415,8 @@ Wheel install pattern:
    python -m pip install --no-deps dist/flash_attn_3-*.whl
 
 Repeat the same workflow for ``wrappers/FlashMLA``, ``wrappers/MSA``,
-``wrappers/FlashKDA``, ``wrappers/DeepGEMM``, and ``wrappers/SageAttention``
-when those package surfaces match your framework.
+``wrappers/FlashKDA``, ``wrappers/FlashInfer``, ``wrappers/DeepGEMM``, and
+``wrappers/SageAttention`` when those package surfaces match your framework.
 
 Optional Step 6. Pre-Build AOT Kernels
 --------------------------------------

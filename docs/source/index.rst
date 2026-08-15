@@ -37,8 +37,9 @@ comprehensive logging, and environment inspection tools.
    SageAttention Wrapper <wrappers/sageattention_wrapper>
    FlashMLA Wrapper <wrappers/flash_mla_wrapper>
    MSA Wrapper <wrappers/fmha_sm100_wrapper>
-   FlashKDA Wrapper <wrappers/flash_kda_wrapper>
-   DeepGEMM Wrapper <wrappers/deep_gemm_wrapper>
+    FlashKDA Wrapper <wrappers/flash_kda_wrapper>
+    FlashInfer Wrapper <wrappers/flashinfer_wrapper>
+    DeepGEMM Wrapper <wrappers/deep_gemm_wrapper>
 
 .. toctree::
    :maxdepth: 1

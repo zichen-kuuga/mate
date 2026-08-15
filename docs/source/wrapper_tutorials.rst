@@ -77,6 +77,10 @@ want the same import path on MUSA.
      - ``flash_kda``
      - FlashKDA / KDA style APIs
      - KDA forward, workspace-size compatibility helper
+   * - :doc:`flashinfer <wrappers/flashinfer_wrapper>`
+     - ``flashinfer``
+     - FlashInfer style APIs
+     - BF16 and FP8 batched GEMM
    * - :doc:`deep-gemm <wrappers/deep_gemm_wrapper>`
      - ``deep_gemm``
      - DeepGEMM style APIs

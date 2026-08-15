@@ -2,15 +2,16 @@ import torch
 from typing import Optional, Tuple, Union
 
 from mate.deep_gemm import (
+    bf16_gemm_nt as mate_bf16_gemm_nt,
     fp8_einsum as mate_fp8_einsum,
+    fp8_gemm_nt as mate_fp8_gemm_nt,
     fp8_mqa_logits as mate_fp8_mqa_logits,
     fp8_paged_mqa_logits as mate_fp8_paged_mqa_logits,
     get_paged_mqa_logits_metadata as mate_get_paged_mqa_logits_metadata,
     tf32_hc_prenorm_gemm as mate_tf32_hc_prenorm_gemm,
 )
 from mate.gemm import (
-    bmm_fp16,
-    gemm_fp8_nt_groupwise,
+    bmm as mate_bmm,
     masked_moe_gemm_16bit,
     masked_moe_gemm_8bit,
     masked_moe_gemm_mixed_dtype,
@@ -35,39 +36,51 @@ def bf16_gemm_nt(
     d: torch.Tensor,
     c: Optional[torch.Tensor] = None,
     compiled_dims: str = "nk",
+    backend: str = "auto",
 ):
-    _ = compiled_dims
+    mate_bf16_gemm_nt(
+        a,
+        b,
+        d,
+        c=c,
+        compiled_dims=compiled_dims,
+        backend=backend,
+    )
 
-    if a.dim() != 2 or b.dim() != 2 or d.dim() != 2:
-        raise ValueError("bf16_gemm_nt expects 2D a, b and d tensors")
-    a_is_bf16 = a.dtype == torch.bfloat16
-    b_is_bf16 = b.dtype == torch.bfloat16
-    if not a_is_bf16 or not b_is_bf16:
-        raise ValueError("bf16_gemm_nt expects bf16 a and b tensors")
-    if d.dtype not in (torch.bfloat16, torch.float32):
-        raise ValueError("bf16_gemm_nt expects bf16 or fp32 d tensor")
-    if a.device != b.device or a.device != d.device:
-        raise ValueError("a, b and d must be on the same device")
 
-    m, k = a.shape
-    n, kb = b.shape
-    if k != kb or tuple(d.shape) != (m, n):
-        raise ValueError("bf16_gemm_nt expects a[m,k], b[n,k] and d[m,n]")
-
-    if c is not None:
-        if c.dim() != 2 or tuple(c.shape) != (m, n):
-            raise ValueError("c must have the same shape as d")
-        if c.device != d.device:
-            raise ValueError("c must be on the same device as d")
-        if d.dtype != torch.float32 or c.dtype != torch.float32:
-            raise ValueError("bf16_gemm_nt with c expects fp32 c and d tensors")
-
-    bmm_fp16(
+def bf16_gemm_nn(a, b, d, c=None, compiled_dims: str = "nk", backend: str = "auto"):
+    mate_bmm(
         a.unsqueeze(0),
-        b.unsqueeze(0).transpose(-2, -1),
-        d.dtype,
+        b.unsqueeze(0),
         d.unsqueeze(0),
         c=c.unsqueeze(0) if c is not None else None,
+        trans_a=False,
+        trans_b=False,
+        backend=backend,
+    )
+
+
+def bf16_gemm_tn(a, b, d, c=None, compiled_dims: str = "mn", backend: str = "auto"):
+    mate_bmm(
+        a.unsqueeze(0),
+        b.unsqueeze(0),
+        d.unsqueeze(0),
+        c=c.unsqueeze(0) if c is not None else None,
+        trans_a=True,
+        trans_b=False,
+        backend=backend,
+    )
+
+
+def bf16_gemm_tt(a, b, d, c=None, compiled_dims: str = "mn", backend: str = "auto"):
+    mate_bmm(
+        a.unsqueeze(0),
+        b.unsqueeze(0),
+        d.unsqueeze(0),
+        c=c.unsqueeze(0) if c is not None else None,
+        trans_a=True,
+        trans_b=True,
+        backend=backend,
     )
 
 
@@ -348,43 +361,205 @@ fp8_m_grouped_gemm_nt_masked = m_grouped_fp8_gemm_nt_masked
 bf16_m_grouped_gemm_nt_masked = m_grouped_bf16_gemm_nt_masked
 
 
-def fp8_fp4_gemm_nt(
+def _fp8_fp4_gemm_dispatch(
     a: Tuple[torch.Tensor, torch.Tensor],
     b: Tuple[torch.Tensor, torch.Tensor],
     d: torch.Tensor,
-    c: Optional[torch.Tensor] = None,
-    recipe: Optional[Tuple[int, int, int]] = None,
-    recipe_a: Optional[Tuple[int, int]] = None,
-    recipe_b: Optional[Tuple[int, int]] = None,
-    compiled_dims: str = "nk",
-    disable_ue8m0_cast: Optional[bool] = None,
+    c: Optional[torch.Tensor],
+    recipe: Optional[Tuple[int, int, int]],
+    recipe_a: Optional[Tuple[int, int]],
+    recipe_b: Optional[Tuple[int, int]],
+    major_a_mode: str,
+    major_b_mode: str,
+    backend: str,
 ):
-    _ = compiled_dims
-    _reject_unsupported_parameters(c)
-    _reject_unsupported_parameters(recipe_a)
-    _reject_unsupported_parameters(recipe_b)
-    _reject_unsupported_parameters(disable_ue8m0_cast)
-
-    a_is_fp4 = _is_packed_fp4(a[0])
-    b_is_fp4 = _is_packed_fp4(b[0])
-    a_is_fp8 = a[0].dtype in (torch.float8_e4m3fn, torch.float8_e5m2)
-    b_is_fp8 = b[0].dtype in (torch.float8_e4m3fn, torch.float8_e5m2)
-
-    if a_is_fp4 or b_is_fp4:
-        raise NotImplementedError(
-            "fp8_fp4_gemm_nt does not support packed FP4 inputs yet; "
-            "Mate W4A8 uses different scale and recipe layouts"
-        )
-    if not a_is_fp8 or not b_is_fp8:
-        raise ValueError("fp8_fp4_gemm_nt expects FP8 A and B tensors")
-
-    return gemm_fp8_nt_groupwise(
-        a[0], b[0], a[1], b[1], scale_granularity_mnk=recipe, out=d
+    if recipe_a is None and recipe is None:
+        recipe = (1, 1, 128) if b[1].dtype == torch.int32 else (1, 128, 128)
+    if (recipe_a is None) != (recipe_b is None):
+        raise ValueError("recipe_a and recipe_b must be provided together")
+    if (recipe_a is None) == (recipe is None):
+        raise ValueError("provide either recipe or recipe_a and recipe_b")
+    if recipe is not None:
+        recipe_a = (recipe[0], recipe[2])
+        recipe_b = (recipe[1], recipe[2])
+    mate_bmm(
+        a[0].unsqueeze(0),
+        b[0].unsqueeze(0),
+        d.unsqueeze(0),
+        scale_a=a[1].unsqueeze(0),
+        scale_b=b[1].unsqueeze(0),
+        c=c.unsqueeze(0) if c is not None else None,
+        trans_a=major_a_mode == "M",
+        trans_b=major_b_mode == "K",
+        recipe_a=recipe_a,
+        recipe_b=recipe_b,
+        backend=backend,
     )
 
 
-# Legacy DeepGEMM API.
-fp8_gemm_nt = fp8_fp4_gemm_nt
+def fp8_fp4_gemm_nt(
+    a,
+    b,
+    d,
+    c=None,
+    recipe=None,
+    recipe_a=None,
+    recipe_b=None,
+    compiled_dims="nk",
+    disable_ue8m0_cast=False,
+    backend="auto",
+):
+    _ = compiled_dims, disable_ue8m0_cast
+    _fp8_fp4_gemm_dispatch(a, b, d, c, recipe, recipe_a, recipe_b, "K", "K", backend)
+
+
+def fp8_fp4_gemm_nn(
+    a,
+    b,
+    d,
+    c=None,
+    recipe=None,
+    recipe_a=None,
+    recipe_b=None,
+    compiled_dims="nk",
+    disable_ue8m0_cast=False,
+    backend="auto",
+):
+    _ = compiled_dims, disable_ue8m0_cast
+    _fp8_fp4_gemm_dispatch(a, b, d, c, recipe, recipe_a, recipe_b, "K", "N", backend)
+
+
+def fp8_fp4_gemm_tn(
+    a,
+    b,
+    d,
+    c=None,
+    recipe=None,
+    recipe_a=None,
+    recipe_b=None,
+    compiled_dims="mn",
+    disable_ue8m0_cast=False,
+    backend="auto",
+):
+    _ = compiled_dims, disable_ue8m0_cast
+    _fp8_fp4_gemm_dispatch(a, b, d, c, recipe, recipe_a, recipe_b, "M", "N", backend)
+
+
+def fp8_fp4_gemm_tt(
+    a,
+    b,
+    d,
+    c=None,
+    recipe=None,
+    recipe_a=None,
+    recipe_b=None,
+    compiled_dims="mn",
+    disable_ue8m0_cast=False,
+    backend="auto",
+):
+    _ = compiled_dims, disable_ue8m0_cast
+    _fp8_fp4_gemm_dispatch(a, b, d, c, recipe, recipe_a, recipe_b, "M", "K", backend)
+
+
+def fp8_gemm_nt(
+    a,
+    b,
+    d,
+    c=None,
+    recipe=None,
+    compiled_dims="nk",
+    disable_ue8m0_cast=True,
+    backend="auto",
+):
+    mate_fp8_gemm_nt(
+        a,
+        b,
+        d,
+        c=c,
+        recipe=recipe,
+        compiled_dims=compiled_dims,
+        disable_ue8m0_cast=disable_ue8m0_cast,
+        backend=backend,
+    )
+
+
+def fp8_gemm_nn(
+    a,
+    b,
+    d,
+    c=None,
+    recipe=None,
+    compiled_dims="nk",
+    disable_ue8m0_cast=True,
+    backend="auto",
+):
+    _ = compiled_dims, disable_ue8m0_cast
+    _fp8_fp4_gemm_dispatch(a, b, d, c, recipe, None, None, "K", "N", backend)
+
+
+def fp8_gemm_tn(
+    a,
+    b,
+    d,
+    c=None,
+    recipe=None,
+    compiled_dims="mn",
+    disable_ue8m0_cast=True,
+    backend="auto",
+):
+    _ = compiled_dims, disable_ue8m0_cast
+    _fp8_fp4_gemm_dispatch(a, b, d, c, recipe, None, None, "M", "N", backend)
+
+
+def fp8_gemm_tt(
+    a,
+    b,
+    d,
+    c=None,
+    recipe=None,
+    compiled_dims="mn",
+    disable_ue8m0_cast=True,
+    backend="auto",
+):
+    _ = compiled_dims, disable_ue8m0_cast
+    _fp8_fp4_gemm_dispatch(a, b, d, c, recipe, None, None, "M", "K", backend)
+
+
+def einsum(
+    expr: str,
+    a: torch.Tensor,
+    b: torch.Tensor,
+    d: torch.Tensor,
+    c: Optional[torch.Tensor] = None,
+):
+    supported_expressions = (
+        "bmk,bnk->mn",
+        "bhr,hdr->bhd",
+        "bhd,hdr->bhr",
+    )
+    if expr not in supported_expressions:
+        raise ValueError(f"Unsupported einsum expression: {expr}")
+    if a.dtype != torch.bfloat16 or b.dtype != torch.bfloat16:
+        raise ValueError("einsum expects BF16 a and b tensors")
+    if d.dtype not in (torch.bfloat16, torch.float32):
+        raise ValueError("einsum expects BF16 or FP32 d tensor")
+    if expr != "bmk,bnk->mn" and d.dtype != torch.bfloat16:
+        raise ValueError(f"einsum('{expr}') expects a BF16 d tensor")
+    if c is not None:
+        if expr != "bmk,bnk->mn":
+            raise ValueError(f"einsum('{expr}') does not support C accumulation")
+        if c.dtype != torch.float32 or d.dtype != torch.float32:
+            raise ValueError("einsum with c expects FP32 c and d tensors")
+        if c.data_ptr() != d.data_ptr():
+            raise ValueError("einsum expects c to alias d")
+    elif d.dtype == torch.float32:
+        raise ValueError("einsum with FP32 d requires c")
+
+    result = torch.einsum(expr, a, b)
+    if c is None:
+        d.copy_(result)
+    else:
+        d.add_(result)
 
 
 def fp8_einsum(

@@ -28,9 +28,9 @@ E8M0 residual scales, an FP32 epilogue scale, and
 Dense GEMM
 -------------------------
 
-.. autofunction:: bmm_fp16
-.. autofunction:: bmm_fp8
-.. autofunction:: gemm_fp8_nt_groupwise
+.. currentmodule:: mate.gemm
+
+.. autofunction:: bmm
 
 DeepGemm Lighting Indexer
 -------------------------

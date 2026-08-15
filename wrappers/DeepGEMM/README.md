@@ -9,9 +9,7 @@ This wrapper is designed for projects that already target DeepGEMM-style
 Python APIs. It helps run existing integrations on MUSA through MATE with
 minimal code changes.
 
-The current compatibility scope includes grouped GEMM, dense BF16 / FP8 GEMM,
-FP8 einsum, HyperConnection prenorm GEMM, and MQA (multi-query attention)
-logits APIs.
+The wrapper API aligns with the official DeepGEMM repository v2.1.1.
 
 ## Package and import
 
@@ -20,8 +18,9 @@ logits APIs.
 - Runtime backend: MATE GEMM and logits operators on MUSA
 
 MUSA wrapper releases use the PEP 440 local version suffix `+musa`, for
-example `0.2.4+musa`. Use `python -m pip show deep-gemm` to distinguish this
-wrapper from the native package.
+example `0.2.6+musa`. Use `python -m pip show deep-gemm` to distinguish this
+wrapper from the native package. The Python API compatibility baseline is
+official DeepGEMM v2.1.1.
 
 ## Requirements
 
@@ -89,7 +88,10 @@ Import individual APIs:
 
 ```python
 from deep_gemm import (
+    bf16_gemm_nn,
     bf16_gemm_nt,
+    bf16_gemm_tn,
+    bf16_gemm_tt,
     m_grouped_bf16_gemm_nt_contiguous,
     m_grouped_bf16_gemm_nt_masked,
     m_grouped_fp8_fp4_gemm_nt_contiguous,
@@ -97,7 +99,13 @@ from deep_gemm import (
     k_grouped_fp8_gemm_tn_contiguous,
     k_grouped_bf16_gemm_tn_contiguous,
     fp8_fp4_gemm_nt,
+    m_grouped_fp8_gemm_nt_contiguous,
+    m_grouped_fp8_gemm_nt_masked,
+    k_grouped_fp8_gemm_tn_contiguous,
+    fp8_gemm_nn,
     fp8_gemm_nt,
+    fp8_gemm_tn,
+    fp8_gemm_tt,
     fp8_einsum,
     tf32_hc_prenorm_gemm,
     get_paged_mqa_logits_metadata,
@@ -111,6 +119,9 @@ from deep_gemm import (
 Dense BF16 GEMM:
 
 - `bf16_gemm_nt`
+- `bf16_gemm_nn`
+- `bf16_gemm_tn`
+- `bf16_gemm_tt`
 
 Grouped GEMM:
 
@@ -128,7 +139,14 @@ Dense FP8 GEMM:
 
 - `fp8_fp4_gemm_nt`
 - `fp8_gemm_nt`
+- `fp8_gemm_nn`
+- `fp8_gemm_tn`
+- `fp8_gemm_tt`
 - `fp8_einsum`
+
+Einsum:
+
+- `einsum`
 
 HyperConnection prenorm GEMM:
 

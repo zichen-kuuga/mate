@@ -1,12 +1,10 @@
 {
   "version": 1,
-  "full_test_targets": [
-    "tests"
-  ],
+  "full_test_targets": ["tests"],
   "always_run": [],
   "test_sets": {
     "bmm": {
-      "tests": ["tests/test_bmm_fp16.py", "tests/test_bmm_fp8.py"],
+      "tests": ["tests/test_gemm.py"],
       "preflight_tests": [],
       "ci_job": "mate"
     },
@@ -51,7 +49,7 @@
       "ci_job": "mate"
     },
     "groupwise_gemm": {
-      "tests": ["tests/test_groupwise_fp8_scaled_gemm.py"],
+      "tests": ["tests/test_gemm.py"],
       "preflight_tests": [],
       "ci_job": "mate"
     },
@@ -197,8 +195,7 @@
         "mate/jit/gemm_ops.py",
         "mate/jit/gemm/__init__.py",
         "mate/jit/gemm/gemm_utils.py",
-        "csrc/batch_gemm.mu",
-        "csrc/gemm_fp8_groupwise.mu",
+        "csrc/bmm_mudnn.mu",
         "csrc/dtype_utils.hpp",
         "csrc/gemm_mudnn_utils.hpp"
       ],
@@ -469,6 +466,11 @@
       "test_sets": ["deep_gemm", "hyperconnection", "mega_moe"]
     },
     {
+      "id": "wrapper-flash-infer",
+      "patterns": ["wrappers/FlashInfer/**"],
+      "test_sets": ["bmm", "groupwise_gemm", "gemm"]
+    },
+    {
       "id": "wrapper-flash-kda",
       "patterns": ["wrappers/FlashKDA/**"],
       "test_sets": ["kda"]
@@ -492,11 +494,6 @@
       "id": "wrapper-flash-attention",
       "patterns": ["wrappers/flash-attention/**"],
       "test_sets": ["fmha", "fmha_bwd"]
-    },
-    {
-      "id": "test-bmm",
-      "patterns": ["tests/test_bmm_fp16.py", "tests/test_bmm_fp8.py"],
-      "test_sets": ["bmm"]
     },
     {
       "id": "test-deep-gemm",
@@ -536,12 +533,7 @@
     {
       "id": "test-gemm",
       "patterns": ["tests/test_gemm.py"],
-      "test_sets": ["gemm"]
-    },
-    {
-      "id": "test-groupwise-gemm",
-      "patterns": ["tests/test_groupwise_fp8_scaled_gemm.py"],
-      "test_sets": ["groupwise_gemm"]
+      "test_sets": ["bmm", "groupwise_gemm", "gemm"]
     },
     {
       "id": "test-hash-topk",

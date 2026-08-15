@@ -82,7 +82,7 @@ test checkout: ci_test_selector.py plan
 
 - `ci_job`：执行该测试集的 CI lane。当前所有测试集统一使用 `mate`。
 
-`full_test_targets` 当前为根目录 `tests`。Daily/full 模式直接运行该目标，因此即使新增测试文件时开发者绕过了 pre-commit，Daily 仍然可以发现它。
+`full_test_targets` 包含根目录 `tests`。Daily/full 模式直接运行这些目标，因此即使新增测试文件时开发者绕过了 pre-commit，Daily 仍然可以发现它。
 
 ### rules
 
@@ -325,7 +325,7 @@ python scripts/ci_test_selector.py explain \
 
 ## 当前验证状态
 
-当前实现包含 18 个测试集和 59 条影响规则，Daily/full 覆盖 21 个根测试文件。选择器通过映射校验和 CI 运行路径本身验证；规则覆盖 Markdown-only、显式 skip、混合变更、未映射回退、规则合并、rename/delete、plan 防篡改和 runner shard 行为。
+当前实现包含 18 个测试集和 58 条影响规则，Daily/full 覆盖 21 个根测试文件。选择器通过映射校验和 CI 运行路径本身验证；规则覆盖 Markdown-only、显式 skip、混合变更、未映射回退、规则合并、rename/delete、plan 防篡改和 runner shard 行为。
 
 提交前应至少确认：
 
@@ -335,4 +335,4 @@ python scripts/ci_test_selector.py validate
 pre-commit run -a
 ```
 
-当前 `full_test_targets` 只包含根目录 `tests`。`wrappers/**` 的源码变更会映射到对应核心算子测试，但 wrapper 子项目自己的 pytest 尚未纳入 Daily full；如需覆盖，应将 wrapper 测试安装和执行方式增加为独立测试集。
+当前 `full_test_targets` 包含根目录 `tests`。其他 `wrappers/**` 源码变更仍只映射到核心算子测试，尚未纳入 wrapper 子项目自己的 pytest。

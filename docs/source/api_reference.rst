@@ -53,9 +53,7 @@ helpers.
 - ``mate.gemm.masked_moe_gemm_8bit``
 - ``mate.gemm.ragged_moe_gemm_mixed_dtype``
 - ``mate.gemm.masked_moe_gemm_mixed_dtype``
-- ``mate.gemm.bmm_fp16``
-- ``mate.gemm.bmm_fp8``
-- ``mate.gemm.gemm_fp8_nt_groupwise``
+- ``mate.gemm.bmm``
 - ``mate.deep_gemm.get_paged_mqa_logits_metadata``
 - ``mate.deep_gemm.fp8_paged_mqa_logits``
 

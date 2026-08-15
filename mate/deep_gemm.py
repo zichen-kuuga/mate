@@ -1,5 +1,5 @@
 import torch
-from typing import Tuple, Optional
+from typing import Optional, Tuple
 from mate.api_logging import mate_api
 from mate.mate_runtime import (
     get_num_mps as get_num_mps,
@@ -7,18 +7,13 @@ from mate.mate_runtime import (
     set_num_mps as set_num_mps,
 )
 from mate.gemm import (
-    bmm_fp8,
+    bmm as mate_bmm,
     ragged_m_moe_gemm_16bit,
     masked_moe_gemm_16bit,
     ragged_k_moe_gemm_16bit,
     ragged_m_moe_gemm_8bit,
     masked_moe_gemm_8bit,
-    gemm_fp8_nt_groupwise,
     ragged_k_moe_gemm_8bit,
-)
-from mate.jit.gemm.deep_gemm.gemm import (
-    GEMM_TYPE_NORMAL,
-    get_deep_gemm_gemm_module,
 )
 from mate.jit.gemm.deep_gemm.hyperconnection import get_hyperconnection_module
 from mate.jit.gemm.deep_gemm.mqa_logits import get_mqa_logits_module
@@ -194,23 +189,22 @@ def bf16_gemm_nt(
     c: Optional[torch.Tensor] = None,
     compiled_dims: str = "nk",
     backend: str = "auto",
-):
-    assert c is None, "Not support GEMM with C"
-    if backend not in ("auto", "mutlass"):
-        raise ValueError(f"bf16_gemm_nt only supports mutlass backend, got {backend}")
+) -> torch.Tensor:
+    r"""Perform BF16 NT GEMM and write the result to ``d``.
 
-    dispatch_name, mod = get_deep_gemm_gemm_module(
-        kind="bf16",
-        gemm_type=GEMM_TYPE_NORMAL,
-        config_m=a.shape[0],
-    )
-    mod.get_function(dispatch_name)(
-        a,
-        b,
-        d,
-        None,
-        0,
-        resolve_num_mps(a.device),
+    This compatibility API computes ``d = a @ b.T`` or ``d = c + a @ b.T``
+    through :func:`mate.gemm.bmm`. ``compiled_dims`` is accepted for
+    DeepGEMM compatibility and is ignored.
+    """
+    _ = compiled_dims
+    mate_bmm(
+        a.unsqueeze(0),
+        b.unsqueeze(0),
+        d.unsqueeze(0),
+        c=c.unsqueeze(0) if c is not None else None,
+        trans_a=False,
+        trans_b=True,
+        backend=backend,
     )
     return d
 
@@ -224,38 +218,32 @@ def fp8_gemm_nt(
     compiled_dims: str = "nk",
     disable_ue8m0_cast: bool = True,
     backend: str = "auto",
-):
-    assert c is None, "Not support GEMM with C"
+) -> torch.Tensor:
+    r"""Perform scaled FP8 NT GEMM and write the result to ``d``.
+
+    This compatibility API computes ``d = a @ b.T`` or ``d = c + a @ b.T``
+    through :func:`mate.gemm.bmm`. ``compiled_dims`` is accepted for
+    DeepGEMM compatibility and is ignored. UE8M0 scale casting is not
+    supported.
+    """
+    _ = compiled_dims
     if not disable_ue8m0_cast:
-        raise Exception("fp8_gemm_nt UE8M0 cast is not supported!")
+        raise ValueError("fp8_gemm_nt does not support UE8M0 casting")
+    if recipe is None:
+        recipe = (1, 128, 128)
 
-    if backend in ("auto", "mudnn"):
-        return gemm_fp8_nt_groupwise(
-            a[0],
-            b[0],
-            a[1],
-            b[1],
-            scale_granularity_mnk=recipe,
-            out=d,
-            backend=backend,
-        )
-    if backend != "mutlass":
-        raise ValueError(f"Unsupported fp8_gemm_nt backend: {backend}")
-
-    dispatch_name, mod = get_deep_gemm_gemm_module(
-        kind="fp8",
-        gemm_type=GEMM_TYPE_NORMAL,
-        config_m=a[0].shape[0],
-    )
-    mod.get_function(dispatch_name)(
-        a[0],
-        a[1],
-        b[0],
-        b[1],
-        d,
-        None,
-        0,
-        resolve_num_mps(a[0].device),
+    mate_bmm(
+        a[0].unsqueeze(0),
+        b[0].unsqueeze(0),
+        d.unsqueeze(0),
+        scale_a=a[1].unsqueeze(0),
+        scale_b=b[1].unsqueeze(0),
+        c=c.unsqueeze(0) if c is not None else None,
+        trans_a=False,
+        trans_b=True,
+        recipe_a=(recipe[0], recipe[2]),
+        recipe_b=(recipe[1], recipe[2]),
+        backend=backend,
     )
     return d
 
@@ -296,6 +284,8 @@ def fp8_einsum(
     recipe = (recipe_values[0], recipe_values[1], recipe_values[2])
     if recipe not in ((1, 128, 128), (1, 1, 128)):
         raise ValueError("fp8_einsum only supports recipe (1, 128, 128) or (1, 1, 128)")
+    recipe_a = (recipe[0], recipe[2])
+    recipe_b = (recipe[1], recipe[2])
 
     a_fp8, a_scale = _validate_fp8_einsum_pair("a", a)
     b_fp8, b_scale = _validate_fp8_einsum_pair("b", b)
@@ -315,17 +305,17 @@ def fp8_einsum(
         if heads != h_b or r_dim != r_b or tuple(d.shape) != (batch, heads, d_dim):
             raise ValueError("expected a[b,h,r], b[h,d,r] and d[b,h,d]")
         c_view = c.permute(1, 0, 2) if c is not None else None
-        bmm_fp8(
+        mate_bmm(
             a_fp8.permute(1, 0, 2),
             b_fp8,
-            a_scale.permute(1, 0, 2),
-            b_scale,
-            d.dtype,
-            out=d.permute(1, 0, 2),
-            scale_granularity_mnk=recipe,
+            d.permute(1, 0, 2),
+            scale_a=a_scale.permute(1, 0, 2),
+            scale_b=b_scale,
             c=c_view,
-            major_a_mode="K",
-            major_b_mode="K",
+            trans_a=False,
+            trans_b=True,
+            recipe_a=recipe_a,
+            recipe_b=recipe_b,
         )
         return None
 
@@ -337,17 +327,17 @@ def fp8_einsum(
         if heads != h_b or d_dim != d_b or tuple(d.shape) != (batch, heads, r_dim):
             raise ValueError("expected a[b,h,d], b[h,d,r] and d[b,h,r]")
         c_view = c.permute(1, 0, 2) if c is not None else None
-        bmm_fp8(
+        mate_bmm(
             a_fp8.permute(1, 0, 2),
             b_fp8,
-            a_scale.permute(1, 0, 2),
-            b_scale,
-            d.dtype,
-            out=d.permute(1, 0, 2),
-            scale_granularity_mnk=recipe,
+            d.permute(1, 0, 2),
+            scale_a=a_scale.permute(1, 0, 2),
+            scale_b=b_scale,
             c=c_view,
-            major_a_mode="K",
-            major_b_mode="N",
+            trans_a=False,
+            trans_b=False,
+            recipe_a=recipe_a,
+            recipe_b=recipe_b,
         )
         return None
 
@@ -358,17 +348,17 @@ def fp8_einsum(
         b_batch, h_b, r_dim = b_fp8.shape
         if batch != b_batch or heads != h_b or tuple(d.shape) != (heads, d_dim, r_dim):
             raise ValueError("expected a[b,h,d], b[b,h,r] and d[h,d,r]")
-        bmm_fp8(
+        mate_bmm(
             a_fp8.permute(1, 0, 2),
             b_fp8.permute(1, 0, 2),
-            a_scale.permute(1, 0, 2),
-            b_scale.permute(1, 0, 2),
-            d.dtype,
-            out=d,
-            scale_granularity_mnk=recipe,
+            d,
+            scale_a=a_scale.permute(1, 0, 2),
+            scale_b=b_scale.permute(1, 0, 2),
             c=c,
-            major_a_mode="M",
-            major_b_mode="N",
+            trans_a=True,
+            trans_b=False,
+            recipe_a=recipe_a,
+            recipe_b=recipe_b,
         )
         return None
 
