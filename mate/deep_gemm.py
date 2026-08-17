@@ -15,6 +15,11 @@ from mate.gemm import (
     masked_moe_gemm_8bit,
     ragged_k_moe_gemm_8bit,
 )
+from mate.jit.gemm.deep_gemm.gemm import (
+    DEEP_GEMM_EPILOGUE_HEAD_SPLITS,
+    GEMM_TYPE_NORMAL,
+    get_deep_gemm_gemm_module,
+)
 from mate.jit.gemm.deep_gemm.hyperconnection import get_hyperconnection_module
 from mate.jit.gemm.deep_gemm.mqa_logits import get_mqa_logits_module
 from mate.jit.gemm.deep_gemm.paged_mqa_logits import (
@@ -246,6 +251,56 @@ def fp8_gemm_nt(
         backend=backend,
     )
     return d
+
+
+@mate_api
+def fp8_gemm_nt_skip_head_mid(
+    a: Tuple[torch.Tensor, torch.Tensor],
+    b: Tuple[torch.Tensor, torch.Tensor],
+    d: torch.Tensor,
+    head_splits: Tuple[int, int, int],
+    recipe: Optional[Tuple[int, int, int]] = None,
+    compiled_dims: str = "nk",
+    disable_ue8m0_cast: bool = True,
+):
+    if not disable_ue8m0_cast:
+        raise Exception("fp8_gemm_nt_skip_head_mid UE8M0 cast is not supported!")
+    if len(head_splits) != 3:
+        raise ValueError(f"head_splits must have 3 elements, got {head_splits}")
+
+    left, mid, right = head_splits
+    if left <= 0 or mid < 0 or right <= 0:
+        raise ValueError(f"Invalid head_splits: {head_splits}")
+
+    compact_head_dim = left + right
+    if b[0].shape[0] % compact_head_dim != 0:
+        raise ValueError(
+            f"b.shape[0] must be divisible by left + right, got {b[0].shape[0]}"
+        )
+
+    full_n = b[0].shape[0] // compact_head_dim * (left + mid + right)
+    if d.shape[0] != a[0].shape[0] or d.shape[1] != full_n:
+        raise ValueError(
+            f"d shape must be ({a[0].shape[0]}, {full_n}), got {tuple(d.shape)}"
+        )
+
+    dispatch_name, mod = get_deep_gemm_gemm_module(
+        kind="fp8",
+        gemm_type=GEMM_TYPE_NORMAL,
+        config_m=a[0].shape[0],
+        epilogue=DEEP_GEMM_EPILOGUE_HEAD_SPLITS,
+        head_splits=head_splits,
+    )
+    mod.get_function(dispatch_name)(
+        a[0],
+        a[1],
+        b[0],
+        b[1],
+        d,
+        None,
+        0,
+        resolve_num_mps(a[0].device),
+    )
 
 
 def _validate_fp8_einsum_pair(

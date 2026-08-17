@@ -107,6 +107,7 @@ from deep_gemm import (
     fp8_gemm_tn,
     fp8_gemm_tt,
     fp8_einsum,
+    fp8_gemm_nt_skip_head_mid,
     tf32_hc_prenorm_gemm,
     get_paged_mqa_logits_metadata,
     fp8_paged_mqa_logits,
@@ -143,6 +144,7 @@ Dense FP8 GEMM:
 - `fp8_gemm_tn`
 - `fp8_gemm_tt`
 - `fp8_einsum`
+- `fp8_gemm_nt_skip_head_mid`
 
 Einsum:
 
@@ -230,4 +232,6 @@ python examples/run_deep_gemm.py
 
 - This wrapper preserves the DeepGEMM-style Python surface, but execution is provided by MATE on MUSA
 - `get_paged_mqa_logits_metadata(..., block_kv, ...)` currently requires `block_kv == 64`
+- `fp8_gemm_nt_skip_head_mid` writes the GEMM result into a full-width D tensor
+  according to `head_splits=(left, mid, right)` and leaves the middle portion of each head untouched
 - The example script currently demonstrates the FP8 grouped GEMM path

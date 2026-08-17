@@ -5,6 +5,7 @@ from mate.deep_gemm import (
     bf16_gemm_nt as mate_bf16_gemm_nt,
     fp8_einsum as mate_fp8_einsum,
     fp8_gemm_nt as mate_fp8_gemm_nt,
+    fp8_gemm_nt_skip_head_mid as mate_fp8_gemm_nt_skip_head_mid,
     fp8_mqa_logits as mate_fp8_mqa_logits,
     fp8_paged_mqa_logits as mate_fp8_paged_mqa_logits,
     get_paged_mqa_logits_metadata as mate_get_paged_mqa_logits_metadata,
@@ -560,6 +561,26 @@ def einsum(
         d.copy_(result)
     else:
         d.add_(result)
+
+
+def fp8_gemm_nt_skip_head_mid(
+    a: Tuple[torch.Tensor, torch.Tensor],
+    b: Tuple[torch.Tensor, torch.Tensor],
+    d: torch.Tensor,
+    head_splits: Tuple[int, int, int],
+    recipe: Optional[Tuple[int, int, int]] = None,
+    compiled_dims: str = "nk",
+    disable_ue8m0_cast: bool = True,
+):
+    return mate_fp8_gemm_nt_skip_head_mid(
+        a,
+        b,
+        d,
+        head_splits,
+        recipe=recipe,
+        compiled_dims=compiled_dims,
+        disable_ue8m0_cast=disable_ue8m0_cast,
+    )
 
 
 def fp8_einsum(
