@@ -102,11 +102,11 @@ Step 3. Install a Delivered Package or Build from Source
 Choose one installation path:
 
 - Delivered wrapper install: recommended when your framework already expects
-  ``flash_attn_3``, ``flash_mla``, ``flash_kda``, ``deep-gemm``, or
-  ``sageattention``. Each delivered wrapper installs the matching ``mate``
-  dependency automatically.
-- Local wrapper install: use this for wrapper surfaces that are not part of
-  the delivered package set, such as ``fmha_sm100``.
+  ``flash_attn_3``, ``flash_mla``, ``fmha_sm100``, ``flash_kda``,
+  ``deep-gemm``, or ``sageattention``. Each delivered wrapper installs the
+  matching ``mate`` dependency automatically.
+- Local wrapper install: use this when developing a wrapper locally or when
+  you need a locally built wrapper artifact.
 - Direct MATE install: use this when you need direct ``mate`` APIs without a
   wrapper.
 - Build from source: use this when you are developing MATE locally or need a
@@ -141,7 +141,7 @@ Delivered wrapper install
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Supported delivered wrapper packages are ``flash_attn_3``, ``flash_mla``,
-``flash_kda``, ``deep-gemm``, and ``sageattention``.
+``fmha_sm100``, ``flash_kda``, ``deep-gemm``, and ``sageattention``.
 
 Before reinstalling a delivered package set, uninstall the packages you plan
 to replace:
@@ -149,7 +149,7 @@ to replace:
 .. code-block:: bash
 
    python -m pip uninstall -y \
-     mate flash_mla flash_kda deep-gemm sageattention flash_attn_3
+     mate flash_mla fmha_sm100 flash_kda deep-gemm sageattention flash_attn_3
 
 Install the wrapper package that matches your framework surface. ``pip``
 installs the matching ``mate`` dependency automatically.
@@ -159,8 +159,9 @@ installs the matching ``mate`` dependency automatically.
    python -m pip install flash_attn_3 \
      --index-url https://dl.mthreads.com/repo/api/pypi/pypi/simple
 
-Replace ``flash_attn_3`` with ``flash_mla``, ``flash_kda``, ``deep-gemm``, or
-``sageattention`` when those package surfaces match your framework.
+Replace ``flash_attn_3`` with ``flash_mla``, ``fmha_sm100``, ``flash_kda``,
+``deep-gemm``, or ``sageattention`` when those package surfaces match your
+framework.
 
 Delivered MUSA wrapper versions use the PEP 440 local version suffix
 ``+musa``, for example ``0.2.4+musa``. Check the installed distribution to

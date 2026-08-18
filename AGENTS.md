@@ -77,7 +77,7 @@ When working with MATE's dependencies and tools, refer to these official documen
   - Package: `apache-tvm-ffi` (<https://pypi.org/project/apache-tvm-ffi/>)
   - Use for: Understanding FFI export syntax, cross-language bindings
   - MUSA Fork: https://github.com/MooreThreads/tvm-ffi/
-    - When working on MUSA-related features, always refer to the musa-specific fork and its tags (e.g., v0.1.9.post2+musa.1) instead of upstream TVM-FFI.
+    - When working on MUSA-related features, always refer to the musa-specific fork and its tags (e.g., v0.1.11.post1+musa.1) instead of upstream TVM-FFI.
 
 
 ### When to Consult These Docs

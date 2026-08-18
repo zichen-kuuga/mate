@@ -163,6 +163,10 @@ TileLang, and Triton wheels are installed in a separate `--no-deps` step from:
 https://dl.mthreads.com/repo/api/pypi/pypi/simple
 ```
 
+The current development base pins `apache-tvm-ffi` to
+`0.1.11.post1+musa.1` and `tilelang-musa` to `0.1.12+musa.2`. The TileLang
+local version satisfies MATE's `tilelang-musa==0.1.12` project requirement.
+
 The build runs `pip check` and validates every MUSA distribution version from
 installed package metadata. It does not import GPU modules during the build.
 The base environment is root-owned. Additional Python packages belong in the

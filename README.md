@@ -9,7 +9,7 @@ MATE (**M**USA **A**I **T**ensor **E**ngine) is a centralized library for Genera
 - High-performance attention and GEMM operators for MUSA
 - Mixed-dtype W4A8 MoE GEMM APIs for ragged and masked MoE paths.
 - Compatibility wrappers for `flash_attn_3`, `sageattention`, `flash_mla`,
-  `flash_kda`, `msa` and `deep-gemm`
+  `fmha_sm100`, `flash_kda`, and `deep-gemm`
 - CLI tools for environment checks, configuration inspection, and replay
 
 ## Requirements
@@ -48,8 +48,8 @@ python -m pip install flash_attn_3 \
 ```
 
 This installs the matching `mate` dependency automatically. Install other
-wrapper packages such as `flash_mla`, `flash_kda`, `deep-gemm`, or
-`sageattention` the same way.
+wrapper packages such as `flash_mla`, `fmha_sm100`, `flash_kda`, `deep-gemm`,
+or `sageattention` the same way.
 
 MUSA compatibility wrapper releases use the PEP 440 local version suffix
 `+musa`, for example `0.2.4+musa`. Check the installed distribution with
