@@ -98,6 +98,7 @@ def sparse_attention_fwd_kernel(
     dim_qk = dim
     tail_dim_qk = tail_dim
     lanes_per_vec = block_i // 8
+    topk_blocks = (topk + block_i - 1) // block_i
 
     if head_kv > 64:
         assert head_kv % 64 == 0, "head_kv should be a multiple of 64"
@@ -168,7 +169,9 @@ def sparse_attention_fwd_kernel(
             bar_vl1_free = T.alloc_barrier(arrive_count=256)
 
             bar_p_ready = T.alloc_barrier(arrive_count=256)
+            bar_p_free = T.alloc_barrier(arrive_count=512)
             bar_final = T.alloc_barrier(arrive_count=256)
+            bar_producer_protect = T.alloc_barrier(arrive_count=128)
 
             q_robust_desc = T.make_robust_desc(
                 T.address_of(q[0, 0, 0]), q_cosize * dtype_bytes
@@ -230,8 +233,8 @@ def sparse_attention_fwd_kernel(
                         [heads_per_block, dim_qk // 4], accum_dtype
                     )
                     kv_reg_l = T.alloc_local([64], dtype)
-                    ldg_tx = (tid) % 8
-                    ldg_ty = (tid) // 8
+                    consumer0_ldg_tx = tid % 8
+                    consumer0_ldg_ty = tid // 8
                     T.fill(sumexp, 0)
                     T.fill(m_i, -(2**30))
                     T.fill(acc_o_l_0, 0)
@@ -270,9 +273,10 @@ def sparse_attention_fwd_kernel(
                             for u in T.unroll(4):
                                 for v in T.vectorized(8):
                                     kv_reg_l[r * 32 + u * 8 + v] = kv_shared_l[
-                                        ((ldg_ty + r * 32) % 8) * (block_i // 8)
-                                        + (ldg_ty + r * 32) // 8,
-                                        64 * u + ldg_tx * 8 + v,
+                                        ((consumer0_ldg_ty + r * 32) % 8)
+                                        * (block_i // 8)
+                                        + (consumer0_ldg_ty + r * 32) // 8,
+                                        64 * u + consumer0_ldg_tx * 8 + v,
                                     ]
                         T.warpgroup_commit_batch()
                         T.warpgroup_wait(0)
@@ -324,7 +328,6 @@ def sparse_attention_fwd_kernel(
                         )
                         T.warpgroup_commit_batch()
                         T.warpgroup_wait(0)
-                        T.barrier_arrive(bar_kv1_free)
 
                         # online softmax
                         T.copy(m_i, m_i_prev)
@@ -340,6 +343,7 @@ def sparse_attention_fwd_kernel(
                                 acc_s[h_i, bi_i] * sm_scale - m_i[h_i] * sm_scale
                             )
 
+                        T.barrier_wait(bar_p_free, (phase_count[0] & 1) ^ 1)
                         T.copy(alpha_local, alpha_shared)
                         T.copy(acc_s, acc_s_cast)
                         for i, t in T.Parallel(heads_per_block, 8):
@@ -350,8 +354,6 @@ def sparse_attention_fwd_kernel(
                         T.lma_wait()
                         for h_i, d_i in T.Parallel(heads_per_block, dim_qk // 4):
                             acc_o_l_0[h_i, d_i] *= alpha_local[h_i]
-                            acc_o_l_1[h_i, d_i] *= alpha_local[h_i]
-                        T.barrier_arrive(bar_p_ready)
 
                         T.annotate_layout(
                             {
@@ -369,8 +371,8 @@ def sparse_attention_fwd_kernel(
                             for u in T.unroll(2):
                                 for v in T.vectorized(8):
                                     v_shared_0[
-                                        r * 32 + ldg_ty,
-                                        64 * u + ldg_tx * 8 + v,
+                                        r * 32 + consumer0_ldg_ty,
+                                        64 * u + consumer0_ldg_tx * 8 + v,
                                     ] = kv_reg_l[r * 32 + u * 8 + v]
                         T.lma_wait()
                         T.barrier_arrive(bar_vl0_ready)
@@ -384,6 +386,12 @@ def sparse_attention_fwd_kernel(
                             wg_wait=-1,
                         )
                         T.warpgroup_commit_batch()
+                        T.barrier_arrive(bar_p_ready)
+                        for h_i, d_i in T.Parallel(heads_per_block, dim_qk // 4):
+                            acc_o_l_1[h_i, d_i] *= alpha_local[h_i]
+                        T.reduce_sum(acc_s, sumexp_i, dim=1)
+                        for h_i in T.Parallel(heads_per_block):
+                            sumexp[h_i] = sumexp[h_i] * alpha_local[h_i] + sumexp_i[h_i]
                         T.annotate_layout(
                             {
                                 v_shared_1[
@@ -400,8 +408,8 @@ def sparse_attention_fwd_kernel(
                             for u in T.unroll(2):
                                 for v in T.vectorized(8):
                                     v_shared_1[
-                                        r * 32 + ldg_ty,
-                                        64 * u + ldg_tx * 8 + v,
+                                        r * 32 + consumer0_ldg_ty,
+                                        64 * u + consumer0_ldg_tx * 8 + v,
                                     ] = kv_reg_l[r * 32 + (u + 2) * 8 + v]
 
                         T.warpgroup_wait(0)
@@ -420,11 +428,9 @@ def sparse_attention_fwd_kernel(
                             wg_wait=-1,
                         )
                         T.warpgroup_commit_batch()
-                        T.reduce_sum(acc_s, sumexp_i, dim=1)
-                        for h_i in T.Parallel(heads_per_block):
-                            sumexp[h_i] = sumexp[h_i] * alpha_local[h_i] + sumexp_i[h_i]
                         T.warpgroup_wait(0)
                         T.barrier_arrive(bar_vl1_free)
+                        T.barrier_arrive(bar_p_free)
                         phase_count[0] = phase_count[0] ^ 1
 
                     for h_i in T.Parallel(heads_per_block):
@@ -469,8 +475,8 @@ def sparse_attention_fwd_kernel(
                     T.fill(acc_o_r_0, 0)
                     T.fill(acc_o_r_1, 0)
 
-                    ldg_tx = (tid - 256) % 8
-                    ldg_ty = (tid - 256) // 8
+                    consumer1_ldg_tx = (tid - 256) % 8
+                    consumer1_ldg_ty = (tid - 256) // 8
 
                     for i_i in range(T.ceildiv(topk, block_i)):
                         T.barrier_wait(bar_kv1_read_ready, phase_count[0] & 1)
@@ -479,12 +485,14 @@ def sparse_attention_fwd_kernel(
                             for u in T.unroll(4):
                                 for v in T.vectorized(8):
                                     kv_reg_r[r * 32 + u * 8 + v] = kv_shared_r[
-                                        ((ldg_ty + r * 32) % 8) * (block_i // 8)
-                                        + (ldg_ty + r * 32) // 8,
-                                        64 * u + ldg_tx * 8 + v,
+                                        ((consumer1_ldg_ty + r * 32) % 8)
+                                        * (block_i // 8)
+                                        + (consumer1_ldg_ty + r * 32) // 8,
+                                        64 * u + consumer1_ldg_tx * 8 + v,
                                     ]
 
                         T.lma_wait()
+                        T.barrier_arrive(bar_kv1_free)
                         T.barrier_wait(bar_vl0_free, phase_count[0] & 1)
                         # STS 2 VR Buf 0
                         T.annotate_layout(
@@ -502,8 +510,8 @@ def sparse_attention_fwd_kernel(
                             for u in T.unroll(2):
                                 for v in T.vectorized(8):
                                     v_shared_0[
-                                        r * 32 + ldg_ty,
-                                        64 * u + ldg_tx * 8 + v,
+                                        r * 32 + consumer1_ldg_ty,
+                                        64 * u + consumer1_ldg_tx * 8 + v,
                                     ] = kv_reg_r[r * 32 + u * 8 + v]
 
                         T.lma_wait()
@@ -544,8 +552,8 @@ def sparse_attention_fwd_kernel(
                             for u in T.unroll(2):
                                 for v in T.vectorized(8):
                                     v_shared_1[
-                                        r * 32 + ldg_ty,
-                                        64 * u + ldg_tx * 8 + v,
+                                        r * 32 + consumer1_ldg_ty,
+                                        64 * u + consumer1_ldg_tx * 8 + v,
                                     ] = kv_reg_r[r * 32 + (u + 2) * 8 + v]
                         T.lma_wait()
                         # T.warpgroup_wait(0)
@@ -561,6 +569,7 @@ def sparse_attention_fwd_kernel(
                             wg_wait=-1,
                         )
                         T.wait_wgmma(0)
+                        T.barrier_arrive(bar_p_free)
                         # T.warpgroup_commit_batch()
                         # T.warpgroup_wait(0)
                         phase_count[0] = phase_count[0] ^ 1
@@ -586,45 +595,34 @@ def sparse_attention_fwd_kernel(
                     kperm_indices_local = T.alloc_local([4], "int32")
                     topk_len_local = T.alloc_local([1], indices_dtype)
 
-                    # producer: 128 ldg_ty 16
-                    ldg_tx = (tid - 512) % 8
-                    ldg_ty = (tid - 512) // 8
+                    # producer: 128 threads, 16 rows
+                    producer_ldg_tx = (tid - 512) % 8
+                    producer_ldg_ty = (tid - 512) // 8
                     if has_topk_length:
                         topk_len_local[0] = topk_length[s_i]
                     else:
                         topk_len_local[0] = topk
-                    for i_i in range(T.ceildiv(topk, block_i)):
-                        # Load sparse indices for the next kv block.
-                        for r in T.unroll(4):
-                            # indices_local[r] = indices[s_i, g_i, (i_i) * block_i + r * 16 + ldg_ty]
-                            kperm_indices_local[r] = indices[
-                                s_i,
-                                g_i,
-                                (i_i) * block_i
-                                + ((r * 16 + ldg_ty) % 8) * (block_i // 8)
-                                + (r * 16 + ldg_ty) // 8,
-                            ]
-                        for r in T.unroll(4):
-                            token_pos = (
-                                (i_i) * block_i
-                                + ((r * 16 + ldg_ty) % 8) * (block_i // 8)
-                                + (r * 16 + ldg_ty) // 8
-                            )
-                            # mask_local[r] = indices_local[r]>=0
-                            # indices_local[r] = T.if_then_else(mask_local[r], indices_local[r], (seq_len_kv * kv_group * (dim + tail_dim))*2+1)
+                    if topk_blocks > 0:
+                        T.barrier_arrive(bar_producer_protect)
+                        for r in T.unroll(4, explicit=True):
+                            token_pos = ((r * 16 + producer_ldg_ty) % 8) * (
+                                block_i // 8
+                            ) + (r * 16 + producer_ldg_ty) // 8
+                            kperm_indices_local[r] = indices[s_i, g_i, token_pos]
+
+                        for r in T.unroll(4, explicit=True):
+                            token_pos = ((r * 16 + producer_ldg_ty) % 8) * (
+                                block_i // 8
+                            ) + (r * 16 + producer_ldg_ty) // 8
                             kperm_mask_local[r] = (
-                                kperm_indices_local[r] >= 0
-                                and kperm_indices_local[r] < seq_len_kv
-                                and token_pos < topk_len_local[0]
-                            )
+                                T.Cast("uint32", kperm_indices_local[r])
+                                < T.Cast("uint32", seq_len_kv)
+                            ) and (token_pos < topk_len_local[0])
                             kperm_indices_local[r] = T.if_then_else(
-                                kperm_mask_local[r],
-                                kperm_indices_local[r],
-                                seq_len_kv,
+                                kperm_mask_local[r], kperm_indices_local[r], 0
                             )
 
                         T.barrier_wait(bar_kv0_free, (phase_count[0] & 1) ^ 1)
-                        # load k0-k3
                         T.annotate_layout(
                             {
                                 kv_shared_l[
@@ -643,28 +641,24 @@ def sparse_attention_fwd_kernel(
                                         kv[
                                             kperm_indices_local[r],
                                             g_i,
-                                            64 * u + ldg_tx * 8 + v,
+                                            64 * u + producer_ldg_tx * 8 + v,
                                         ],
                                         kv_shared_l[
-                                            r * 16 + ldg_ty, 64 * u + ldg_tx * 8 + v
+                                            r * 16 + producer_ldg_ty,
+                                            64 * u + producer_ldg_tx * 8 + v,
                                         ],
                                         force_async_copy=True,
                                         src_robust_desc=kv_robust_desc,
                                     )
-
-                        T.ptx_commit_group()
+                        T.ldlms_crossbb_commit_0()
                         for r in T.unroll(4):
                             is_kv_valid[
-                                ((r * 16 + ldg_ty) % 8) * (block_i // 8)
-                                + (r * 16 + ldg_ty) // 8
+                                ((r * 16 + producer_ldg_ty) % 8) * (block_i // 8)
+                                + (r * 16 + producer_ldg_ty) // 8
                             ] = kperm_mask_local[r]
-
-                        T.ptx_wait_group(0)
                         T.lma_wait()
-                        T.barrier_arrive(bar_kv0_ready)
 
                         T.barrier_wait(bar_kv1_free, (phase_count[0] & 1) ^ 1)
-                        # load k4-k7
                         T.annotate_layout(
                             {
                                 kv_shared_r[
@@ -679,21 +673,23 @@ def sparse_attention_fwd_kernel(
                         for r in T.unroll(4):
                             for u in T.unroll(4):
                                 for v in T.vectorized(8):
-                                    pass
                                     T.copy(
                                         kv[
                                             kperm_indices_local[r],
                                             g_i,
-                                            dim_qk // 2 + 64 * u + ldg_tx * 8 + v,
+                                            dim_qk // 2
+                                            + 64 * u
+                                            + producer_ldg_tx * 8
+                                            + v,
                                         ],
                                         kv_shared_r[
-                                            r * 16 + ldg_ty, 64 * u + ldg_tx * 8 + v
+                                            r * 16 + producer_ldg_ty,
+                                            64 * u + producer_ldg_tx * 8 + v,
                                         ],
                                         force_async_copy=True,
                                         src_robust_desc=kv_robust_desc,
                                     )
 
-                        # load next k rope
                         T.annotate_layout(
                             {
                                 k_tail_shared[
@@ -707,21 +703,120 @@ def sparse_attention_fwd_kernel(
                         )
                         for r in T.unroll(4):
                             for v in T.vectorized(8):
-                                pass
                                 T.copy(
                                     kv[
                                         kperm_indices_local[r],
                                         g_i,
-                                        dim_qk + ldg_tx * 8 + v,
+                                        dim_qk + producer_ldg_tx * 8 + v,
                                     ],
-                                    k_tail_shared[r * 16 + ldg_ty, ldg_tx * 8 + v],
+                                    k_tail_shared[
+                                        r * 16 + producer_ldg_ty,
+                                        producer_ldg_tx * 8 + v,
+                                    ],
                                     force_async_copy=True,
                                     src_robust_desc=kv_robust_desc,
                                 )
-                        T.ptx_commit_group()
-                        T.ptx_wait_group(0)
+                        T.ldlms_crossbb_commit_1()
+
+                        for i_i in T.serial(1, topk_blocks):
+                            T.ldlms_crossbb_wait_0()
+                            T.barrier_arrive(bar_kv0_ready)
+
+                            T.ldlms_crossbb_wait_1()
+                            T.barrier_arrive(bar_kv1_ready)
+                            T.barrier_wait(bar_producer_protect, phase_count[0] & 1)
+                            phase_count[0] = phase_count[0] ^ 1
+                            T.barrier_arrive(bar_producer_protect)
+
+                            for r in T.unroll(4, explicit=True):
+                                token_pos = (
+                                    i_i * block_i
+                                    + ((r * 16 + producer_ldg_ty) % 8) * (block_i // 8)
+                                    + (r * 16 + producer_ldg_ty) // 8
+                                )
+                                kperm_indices_local[r] = indices[s_i, g_i, token_pos]
+
+                            for r in T.unroll(4, explicit=True):
+                                token_pos = (
+                                    i_i * block_i
+                                    + ((r * 16 + producer_ldg_ty) % 8) * (block_i // 8)
+                                    + (r * 16 + producer_ldg_ty) // 8
+                                )
+                                kperm_mask_local[r] = (
+                                    T.Cast("uint32", kperm_indices_local[r])
+                                    < T.Cast("uint32", seq_len_kv)
+                                ) and (token_pos < topk_len_local[0])
+                                kperm_indices_local[r] = T.if_then_else(
+                                    kperm_mask_local[r], kperm_indices_local[r], 0
+                                )
+
+                            T.barrier_wait(bar_kv0_free, (phase_count[0] & 1) ^ 1)
+                            for r in T.unroll(4):
+                                for u in T.unroll(4):
+                                    for v in T.vectorized(8):
+                                        T.copy(
+                                            kv[
+                                                kperm_indices_local[r],
+                                                g_i,
+                                                64 * u + producer_ldg_tx * 8 + v,
+                                            ],
+                                            kv_shared_l[
+                                                r * 16 + producer_ldg_ty,
+                                                64 * u + producer_ldg_tx * 8 + v,
+                                            ],
+                                            force_async_copy=True,
+                                            src_robust_desc=kv_robust_desc,
+                                        )
+                            T.ldlms_crossbb_commit_0()
+                            for r in T.unroll(4):
+                                is_kv_valid[
+                                    ((r * 16 + producer_ldg_ty) % 8) * (block_i // 8)
+                                    + (r * 16 + producer_ldg_ty) // 8
+                                ] = kperm_mask_local[r]
+                            T.lma_wait()
+
+                            T.barrier_wait(bar_kv1_free, (phase_count[0] & 1) ^ 1)
+                            for r in T.unroll(4):
+                                for u in T.unroll(4):
+                                    for v in T.vectorized(8):
+                                        T.copy(
+                                            kv[
+                                                kperm_indices_local[r],
+                                                g_i,
+                                                dim_qk // 2
+                                                + 64 * u
+                                                + producer_ldg_tx * 8
+                                                + v,
+                                            ],
+                                            kv_shared_r[
+                                                r * 16 + producer_ldg_ty,
+                                                64 * u + producer_ldg_tx * 8 + v,
+                                            ],
+                                            force_async_copy=True,
+                                            src_robust_desc=kv_robust_desc,
+                                        )
+                            for r in T.unroll(4):
+                                for v in T.vectorized(8):
+                                    T.copy(
+                                        kv[
+                                            kperm_indices_local[r],
+                                            g_i,
+                                            dim_qk + producer_ldg_tx * 8 + v,
+                                        ],
+                                        k_tail_shared[
+                                            r * 16 + producer_ldg_ty,
+                                            producer_ldg_tx * 8 + v,
+                                        ],
+                                        force_async_copy=True,
+                                        src_robust_desc=kv_robust_desc,
+                                    )
+                            T.ldlms_crossbb_commit_1()
+
+                        T.ldlms_crossbb_wait_0()
+                        T.barrier_arrive(bar_kv0_ready)
+                        T.ldlms_crossbb_wait_1()
                         T.barrier_arrive(bar_kv1_ready)
-                        T.sync_threads(1, 128)
+                        T.barrier_wait(bar_producer_protect, phase_count[0] & 1)
                         phase_count[0] = phase_count[0] ^ 1
 
                 if is_persistence:

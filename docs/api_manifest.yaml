@@ -31,6 +31,26 @@
       ]
     },
     {
+      "name": "Sparse MLA",
+      "summary_sources": [
+        {
+          "kind": "module_mate_api",
+          "path": "mate/sparse_mla_interface.py"
+        }
+      ],
+      "detail_pages": [
+        {
+          "path": "docs/source/api/sparse_mla.rst",
+          "sources": [
+            {
+              "kind": "module_mate_api",
+              "path": "mate/sparse_mla_interface.py"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "SageAttention",
       "summary_sources": [
         {

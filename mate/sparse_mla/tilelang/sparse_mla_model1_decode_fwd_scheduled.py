@@ -32,10 +32,25 @@ from .sparse_mla_index_type import jit_for_tensor_addressing
 from ...execution_context import raise_complete_if_dry_run
 
 
+MODEL1_DECODE_COMPILE_FLAGS = [
+    *SCHEDULED_DECODE_COMPILE_FLAGS,
+    "-mllvm",
+    "-mtgpu-if-convert=1",
+    "-mllvm",
+    "-mtgpu-opt-level=1",
+    "-mllvm",
+    "-mtgpu-enable-high-latency-schedule=1",
+    "-mllvm",
+    "-mtgpu-load-store-opt=1",
+    "-mllvm",
+    "-mtgpu-load-store-2d=1",
+]
+
+
 @tilelang.jit(
     out_idx=[],
     pass_configs=SCHEDULED_DECODE_PASS_CONFIGS,
-    compile_flags=SCHEDULED_DECODE_COMPILE_FLAGS,
+    compile_flags=MODEL1_DECODE_COMPILE_FLAGS,
 )
 def sparse_attention_decode_fwd_scheduled_kernel_model1(
     num_heads,
@@ -260,12 +275,14 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
         max_lse_init=-(2**30),
     )
 
+    deferred_producer = not has_extra and block_m == 64
     update_online_softmax = make_scheduled_decode_online_softmax(
         h_per_block=heads_per_block,
         block_i=block_i,
         out_width=128,
         accum_dtype=accum_dtype,
         sm_scale=sm_scale,
+        defer_pv1_maintenance=deferred_producer,
     )
     finalize_left = make_scheduled_decode_finalize_left(
         h_per_block=heads_per_block,
@@ -314,6 +331,57 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
     pv_gemm_policy = T.GemmWarpPolicy.FullRow
 
     @T.macro
+    def probe_indices(
+        indices_arg,
+        b_i,
+        s_i,
+        g_i,
+        block_index,
+        topk_length_arg,
+        seq_len_kv_arg,
+        ldg_ty,
+        kperm_indices_local,
+        kperm_mask_local,
+    ):
+        for r in T.unroll(4, explicit=True):
+            token_pos = (
+                block_index * block_i
+                + ((r * 16 + ldg_ty) % 8) * (block_i // 8)
+                + (r * 16 + ldg_ty) // 8
+            )
+            kperm_indices_local[r] = indices_arg[b_i, s_i, g_i, token_pos]
+
+        for r in T.unroll(4, explicit=True):
+            token_pos = (
+                block_index * block_i
+                + ((r * 16 + ldg_ty) % 8) * (block_i // 8)
+                + (r * 16 + ldg_ty) // 8
+            )
+            kperm_mask_local[r] = (
+                T.Cast("uint32", kperm_indices_local[r])
+                < T.Cast("uint32", seq_len_kv_arg)
+            ) and (token_pos < topk_length_arg)
+            kperm_indices_local[r] = T.if_then_else(
+                kperm_mask_local[r],
+                kperm_indices_local[r],
+                seq_len_kv_arg,
+            )
+
+    @T.macro
+    def publish_indices(
+        ldg_ty,
+        ldg_tx,
+        phase,
+        kperm_indices_local,
+        kv_indices,
+        bar_kv_mask_free,
+    ):
+        T.barrier_wait(bar_kv_mask_free, (phase & 1) ^ 1)
+        if ldg_tx == 0:
+            for r in T.unroll(4):
+                kv_indices[r * 16 + ldg_ty] = kperm_indices_local[r]
+
+    @T.macro
     def load_model1_paged_kv_block(
         kv_rope,
         quant_scales,
@@ -321,6 +389,8 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
         scale_robust_desc_arg,
         page_size,
         kperm_indices_local,
+        kperm_mask_local,
+        is_kv_valid,
         kv_indices,
         kv_shared_l,
         kv_shared_r,
@@ -338,6 +408,8 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
         bar_kv1_ready,
     ):
         T.barrier_wait(bar_kv0_free, (phase & 1) ^ 1)
+        if deferred_producer:
+            T.barrier_arrive(bar_indices_ready)
         for r in T.unroll(4):
             for u in T.unroll(4):
                 for v in T.vectorized(4):
@@ -354,9 +426,10 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                         force_async_copy=True,
                         src_robust_desc=rope_robust_desc_arg,
                     )
-        T.lma_wait()
-        T.barrier_arrive(bar_kv_mask_ready)
-        T.barrier_arrive(bar_indices_ready)
+        if not deferred_producer:
+            T.lma_wait()
+            T.barrier_arrive(bar_kv_mask_ready)
+            T.barrier_arrive(bar_indices_ready)
         T.barrier_wait(bar_indices_ready, phase & 1)
 
         for c in T.vectorized(4):
@@ -372,9 +445,19 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 force_async_copy=True,
                 src_robust_desc=scale_robust_desc_arg,
             )
-        T.ptx_commit_group()
-        T.ptx_wait_group(0)
-        T.barrier_arrive(bar_kv0_ready)
+        T.ldlms_crossbb_commit_0()
+        if deferred_producer:
+            if ldg_tx == 0:
+                for r in T.unroll(4):
+                    row = ((r * 16 + ldg_ty) % 8) * (block_i // 8) + (
+                        r * 16 + ldg_ty
+                    ) // 8
+                    is_kv_valid[row] = kperm_mask_local[r]
+            T.lma_wait()
+            T.barrier_arrive(bar_kv_mask_ready)
+        else:
+            T.ldlms_crossbb_wait_0()
+            T.barrier_arrive(bar_kv0_ready)
 
         T.barrier_wait(bar_kv1_free, (phase & 1) ^ 1)
         for r in T.unroll(4):
@@ -442,10 +525,14 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                         force_async_copy=True,
                         src_robust_desc=rope_robust_desc_arg,
                     )
-        T.ptx_commit_group()
-        T.ptx_wait_group(0)
-        T.barrier_arrive(bar_kv1_ready)
-        T.sync_threads(1, 128)
+        T.ldlms_crossbb_commit_1()
+        if deferred_producer:
+            T.ldlms_crossbb_wait_0()
+            T.barrier_arrive(bar_kv0_ready)
+        else:
+            T.ldlms_crossbb_wait_1()
+            T.barrier_arrive(bar_kv1_ready)
+            T.sync_threads(1, 128)
 
     @T.macro
     def dsa_decode_body(
@@ -620,8 +707,6 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                         q_shared_r,
                         barrier=bar_q,
                     )
-                    T.ptx_commit_group()
-                    T.ptx_wait_group(0)
                     T.barrier_arrive(bar_q)
                     T.barrier_wait(bar_q, (b_i - begin_idx) & 1)
 
@@ -816,7 +901,11 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                         )
 
                         T.lma_wait()
-                        T.barrier_arrive(bar_p_ready)
+                        if deferred_producer:
+                            for h_i, d_i in T.Parallel(heads_per_block, 128):
+                                acc_o_l_0[h_i, d_i] *= alpha_local[h_i]
+                        else:
+                            T.barrier_arrive(bar_p_ready)
                         stage_value_shared_c0(
                             v_shared_0,
                             kv_reg_l,
@@ -836,6 +925,16 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                             wg_wait=-1,
                         )
                         T.warpgroup_commit_batch()
+
+                        if deferred_producer:
+                            T.barrier_arrive(bar_p_ready)
+                            for h_i, d_i in T.Parallel(heads_per_block, 128):
+                                acc_o_l_1[h_i, d_i] *= alpha_local[h_i]
+                            T.reduce_sum(acc_s, sumexp_i, dim=1)
+                            for h_i in T.Parallel(heads_per_block):
+                                sumexp[h_i] = (
+                                    sumexp[h_i] * alpha_local[h_i] + sumexp_i[h_i]
+                                )
 
                         stage_value_shared_c0(
                             v_shared_1,
@@ -859,9 +958,9 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                             wg_wait=-1,
                         )
                         T.warpgroup_commit_batch()
+                        phase_count[0] = phase_count[0] ^ 1
                         T.warpgroup_wait(0)
                         T.barrier_arrive(bar_vl1_free)
-                        phase_count[0] = phase_count[0] ^ 1
 
                     finalize_left(
                         b_i,
@@ -1017,6 +1116,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 elif tid < producer_start:
                     acc_o_r_0 = T.alloc_fragment([heads_per_block, 128], accum_dtype)
                     acc_o_r_1 = T.alloc_fragment([heads_per_block, 128], accum_dtype)
+                    alpha_r = T.alloc_fragment([heads_per_block], accum_dtype)
                     kv_reg_r = T.alloc_local([consumer1_rows_per_thread * 32], dtype)
                     kv_reg_r_fp16 = T.view(
                         kv_reg_r, [consumer1_rows_per_thread * 32], T.float16
@@ -1143,9 +1243,12 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                         T.barrier_wait(bar_vr0_ready, (phase_count[0] & 1))
 
                         T.barrier_wait(bar_p_ready, (phase_count[0] & 1))
+                        for h_i in T.Parallel(heads_per_block):
+                            alpha_r[h_i] = alpha_shared[h_i]
                         for h_i, d_i in T.Parallel(heads_per_block, 128):
-                            acc_o_r_0[h_i, d_i] *= alpha_shared[h_i]
-                            acc_o_r_1[h_i, d_i] *= alpha_shared[h_i]
+                            acc_o_r_0[h_i, d_i] *= alpha_r[h_i]
+                        if deferred_producer:
+                            T.sched_boundary()
 
                         T.gemm(
                             scores_shared,
@@ -1161,9 +1264,17 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                             v_shared_1, kv_reg_r, c1_ldg_ty, c1_ldg_tx, 2
                         )
                         T.lma_wait()
-                        T.warpgroup_wait(0)
+                        if not deferred_producer:
+                            T.warpgroup_wait(0)
                         T.barrier_arrive(bar_vr1_ready)
                         T.barrier_wait(bar_vr1_ready, (phase_count[0] & 1))
+
+                        if deferred_producer:
+                            T.sched_boundary()
+                        for h_i, d_i in T.Parallel(heads_per_block, 128):
+                            acc_o_r_1[h_i, d_i] *= alpha_r[h_i]
+                        if deferred_producer:
+                            T.warpgroup_wait(0)
 
                         T.gemm(
                             scores_shared,
@@ -1173,8 +1284,8 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                             wg_wait=-1,
                         )
                         T.warpgroup_commit_batch()
-                        T.warpgroup_wait(0)
                         phase_count[0] = phase_count[0] ^ 1
+                        T.warpgroup_wait(0)
 
                     finalize_right(
                         b_i,
@@ -1214,36 +1325,75 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                         else:
                             extra_topk_len_local[0] = extra_topk
 
-                    for i_i in range(start_block_idx, end_block_idx):
-                        main_block_count = T.max(
-                            T.ceildiv(topk_len_local[0], block_i), 1
-                        )
-                        use_extra = i_i >= main_block_count
-                        T.annotate_layout(
-                            {
-                                kv_shared_l[
-                                    :, :
-                                ]: tilelang.layout.make_sqmma_swizzled_layout(
-                                    kv_shared_l[:, :],
-                                    k_major=True,
-                                )
-                            },
-                            allow_reannotation=True,
-                            allow_buffer_region=True,
-                        )
-                        T.annotate_layout(
-                            {
-                                kv_shared_r[
-                                    :, :
-                                ]: tilelang.layout.make_sqmma_swizzled_layout(
-                                    kv_shared_r[:, :],
-                                    k_major=True,
-                                )
-                            },
-                            allow_reannotation=True,
-                            allow_buffer_region=True,
-                        )
-                        if has_extra:
+                    T.annotate_layout(
+                        {
+                            kv_shared_l[
+                                :, :
+                            ]: tilelang.layout.make_sqmma_swizzled_layout(
+                                kv_shared_l[:, :],
+                                k_major=True,
+                            ),
+                            kv_shared_r[
+                                :, :
+                            ]: tilelang.layout.make_sqmma_swizzled_layout(
+                                kv_shared_r[:, :],
+                                k_major=True,
+                            ),
+                        },
+                        allow_reannotation=True,
+                        allow_buffer_region=True,
+                    )
+                    if not deferred_producer and not has_extra:
+                        for i_i in range(start_block_idx, end_block_idx):
+                            load_indices(
+                                indices,
+                                b_i,
+                                s_i,
+                                g_i,
+                                i_i,
+                                topk_len_local[0],
+                                seq_len_kv,
+                                ldg_ty,
+                                ldg_tx,
+                                phase_count[0],
+                                kperm_indices_local,
+                                kperm_mask_local,
+                                is_kv_valid,
+                                kv_indices,
+                                bar_kv_mask_free,
+                            )
+                            load_model1_paged_kv_block(
+                                kv_rope,
+                                quant_scales,
+                                rope_robust_desc,
+                                scale_robust_desc,
+                                page_block_size,
+                                kperm_indices_local,
+                                kperm_mask_local,
+                                is_kv_valid,
+                                kv_indices,
+                                kv_shared_l,
+                                kv_shared_r,
+                                quant_shared,
+                                ldg_ty,
+                                ldg_tx,
+                                ldg_scale_ty,
+                                ldg_scale_tx,
+                                phase_count[0],
+                                bar_kv0_free,
+                                bar_kv_mask_ready,
+                                bar_indices_ready,
+                                bar_kv0_ready,
+                                bar_kv1_free,
+                                bar_kv1_ready,
+                            )
+                            phase_count[0] = phase_count[0] ^ 1
+                    elif has_extra:
+                        for i_i in range(start_block_idx, end_block_idx):
+                            main_block_count = T.max(
+                                T.ceildiv(topk_len_local[0], block_i), 1
+                            )
+                            use_extra = i_i >= main_block_count
                             if use_extra:
                                 block_index = i_i - main_block_count
                                 load_indices(
@@ -1271,6 +1421,8 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                                     extra_scale_robust_desc,
                                     page_block_size_extra,
                                     kperm_indices_local,
+                                    kperm_mask_local,
+                                    is_kv_valid,
                                     kv_indices,
                                     kv_shared_l,
                                     kv_shared_r,
@@ -1314,6 +1466,8 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                                     scale_robust_desc,
                                     page_block_size,
                                     kperm_indices_local,
+                                    kperm_mask_local,
+                                    is_kv_valid,
                                     kv_indices,
                                     kv_shared_l,
                                     kv_shared_r,
@@ -1331,22 +1485,25 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                                     bar_kv1_ready,
                                 )
                                 phase_count[0] = phase_count[0] ^ 1
-                        else:
-                            block_index = i_i
-                            load_indices(
+                    else:
+                        if start_block_idx < end_block_idx:
+                            probe_indices(
                                 indices,
                                 b_i,
                                 s_i,
                                 g_i,
-                                block_index,
+                                start_block_idx,
                                 topk_len_local[0],
                                 seq_len_kv,
+                                ldg_ty,
+                                kperm_indices_local,
+                                kperm_mask_local,
+                            )
+                            publish_indices(
                                 ldg_ty,
                                 ldg_tx,
                                 phase_count[0],
                                 kperm_indices_local,
-                                kperm_mask_local,
-                                is_kv_valid,
                                 kv_indices,
                                 bar_kv_mask_free,
                             )
@@ -1357,6 +1514,8 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                                 scale_robust_desc,
                                 page_block_size,
                                 kperm_indices_local,
+                                kperm_mask_local,
+                                is_kv_valid,
                                 kv_indices,
                                 kv_shared_l,
                                 kv_shared_r,
@@ -1375,10 +1534,71 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                             )
                             phase_count[0] = phase_count[0] ^ 1
 
+                            for i_i in range(start_block_idx + 1, end_block_idx):
+                                probe_indices(
+                                    indices,
+                                    b_i,
+                                    s_i,
+                                    g_i,
+                                    i_i,
+                                    topk_len_local[0],
+                                    seq_len_kv,
+                                    ldg_ty,
+                                    kperm_indices_local,
+                                    kperm_mask_local,
+                                )
+                                T.ldlms_crossbb_wait_1()
+                                T.barrier_arrive(bar_kv1_ready)
+                                publish_indices(
+                                    ldg_ty,
+                                    ldg_tx,
+                                    phase_count[0],
+                                    kperm_indices_local,
+                                    kv_indices,
+                                    bar_kv_mask_free,
+                                )
+                                load_model1_paged_kv_block(
+                                    kv_rope,
+                                    quant_scales,
+                                    rope_robust_desc,
+                                    scale_robust_desc,
+                                    page_block_size,
+                                    kperm_indices_local,
+                                    kperm_mask_local,
+                                    is_kv_valid,
+                                    kv_indices,
+                                    kv_shared_l,
+                                    kv_shared_r,
+                                    quant_shared,
+                                    ldg_ty,
+                                    ldg_tx,
+                                    ldg_scale_ty,
+                                    ldg_scale_tx,
+                                    phase_count[0],
+                                    bar_kv0_free,
+                                    bar_kv_mask_ready,
+                                    bar_indices_ready,
+                                    bar_kv0_ready,
+                                    bar_kv1_free,
+                                    bar_kv1_ready,
+                                )
+                                phase_count[0] = phase_count[0] ^ 1
+
+                            T.ldlms_crossbb_wait_1()
+                            T.barrier_arrive(bar_kv1_ready)
+
         if support_split:
             # MODEL1 scheduled combine kernel. Only batches with more than one split
             # enter this stage; unsplit batches are already written by the split kernel.
-            dsa_combine(num_splits, glse, output_partial, attn_sink, output, lse)
+            dsa_combine(
+                tile_scheduler_metadata,
+                num_splits,
+                glse,
+                output_partial,
+                attn_sink,
+                output,
+                lse,
+            )
 
     @T.macro
     def run_no_extra(

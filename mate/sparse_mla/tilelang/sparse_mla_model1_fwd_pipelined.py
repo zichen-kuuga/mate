@@ -99,6 +99,7 @@ def sparse_attention_fwd_kernel_model1(
         assert kv_group == 1
     dim_qk = dim
     lanes_per_vec = block_i // 8
+    topk_blocks = (topk + block_i - 1) // block_i
 
     if head_kv > 64:
         assert head_kv % 64 == 0, "head_kv should be a multiple of 64"
@@ -166,6 +167,7 @@ def sparse_attention_fwd_kernel_model1(
             bar_p_ready = T.alloc_barrier(arrive_count=consumer0_threads)
             bar_final = T.alloc_barrier(arrive_count=consumer0_threads)
             bar_final_free = T.alloc_barrier(arrive_count=consumer1_threads)
+            bar_producer_protect = T.alloc_barrier(arrive_count=producer_threads)
 
             q_robust_desc = T.make_robust_desc(
                 T.address_of(q[0, 0, 0]),
@@ -306,13 +308,6 @@ def sparse_attention_fwd_kernel_model1(
                                 acc_s[h_i, bi_i] * sm_scale - m_i[h_i] * sm_scale
                             )
 
-                        T.reduce_sum(acc_s, sumexp_i, dim=1)
-                        for h_i in T.Parallel(heads_per_block):
-                            sumexp[h_i] = sumexp[h_i] * alpha_local[h_i] + sumexp_i[h_i]
-                        for h_i, d_i in T.Parallel(heads_per_block, dim_qk // 4):
-                            acc_o_l_0[h_i, d_i] *= alpha_local[h_i]
-                            acc_o_l_1[h_i, d_i] *= alpha_local[h_i]
-
                         T.copy(alpha_local, alpha_shared)
                         T.copy(acc_s, acc_s_cast)
                         for i, t in T.Parallel(heads_per_block, 8):
@@ -321,7 +316,8 @@ def sparse_attention_fwd_kernel_model1(
                                 scores_shared[i, base + l] = acc_s_cast[i, l * 8 + t]
 
                         T.lma_wait()
-                        T.barrier_arrive(bar_p_ready)
+                        for h_i, d_i in T.Parallel(heads_per_block, dim_qk // 4):
+                            acc_o_l_0[h_i, d_i] *= alpha_local[h_i]
 
                         T.annotate_layout(
                             {
@@ -354,6 +350,12 @@ def sparse_attention_fwd_kernel_model1(
                             wg_wait=-1,
                         )
                         T.warpgroup_commit_batch()
+                        T.barrier_arrive(bar_p_ready)
+                        for h_i, d_i in T.Parallel(heads_per_block, dim_qk // 4):
+                            acc_o_l_1[h_i, d_i] *= alpha_local[h_i]
+                        T.reduce_sum(acc_s, sumexp_i, dim=1)
+                        for h_i in T.Parallel(heads_per_block):
+                            sumexp[h_i] = sumexp[h_i] * alpha_local[h_i] + sumexp_i[h_i]
 
                         T.annotate_layout(
                             {
@@ -441,6 +443,7 @@ def sparse_attention_fwd_kernel_model1(
                         [heads_per_block, dim_qk // 4], accum_dtype
                     )
                     kv_reg_r = T.alloc_local([64], dtype)
+                    alpha_r = T.alloc_fragment([heads_per_block], accum_dtype)
                     sink_scale_r = T.alloc_fragment([heads_per_block], accum_dtype)
                     T.fill(acc_o_r_0, 0)
                     T.fill(acc_o_r_1, 0)
@@ -484,13 +487,16 @@ def sparse_attention_fwd_kernel_model1(
                                     ] = kv_reg_r[r * 32 + u * 8 + v]
 
                         T.lma_wait()
+                        T.sched_boundary()
                         T.barrier_arrive(bar_vr0_ready)
                         T.barrier_wait(bar_vr0_ready, phase_count[0] & 1)
 
                         T.barrier_wait(bar_p_ready, phase_count[0] & 1)
+                        for h_i in T.Parallel(heads_per_block):
+                            alpha_r[h_i] = alpha_shared[h_i]
                         for h_i, d_i in T.Parallel(heads_per_block, dim_qk // 4):
-                            acc_o_r_0[h_i, d_i] *= alpha_shared[h_i]
-                            acc_o_r_1[h_i, d_i] *= alpha_shared[h_i]
+                            acc_o_r_0[h_i, d_i] *= alpha_r[h_i]
+                        T.sched_boundary()
 
                         T.gemm(
                             scores_shared,
@@ -500,6 +506,9 @@ def sparse_attention_fwd_kernel_model1(
                             wg_wait=-1,
                         )
                         T.wait_wgmma(0)
+                        T.sched_boundary()
+                        for h_i, d_i in T.Parallel(heads_per_block, dim_qk // 4):
+                            acc_o_r_1[h_i, d_i] *= alpha_r[h_i]
 
                         T.barrier_wait(bar_vl1_free, phase_count[0] & 1)
                         T.annotate_layout(
@@ -589,24 +598,24 @@ def sparse_attention_fwd_kernel_model1(
                     else:
                         topk_len_local[0] = topk
 
-                    for i_i in range(dynamic_total_blocks):
-                        orig_block_index = i_i
-                        for r in T.unroll(4):
-                            token_pos = (
-                                orig_block_index * block_i
-                                + ((r * 16 + producer_ldg_ty) % 8) * (block_i // 8)
-                                + (r * 16 + producer_ldg_ty) // 8
-                            )
+                    if dynamic_total_blocks > 0:
+                        T.barrier_arrive(bar_producer_protect)
+                        for r in T.unroll(4, explicit=True):
+                            token_pos = ((r * 16 + producer_ldg_ty) % 8) * (
+                                block_i // 8
+                            ) + (r * 16 + producer_ldg_ty) // 8
                             kperm_indices_local[r] = indices[s_i, g_i, token_pos]
+
+                        for r in T.unroll(4, explicit=True):
+                            token_pos = ((r * 16 + producer_ldg_ty) % 8) * (
+                                block_i // 8
+                            ) + (r * 16 + producer_ldg_ty) // 8
                             kperm_mask_local[r] = (
-                                kperm_indices_local[r] >= 0
-                                and kperm_indices_local[r] < seq_len_kv
-                                and token_pos < topk_len_local[0]
-                            )
+                                T.Cast("uint32", kperm_indices_local[r])
+                                < T.Cast("uint32", seq_len_kv)
+                            ) and (token_pos < topk_len_local[0])
                             kperm_indices_local[r] = T.if_then_else(
-                                kperm_mask_local[r],
-                                kperm_indices_local[r],
-                                0,
+                                kperm_mask_local[r], kperm_indices_local[r], 0
                             )
 
                         T.barrier_wait(bar_kv0_free, (phase_count[0] & 1) ^ 1)
@@ -638,15 +647,13 @@ def sparse_attention_fwd_kernel_model1(
                                         force_async_copy=True,
                                         src_robust_desc=kv_robust_desc,
                                     )
+                        T.ldlms_crossbb_commit_0()
                         for r in T.unroll(4):
                             is_kv_valid[
                                 ((r * 16 + producer_ldg_ty) % 8) * (block_i // 8)
                                 + (r * 16 + producer_ldg_ty) // 8
                             ] = kperm_mask_local[r]
-                        T.ptx_commit_group()
-                        T.ptx_wait_group(0)
                         T.lma_wait()
-                        T.barrier_arrive(bar_kv0_ready)
 
                         T.barrier_wait(bar_kv1_free, (phase_count[0] & 1) ^ 1)
                         T.annotate_layout(
@@ -680,10 +687,95 @@ def sparse_attention_fwd_kernel_model1(
                                         force_async_copy=True,
                                         src_robust_desc=kv_robust_desc,
                                     )
-                        T.ptx_commit_group()
-                        T.ptx_wait_group(0)
+                        T.ldlms_crossbb_commit_1()
+
+                        for i_i in T.serial(
+                            1,
+                            dynamic_total_blocks if has_topk_length else topk_blocks,
+                        ):
+                            T.ldlms_crossbb_wait_0()
+                            T.barrier_arrive(bar_kv0_ready)
+
+                            T.ldlms_crossbb_wait_1()
+                            T.barrier_arrive(bar_kv1_ready)
+                            T.barrier_wait(bar_producer_protect, phase_count[0] & 1)
+                            phase_count[0] = phase_count[0] ^ 1
+                            T.barrier_arrive(bar_producer_protect)
+
+                            for r in T.unroll(4, explicit=True):
+                                token_pos = (
+                                    i_i * block_i
+                                    + ((r * 16 + producer_ldg_ty) % 8) * (block_i // 8)
+                                    + (r * 16 + producer_ldg_ty) // 8
+                                )
+                                kperm_indices_local[r] = indices[s_i, g_i, token_pos]
+
+                            for r in T.unroll(4, explicit=True):
+                                token_pos = (
+                                    i_i * block_i
+                                    + ((r * 16 + producer_ldg_ty) % 8) * (block_i // 8)
+                                    + (r * 16 + producer_ldg_ty) // 8
+                                )
+                                kperm_mask_local[r] = (
+                                    T.Cast("uint32", kperm_indices_local[r])
+                                    < T.Cast("uint32", seq_len_kv)
+                                ) and (token_pos < topk_len_local[0])
+                                kperm_indices_local[r] = T.if_then_else(
+                                    kperm_mask_local[r], kperm_indices_local[r], 0
+                                )
+
+                            T.barrier_wait(bar_kv0_free, (phase_count[0] & 1) ^ 1)
+                            for r in T.unroll(4):
+                                for u in T.unroll(4):
+                                    for v in T.vectorized(8):
+                                        T.copy(
+                                            kv[
+                                                kperm_indices_local[r],
+                                                g_i,
+                                                64 * u + producer_ldg_tx * 8 + v,
+                                            ],
+                                            kv_shared_l[
+                                                r * 16 + producer_ldg_ty,
+                                                64 * u + producer_ldg_tx * 8 + v,
+                                            ],
+                                            force_async_copy=True,
+                                            src_robust_desc=kv_robust_desc,
+                                        )
+                            T.ldlms_crossbb_commit_0()
+                            for r in T.unroll(4):
+                                is_kv_valid[
+                                    ((r * 16 + producer_ldg_ty) % 8) * (block_i // 8)
+                                    + (r * 16 + producer_ldg_ty) // 8
+                                ] = kperm_mask_local[r]
+                            T.lma_wait()
+
+                            T.barrier_wait(bar_kv1_free, (phase_count[0] & 1) ^ 1)
+                            for r in T.unroll(4):
+                                for u in T.unroll(4):
+                                    for v in T.vectorized(8):
+                                        T.copy(
+                                            kv[
+                                                kperm_indices_local[r],
+                                                g_i,
+                                                dim_qk // 2
+                                                + 64 * u
+                                                + producer_ldg_tx * 8
+                                                + v,
+                                            ],
+                                            kv_shared_r[
+                                                r * 16 + producer_ldg_ty,
+                                                64 * u + producer_ldg_tx * 8 + v,
+                                            ],
+                                            force_async_copy=True,
+                                            src_robust_desc=kv_robust_desc,
+                                        )
+                            T.ldlms_crossbb_commit_1()
+
+                        T.ldlms_crossbb_wait_0()
+                        T.barrier_arrive(bar_kv0_ready)
+                        T.ldlms_crossbb_wait_1()
                         T.barrier_arrive(bar_kv1_ready)
-                        T.sync_threads(1, 128)
+                        T.barrier_wait(bar_producer_protect, phase_count[0] & 1)
                         phase_count[0] = phase_count[0] ^ 1
                 if is_persistence:
                     logical_phase[0] = logical_phase[0] ^ 1

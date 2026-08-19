@@ -933,7 +933,15 @@ def sparse_attention_fwd_kernel(
             lse,
         )
         if support_split:
-            dsa_combine(num_splits, glse, output_partial, attn_sink, output, lse)
+            dsa_combine(
+                tile_scheduler_metadata,
+                num_splits,
+                glse,
+                output_partial,
+                attn_sink,
+                output,
+                lse,
+            )
 
     if support_split:
         glse_type = T.Tensor([batch + num_mp_parts, seq_len, num_heads], accum_dtype)

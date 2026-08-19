@@ -32,6 +32,15 @@ metadata, and MLA-related :doc:`attention <api/attention>` paths.
 - ``mate.get_mla_metadata``
 - ``mate.flash_mla_with_kvcache``
 
+Sparse MLA
+----------
+
+Native :doc:`sparse MLA <api/sparse_mla>` entrypoints for fused RoPE FP8
+quantization, reusable decode scheduler metadata, and FP8 sparse decode.
+
+- ``mate.sparse_mla_interface.mla_rope_quantize_fp8``
+- ``mate.sparse_mla_interface.sparse_mla_fp8_decode``
+
 SageAttention
 -------------
 

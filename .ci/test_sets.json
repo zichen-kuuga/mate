@@ -330,7 +330,16 @@
     },
     {
       "id": "sparse-mla",
-      "patterns": ["mate/sparse_mla/**", "mate/testing/sparse_mla.py"],
+      "patterns": [
+        "mate/sparse_mla/**",
+        "mate/sparse_mla_interface.py",
+        "mate/testing/sparse_mla.py"
+      ],
+      "test_sets": ["sparse_mla"]
+    },
+    {
+      "id": "flashinfer-wrapper",
+      "patterns": ["wrappers/FlashInfer/**"],
       "test_sets": ["sparse_mla"]
     },
     {
@@ -438,6 +447,7 @@
     {
       "id": "benchmarks-mla-msa",
       "patterns": [
+        "benchmarks/bench_mla_rope_quantize_fp8.py",
         "benchmarks/bench_mla_decode.py",
         "benchmarks/bench_sparse_mla.py",
         "benchmarks/bench_msa_fwd.py"
@@ -580,7 +590,7 @@
     },
     {
       "id": "test-sparse-mla",
-      "patterns": ["tests/test_sparse_mla.py"],
+      "patterns": ["tests/test_sparse_mla.py", "tests/test_sparse_mla_fp8.py"],
       "test_sets": ["sparse_mla"]
     }
   ]

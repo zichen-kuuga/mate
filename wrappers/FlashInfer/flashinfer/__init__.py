@@ -1,7 +1,9 @@
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
+from . import decode as decode
 from . import gemm as gemm
+from . import rope as rope
 from .gemm import bmm_bf16 as bmm_bf16
 from .gemm import bmm_fp8 as bmm_fp8
 
@@ -36,4 +38,12 @@ def _load_version() -> str:
 
 __version__ = _load_version()
 
-__all__ = ["__git_version__", "__version__", "bmm_bf16", "bmm_fp8", "gemm"]
+__all__ = [
+    "__git_version__",
+    "__version__",
+    "bmm_bf16",
+    "bmm_fp8",
+    "decode",
+    "gemm",
+    "rope",
+]

@@ -72,6 +72,7 @@ comprehensive logging, and environment inspection tools.
 
    Python APIs <api_reference>
    Attention <api/attention>
+   Sparse MLA <api/sparse_mla>
    GEMM <api/gemm>
    Mega MoE <api/mega_moe>
    HyperConnection <api/hyperconnection>
