@@ -55,10 +55,8 @@ def main() -> None:
     kv_cache = kv_fp8.view(1, 1, tokens, 576)
     block_tables = torch.arange(topk, device="musa", dtype=torch.int32).view(1, 1, topk)
     seq_lens = torch.tensor([topk], device="musa", dtype=torch.int32)
-    # The FlashInfer workspace is retained by the decode API as a compatibility
-    # placeholder. Prepare explicit metadata once while seq_lens and top-k stay
-    # unchanged.
-    workspace = torch.empty(8 << 20, device="musa", dtype=torch.uint8)
+    # workspace_buffer is retained only for FlashInfer call compatibility.
+    # Prepare explicit metadata once while seq_lens and top-k stay unchanged.
     metadata = flashinfer.decode.get_batch_decode_metadata_mla(
         query=query,
         seq_lens=seq_lens,
@@ -70,7 +68,7 @@ def main() -> None:
     out, lse = flashinfer.decode.trtllm_batch_decode_with_kv_cache_mla(
         query=query,
         kv_cache=kv_cache,
-        workspace_buffer=workspace,
+        workspace_buffer=None,
         qk_nope_head_dim=128,
         kv_lora_rank=512,
         qk_rope_head_dim=64,
