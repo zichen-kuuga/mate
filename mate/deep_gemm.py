@@ -548,7 +548,8 @@ def fp8_mqa_logits(
         FP8 query tensor with shape ``(seq_len, heads, head_dim)`` and dtype
         ``torch.float8_e4m3fn``.
     kv : tuple[torch.Tensor, torch.Tensor]
-        A tuple ``(kv_fp8, kv_scale)``:
+        A tuple ``(kv_fp8, kv_scale)`` containing:
+
         - ``kv_fp8``: FP8 KV tensor with shape ``(seq_len_kv, head_dim)`` and dtype
           ``torch.float8_e4m3fn``. (MQA uses a single KV head.)
         - ``kv_scale``: FP32 scale tensor with shape ``(seq_len_kv,)`` and dtype
@@ -571,10 +572,10 @@ def fp8_mqa_logits(
     Returns
     -------
     torch.Tensor
-        FP32 logits tensor with shape:
+        FP32 logits tensor with dtype ``torch.float32`` and shape:
+
         - ``(seq_len, seq_len_kv)`` if ``max_seqlen_k == 0``
         - ``(seq_len, max_seqlen_k)`` if ``max_seqlen_k > 0``
-        and dtype ``torch.float32``.
     """
     kv_fp8, kv_scale = kv
     if max_seqlen_k > 0 and clean_logits:

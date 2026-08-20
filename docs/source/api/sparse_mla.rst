@@ -3,9 +3,10 @@
 Sparse MLA
 ==========
 
-Use the FlashMLA or FlashInfer compatibility wrapper when it matches the
-framework integration surface. The native APIs below expose MATE's fused MLA
-RoPE quantization and FP8 sparse decode path directly.
+Use the :doc:`FlashInfer wrapper <../wrappers/flashinfer_wrapper>` when your
+framework expects the ``flashinfer.rope`` and ``flashinfer.decode`` package
+surface. The native APIs below expose MATE's fused MLA RoPE quantization and
+FP8 sparse decode path directly.
 
 RoPE and FP8 quantization
 -------------------------

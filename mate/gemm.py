@@ -277,7 +277,9 @@ def masked_moe_gemm_16bit(
     enable_overlap : Optional[bool]
         Whether to enable Single-Batch Overlap (SBO). Default is False.
     signal : Optional[Tensor]
-        Signal tensor with shape ``(num_expert * ceil_div(max_m, 64))``for SBO. Required if enable_overlap is True. If None, a new tensor will be created if needed.
+        Signal tensor with shape ``(num_expert * ceil_div(max_m, 64))`` for
+        SBO. Required if enable_overlap is True. If None, a new tensor will be
+        created if needed.
 
     Returns
     -------
