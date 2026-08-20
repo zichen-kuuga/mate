@@ -148,7 +148,7 @@ def _bench_event_us(fn: Callable[[], object], repeat: int) -> float:
     # Event timing keeps launch overhead visible for wrapper e2e numbers without
     # relying on tilelang.profiler.do_bench, which can be unstable on large cases.
     repeat = max(3, repeat)
-    for _ in range(max(2, repeat // 4)):
+    for _ in range(max(3, repeat // 4)):
         fn()
     _sync()
 
@@ -174,7 +174,7 @@ def _bench_graph_us(
     num_iters_within_graph = max(1, num_iters_within_graph)
 
     captured_outputs = []
-    for _ in range(2):
+    for _ in range(3):
         captured_outputs.append(fn())
     _sync()
 
@@ -184,7 +184,7 @@ def _bench_graph_us(
             captured_outputs.append(fn())
     _sync()
 
-    for _ in range(2):
+    for _ in range(3):
         graph.replay()
     _sync()
 
@@ -829,16 +829,14 @@ def _make_native_fp8_decode_inputs(case: DecodeCase, use_graph: bool):
         case.seq_len_kv,
         device,
     ).view(case.batch_size, case.seq_len_q, case.topk)
-    topk_length = None
+    # The native FP8 API requires seq_lens metadata even when every row uses
+    # the full sparse topk.  Default cases perturb selected rows; full-topk
+    # cases keep every entry equal to topk.
+    topk_length = torch.full(
+        (case.batch_size,), case.topk, dtype=torch.int32, device=device
+    )
     if case.topk_length:
-        topk_length = torch.full(
-            (case.batch_size,), case.topk, dtype=torch.int32, device=device
-        )
         topk_length[::5] = max(1, case.topk // 2)
-    elif use_graph:
-        topk_length = torch.full(
-            (case.batch_size,), case.topk, dtype=torch.int32, device=device
-        )
     out = torch.empty(
         (case.batch_size, case.seq_len_q, case.num_heads, DV),
         dtype=torch.bfloat16,
@@ -1287,6 +1285,7 @@ def _run_decode_case(
     run_kernel_path()
     _sync()
     e2e_us = _bench_event_us(run_with_new_metadata, repeat)
+    reused_metadata_us = _bench_event_us(run_kernel_path, repeat)
     run_graph = None
     if use_graph and case.d_qk == 512:
         run_graph = _make_model1_decode_graph_runner(
@@ -1325,6 +1324,7 @@ def _run_decode_case(
     )
     print(
         f"decode  {case.name}: e2e={e2e_us:.1f} us, "
+        f"e2e(reused-metadata)={reused_metadata_us:.1f} us, "
         f"{_kernel_path_name(used_graph)}={kernel_path_us:.1f} us, "
         f"impl_kernel_us={impl_kernel_us:.1f} us, "
         f"{_format_perf(stats, e2e_us, kernel_path_us, impl_kernel_us)}"
@@ -1359,6 +1359,7 @@ def _custom_prefill_cases(
     skv: int,
     topks: Iterable[int],
     full_topk: bool,
+    attn_sink: bool,
 ) -> Iterable[PrefillCase]:
     for sq in sqs:
         for topk in topks:
@@ -1370,47 +1371,60 @@ def _custom_prefill_cases(
                 skv,
                 topk,
                 topk_length=not full_topk,
+                attn_sink=attn_sink,
             )
 
 
-def _decode_cases(quick: bool) -> Iterable[DecodeCase]:
-    batches = [128]
-    topks = [512] if quick else [2048, 512]
+def _decode_cases(
+    quick: bool,
+    *,
+    batches: Iterable[int] | None = None,
+    heads: Iterable[int] | None = None,
+    topks: Iterable[int] | None = None,
+    full_topk: bool = False,
+) -> Iterable[DecodeCase]:
+    batches = list(batches) if batches is not None else [128]
+    heads = list(heads) if heads is not None else [64]
+    topks = list(topks) if topks is not None else ([512] if quick else [2048, 512])
     for bsz in batches:
-        for topk in topks:
-            yield DecodeCase(
-                f"b{bsz}_d512_heads64_topk{topk}",
-                512,
-                64,
-                bsz,
-                1,
-                8192,
-                topk,
-                64,
-            )
-            yield DecodeCase(
-                f"b{bsz}_d576_heads64_topk{topk}",
-                576,
-                64,
-                bsz,
-                1,
-                8192,
-                topk,
-                64,
-                attn_sink=False,
-            )
-            yield DecodeCase(
-                f"b{bsz}_d576_native_fp8_heads64_topk{topk}",
-                576,
-                64,
-                bsz,
-                1,
-                8192,
-                topk,
-                64,
-                attn_sink=False,
-                native_fp8=True,
-            )
+        for num_heads in heads:
+            for topk in topks:
+                yield DecodeCase(
+                    f"b{bsz}_d512_heads{num_heads}_topk{topk}",
+                    512,
+                    num_heads,
+                    bsz,
+                    1,
+                    8192,
+                    topk,
+                    64,
+                    topk_length=not full_topk,
+                )
+                yield DecodeCase(
+                    f"b{bsz}_d576_heads{num_heads}_topk{topk}",
+                    576,
+                    num_heads,
+                    bsz,
+                    1,
+                    8192,
+                    topk,
+                    64,
+                    topk_length=not full_topk,
+                    attn_sink=False,
+                )
+                yield DecodeCase(
+                    f"b{bsz}_d576_native_fp8_heads{num_heads}_topk{topk}",
+                    576,
+                    num_heads,
+                    bsz,
+                    1,
+                    8192,
+                    topk,
+                    64,
+                    topk_length=not full_topk,
+                    attn_sink=False,
+                    native_fp8=True,
+                )
 
 
 def main() -> None:
@@ -1461,6 +1475,11 @@ def main() -> None:
         help="Use full topk length for every prefill row instead of the default variable-length perturbation",
     )
     parser.add_argument(
+        "--prefill-attn-sink",
+        action="store_true",
+        help="Enable attention sink for custom prefill cases",
+    )
+    parser.add_argument(
         "--no-graph",
         action="store_true",
         help="Disable graph replay for kernel-path timing",
@@ -1473,6 +1492,29 @@ def main() -> None:
             "Filter decode cases by input layout; v32-compare runs the 656-byte "
             "cache and native FP8 V3.2 paths"
         ),
+    )
+    parser.add_argument(
+        "--decode-batches",
+        type=_parse_int_list,
+        default=None,
+        help="Comma-separated decode batch sizes; default: 128",
+    )
+    parser.add_argument(
+        "--decode-heads",
+        type=_parse_int_list,
+        default=None,
+        help="Comma-separated decode head counts; default: 64",
+    )
+    parser.add_argument(
+        "--decode-topks",
+        type=_parse_int_list,
+        default=None,
+        help="Comma-separated decode topk values; default: 2048,512",
+    )
+    parser.add_argument(
+        "--decode-full-topk",
+        action="store_true",
+        help="Use the full decode topk for every batch row",
     )
     parser.add_argument(
         "--graph-iters",
@@ -1521,6 +1563,7 @@ def main() -> None:
                 skv=args.prefill_skv,
                 topks=args.prefill_topks or [512, 2048],
                 full_topk=args.prefill_full_topk,
+                attn_sink=args.prefill_attn_sink,
             )
         else:
             prefill_cases = _prefill_cases(args.quick)
@@ -1546,7 +1589,13 @@ def main() -> None:
                 args.graph_iters,
             )
     if args.mode in ("decode", "both"):
-        for decode_case in _decode_cases(args.quick):
+        for decode_case in _decode_cases(
+            args.quick,
+            batches=args.decode_batches,
+            heads=args.decode_heads,
+            topks=args.decode_topks,
+            full_topk=args.decode_full_topk,
+        ):
             if args.decode_layout == "quantized-cache" and decode_case.native_fp8:
                 continue
             if args.decode_layout == "native-fp8" and not decode_case.native_fp8:

@@ -30,7 +30,6 @@ def sparse_attention_fwd_kernel(
     num_heads,
     dim,
     tail_dim,
-    topk,
     *,
     kv_group=1,
     block_h=64,
@@ -38,6 +37,7 @@ def sparse_attention_fwd_kernel(
     threads=640,
     max_num_splits=1,
     launch_combine_by_scheduler=False,
+    preload_all_indices=False,
 ):
     assert dim == tilelang.math.next_power_of_2(dim), (
         f"haven't check padding correctness yet, dim={dim}"
@@ -45,11 +45,7 @@ def sparse_attention_fwd_kernel(
     assert tail_dim == tilelang.math.next_power_of_2(tail_dim), (
         f"haven't check padding correctness yet, dim={tail_dim}"
     )
-    assert topk % block_i == 0, (
-        "otherwise will load some index=0 thus causing wrong kv to be loaded"
-    )
-    # 2048 INT32 entries keep total shared storage below the 160 KiB limit.
-    preload_all_indices = topk <= 2048
+    topk = T.dynamic("topk")
     softmax_log2e = 1.44269504
     # Match the fixed-product ASM C1 schedule: keep independent 48-register
     # semantic images for V-L and V-R, and hide the first two V-R conversion
@@ -92,7 +88,6 @@ def sparse_attention_fwd_kernel(
         out_width=v_tile_width,
         num_heads=num_heads,
         accum_dtype=accum_dtype,
-        sm_scale=softmax_log2e,
         has_attn_sink=False,
         use_strict_valid=True,
         add_denominator_epsilon=True,
@@ -245,10 +240,10 @@ def sparse_attention_fwd_kernel(
             alpha_shared = T.alloc_shared([heads_per_block], accum_dtype)
             is_kv_valid = T.alloc_shared([block_i], "bool")
             preloaded_indices = T.alloc_shared(
-                [topk if preload_all_indices else 1], indices_dtype
+                [2048 if preload_all_indices else 1], indices_dtype
             )
             preloaded_index_mask = T.alloc_shared(
-                [topk if preload_all_indices else 1], "bool"
+                [2048 if preload_all_indices else 1], "bool"
             )
             bar_kv_mask_ready = T.alloc_barrier(arrive_count=128)
             bar_kv_mask_free = T.alloc_barrier(arrive_count=256)
@@ -587,6 +582,7 @@ def sparse_attention_fwd_kernel(
                         num_splits,
                         unused_attn_sink,
                         bar_final,
+                        softmax_log2e,
                     )
                 elif tid >= 256 and tid < 512:
                     acc_o_r_0 = T.alloc_fragment(
@@ -1182,6 +1178,7 @@ def sparse_mla_fp8_decode_interface(
     tail_dim = dim_plus_tail_dim - dim
     _, _, _, topk = indices.shape
     assert indices.shape == (b, seq_len, kv_group, topk)
+    assert topk % 64 == 0, "topk must be a multiple of 64"
     assert seq_lens.shape == (b,)
     if max_num_splits is None:
         max_num_splits = select_sparse_mla_fp8_max_num_splits(
@@ -1233,11 +1230,11 @@ def sparse_mla_fp8_decode_interface(
         heads,
         dim,
         tail_dim,
-        topk,
         kv_group=kv_group,
         threads=threads,
-        max_num_splits=max_num_splits,
+        max_num_splits=1 if max_num_splits == 1 else 64,
         launch_combine_by_scheduler=b > 2 * num_scheduler_ctas,
+        preload_all_indices=topk <= 2048,
     )
     if verbose:
         kernel.show_source()

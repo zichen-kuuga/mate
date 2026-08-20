@@ -301,7 +301,6 @@ def make_scheduled_decode_online_softmax(
     block_i,
     out_width,
     accum_dtype,
-    sm_scale,
     defer_pv1_maintenance=False,
 ):
     """Build the shared QK -> online softmax -> score staging macro."""
@@ -321,6 +320,7 @@ def make_scheduled_decode_online_softmax(
         alpha_shared,
         acc_o_l_0,
         acc_o_l_1,
+        sm_scale,
     ):
         T.copy(m_i, m_i_prev)
         T.reduce_max(acc_s, m_i, dim=1, clear=False)
@@ -442,7 +442,6 @@ def make_scheduled_decode_finalize_left(
     out_width,
     num_heads,
     accum_dtype,
-    sm_scale,
     has_attn_sink,
     use_strict_valid,
     add_denominator_epsilon,
@@ -482,6 +481,7 @@ def make_scheduled_decode_finalize_left(
         num_splits,
         attn_sink,
         bar_final,
+        sm_scale,
     ):
         for h_i in T.Parallel(h_per_block):
             if use_strict_valid:

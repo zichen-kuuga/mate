@@ -2,10 +2,17 @@
 
 ## 结论
 
-- 当前产品 `B128,Q1,H64,KV8192` 的 impl latency 为 top-k2048
-  `209.4 us`、top-k512 `77.1 us`，均优于旧 feature 记录。
+- 2026-08-20 当前产品已覆盖与 V4/ASM decode 对齐的完整
+  `B56,Q1,KV8192,page64`、H64/H128、full TOPK
+  128/512/1024/2048/4096 矩阵；10/10 cells 的 impl process span
+  最大为 `4.68%`。
+- H64 的 impl 为 `21.6/35.2/52.8/88.3/158.9 us`，H128 为
+  `31.3/56.6/91.4/166.3/301.8 us`，顺序对应上述五个 TOPK。
 - 576 B FP8 cache 相比 V3.2 的 656 B cache 减少 `12.2%` KV 字节；两者
-  ABI 不同，不能直接拼接性能百分比。
+  ABI 不同。FP8 在长 mainloop cells 相对 V3.2 impl 快约
+  `18.4%--29.1%`；短 H64/K128 受固定开销影响，仅快 `3.6%`。
+- wrapper auto/reuse/path event 有单慢进程漂移，完整 span 原样列出；验收以
+  稳定的 device-body impl 为准，不用 impl 冒充 wrapper latency。
 - 已保留的主要调度收益包括 stable ordering、PV boundary、Consumer0
   row release、finite-sentinel pre-only mask 和 Q-before-index-wait。
 - 当前 steady-state 主要差距在 V stage/publish、rowmax、softmax/rowsum
@@ -23,7 +30,56 @@ FLOPs = 2 * B * H * TOPK * (D_QK + D_V)
 固定开销对 top-k512 影响更大；top-k2048 更适合观察 mainloop slope。
 实际带宽还受索引有效率、metadata、输出和 LSE 写回影响。
 
-## 当前产品实测
+## 2026-08-20 当前产品完整矩阵
+
+环境：物理 GPU7（MTT S5000，56 MP）、MTCC 5.3.0、Torch
+`2.9.1.post1+musa5.2.0`、TileLang `0.1.12+musa.2.gitefdd349c`。
+Shape 为 `B56,Q1,D_QK576,D_V512,KV8192,page64`，full TOPK、无 sink；
+每 cell 运行 3 个独立进程，每进程 warmup 后 repeat20。表中每项为
+`三进程中位数 / process span`，单位 us。`auto` 包含 metadata 创建，
+`reuse` 复用 metadata，`path` 是非 graph reused-metadata event，`impl` 只
+统计 Sparse MLA split/combine device kernels。
+
+| H | TOPK | Auto E2E | Reused E2E | Path | Impl |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | 128 | 270.8 / 8.40% | 202.4 / 6.35% | 216.5 / 7.41% | 21.6 / 0.47% |
+| 64 | 512 | 288.7 / 6.74% | 213.9 / 3.03% | 213.8 / 1.47% | 35.2 / 0.28% |
+| 64 | 1024 | 284.4 / 3.37% | 211.1 / 5.00% | 211.1 / 6.18% | 52.8 / 3.80% |
+| 64 | 2048 | 290.7 / 7.62% | 207.5 / 7.55% | 217.4 / 3.79% | 88.3 / 3.51% |
+| 64 | 4096 | 293.9 / 1.40% | 228.8 / 14.66% | 236.5 / 7.97% | 158.9 / 4.68% |
+| 128 | 128 | 287.1 / 73.82% | 219.0 / 65.97% | 218.2 / 74.37% | 31.3 / 0.32% |
+| 128 | 512 | 291.8 / 67.54% | 217.5 / 68.41% | 215.9 / 14.88% | 56.6 / 3.02% |
+| 128 | 1024 | 285.9 / 6.90% | 213.6 / 5.10% | 221.4 / 10.46% | 91.4 / 2.87% |
+| 128 | 2048 | 290.5 / 2.03% | 246.1 / 27.01% | 229.7 / 70.46% | 166.3 / 0.84% |
+| 128 | 4096 | 349.7 / 0.11% | 307.0 / 1.01% | 310.6 / 0.35% | 301.8 / 0.53% |
+
+impl 随 TOPK 单调增长且全部通过 5% span gate。event 列中 H128 的明显
+慢进程没有出现在对应 impl 中，因此保留为 wrapper/event 稳定性限制，不判定
+为 device-body kernel collapse。
+
+### 与同 shape V4/V3.2 产品矩阵的方向对比
+
+下表将上述 FP8 impl 与 `sparse_mla_decode.md` 的 2026-08-19 同 shape
+current-product impl 并列。环境和 shape 对齐，但不是同进程交替 A/B，因此
+百分比只表示产品方向差距。
+
+| H | TOPK | FP8 / V4 latency | FP8 vs V4 | FP8 / V3.2 latency | FP8 vs V3.2 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | 128 | 1.207x | -20.7% | 0.964x | +3.6% |
+| 64 | 512 | 0.967x | +3.3% | 0.878x | +12.2% |
+| 64 | 1024 | 0.936x | +6.4% | 0.816x | +18.4% |
+| 64 | 2048 | 0.870x | +13.0% | 0.761x | +23.9% |
+| 64 | 4096 | 0.837x | +16.3% | 0.727x | +27.3% |
+| 128 | 128 | 0.997x | +0.3% | 0.929x | +7.1% |
+| 128 | 512 | 0.897x | +10.3% | 0.805x | +19.5% |
+| 128 | 1024 | 0.858x | +14.2% | 0.756x | +24.4% |
+| 128 | 2048 | 0.862x | +13.8% | 0.758x | +24.2% |
+| 128 | 4096 | 0.822x | +17.8% | 0.709x | +29.1% |
+
+`FP8 vs` 正值表示 FP8 更快，负值表示更慢。短 H64/K128 的 21.6 us
+主要受固定调度开销影响；TOPK 增大后 576 B record 的带宽优势逐步显现。
+
+## 历史产品实测（此前记录）
 
 环境：GPU3，MUSA `mp_31`，Torch `2.9.1.post1+musa5.2.0`，TileLang
 `0.1.12+musa.2.gitefdd349c`。Shape 为

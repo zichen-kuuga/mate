@@ -58,7 +58,6 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
     *,
     has_extra=False,
     kv_group=1,
-    sm_scale=None,
     block_m=64,
     block_i=64,
     threads=0,
@@ -69,8 +68,6 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
     has_attn_sink=False,
     has_topk_length=False,
     has_extra_topk_length=False,
-    page_block_size=64,
-    extra_page_block_size=None,
     support_split=True,
     use_int64_cosize=False,
     use_8byte_kv_loads=False,
@@ -78,18 +75,14 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
     assert dim == tilelang.math.next_power_of_2(dim), (
         f"haven't check padding correctness yet, dim={dim}"
     )
-    if sm_scale is None:
-        sm_scale = (1.0 / dim) ** 0.5 * 1.44269504
-    else:
-        sm_scale = sm_scale * 1.44269504
     assert has_extra or not has_extra_topk_length, (
         "has_extra_topk_length requires has_extra"
     )
-    if has_extra:
-        assert extra_page_block_size is not None
     topk = T.dynamic("topk")
+    page_block_size = T.dynamic("page_block_size")
     if has_extra:
         extra_topk = T.dynamic("extra_topk")
+        extra_page_block_size = T.dynamic("extra_page_block_size")
     batch = T.dynamic("batch")
     seq_len = T.dynamic("seq_len")
     dim_bytes = 584
@@ -275,21 +268,19 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
         max_lse_init=-(2**30),
     )
 
-    deferred_producer = not has_extra and block_m == 64
+    pipelined_producer = not has_extra and block_m == 64
     update_online_softmax = make_scheduled_decode_online_softmax(
         h_per_block=heads_per_block,
         block_i=block_i,
         out_width=128,
         accum_dtype=accum_dtype,
-        sm_scale=sm_scale,
-        defer_pv1_maintenance=deferred_producer,
+        defer_pv1_maintenance=pipelined_producer,
     )
     finalize_left = make_scheduled_decode_finalize_left(
         h_per_block=heads_per_block,
         out_width=128,
         num_heads=num_heads,
         accum_dtype=accum_dtype,
-        sm_scale=sm_scale,
         has_attn_sink=has_attn_sink,
         use_strict_valid=True,
         add_denominator_epsilon=False,
@@ -408,7 +399,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
         bar_kv1_ready,
     ):
         T.barrier_wait(bar_kv0_free, (phase & 1) ^ 1)
-        if deferred_producer:
+        if pipelined_producer:
             T.barrier_arrive(bar_indices_ready)
         for r in T.unroll(4):
             for u in T.unroll(4):
@@ -426,7 +417,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                         force_async_copy=True,
                         src_robust_desc=rope_robust_desc_arg,
                     )
-        if not deferred_producer:
+        if not pipelined_producer:
             T.lma_wait()
             T.barrier_arrive(bar_kv_mask_ready)
             T.barrier_arrive(bar_indices_ready)
@@ -446,7 +437,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 src_robust_desc=scale_robust_desc_arg,
             )
         T.ldlms_crossbb_commit_0()
-        if deferred_producer:
+        if pipelined_producer:
             if ldg_tx == 0:
                 for r in T.unroll(4):
                     row = ((r * 16 + ldg_ty) % 8) * (block_i // 8) + (
@@ -526,9 +517,11 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                         src_robust_desc=rope_robust_desc_arg,
                     )
         T.ldlms_crossbb_commit_1()
-        if deferred_producer:
+        if pipelined_producer:
             T.ldlms_crossbb_wait_0()
             T.barrier_arrive(bar_kv0_ready)
+            T.ldlms_crossbb_wait_1()
+            T.barrier_arrive(bar_kv1_ready)
         else:
             T.ldlms_crossbb_wait_1()
             T.barrier_arrive(bar_kv1_ready)
@@ -554,6 +547,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
         output_partial,
         output,
         lse,
+        sm_scale,
     ):
         # MODEL1 scheduled split main kernel. It follows the FlashMLA scheduler
         # contract: each program consumes one metadata part and either writes the
@@ -898,10 +892,11 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                             alpha_shared,
                             acc_o_l_0,
                             acc_o_l_1,
+                            sm_scale,
                         )
 
                         T.lma_wait()
-                        if deferred_producer:
+                        if pipelined_producer:
                             for h_i, d_i in T.Parallel(heads_per_block, 128):
                                 acc_o_l_0[h_i, d_i] *= alpha_local[h_i]
                         else:
@@ -926,7 +921,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                         )
                         T.warpgroup_commit_batch()
 
-                        if deferred_producer:
+                        if pipelined_producer:
                             T.barrier_arrive(bar_p_ready)
                             for h_i, d_i in T.Parallel(heads_per_block, 128):
                                 acc_o_l_1[h_i, d_i] *= alpha_local[h_i]
@@ -983,6 +978,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                         num_splits,
                         attn_sink,
                         bar_final,
+                        sm_scale,
                     )
                 elif tid < consumer0_threads:
                     kv_reg_l = T.alloc_local([consumer0_rows_per_thread * 32], dtype)
@@ -1247,7 +1243,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                             alpha_r[h_i] = alpha_shared[h_i]
                         for h_i, d_i in T.Parallel(heads_per_block, 128):
                             acc_o_r_0[h_i, d_i] *= alpha_r[h_i]
-                        if deferred_producer:
+                        if pipelined_producer:
                             T.sched_boundary()
 
                         T.gemm(
@@ -1264,16 +1260,16 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                             v_shared_1, kv_reg_r, c1_ldg_ty, c1_ldg_tx, 2
                         )
                         T.lma_wait()
-                        if not deferred_producer:
+                        if not pipelined_producer:
                             T.warpgroup_wait(0)
                         T.barrier_arrive(bar_vr1_ready)
                         T.barrier_wait(bar_vr1_ready, (phase_count[0] & 1))
 
-                        if deferred_producer:
+                        if pipelined_producer:
                             T.sched_boundary()
                         for h_i, d_i in T.Parallel(heads_per_block, 128):
                             acc_o_r_1[h_i, d_i] *= alpha_r[h_i]
-                        if deferred_producer:
+                        if pipelined_producer:
                             T.warpgroup_wait(0)
 
                         T.gemm(
@@ -1343,7 +1339,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                         allow_reannotation=True,
                         allow_buffer_region=True,
                     )
-                    if not deferred_producer and not has_extra:
+                    if not pipelined_producer and not has_extra:
                         for i_i in range(start_block_idx, end_block_idx):
                             load_indices(
                                 indices,
@@ -1547,8 +1543,6 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                                     kperm_indices_local,
                                     kperm_mask_local,
                                 )
-                                T.ldlms_crossbb_wait_1()
-                                T.barrier_arrive(bar_kv1_ready)
                                 publish_indices(
                                     ldg_ty,
                                     ldg_tx,
@@ -1584,9 +1578,6 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                                 )
                                 phase_count[0] = phase_count[0] ^ 1
 
-                            T.ldlms_crossbb_wait_1()
-                            T.barrier_arrive(bar_kv1_ready)
-
         if support_split:
             # MODEL1 scheduled combine kernel. Only batches with more than one split
             # enter this stage; unsplit batches are already written by the split kernel.
@@ -1615,6 +1606,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
         output_partial,
         output,
         lse,
+        sm_scale,
     ):
         dsa_decode_body(
             q,
@@ -1635,6 +1627,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
             output_partial,
             output,
             lse,
+            sm_scale,
         )
 
     @T.macro
@@ -1657,6 +1650,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
         output_partial,
         output,
         lse,
+        sm_scale,
     ):
         dsa_decode_body(
             q,
@@ -1677,6 +1671,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
             output_partial,
             output,
             lse,
+            sm_scale,
         )
 
     topk_length_type: Any = T.Tensor([batch], indices_dtype)
@@ -1711,6 +1706,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 output_partial: output_partial_type,
                 output: output_type,
                 lse: lse_type,
+                sm_scale: T.float32,
             ):
                 run_no_extra(
                     q,
@@ -1726,6 +1722,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                     output_partial,
                     output,
                     lse,
+                    sm_scale,
                 )
 
         elif has_topk_length:
@@ -1744,6 +1741,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 output_partial: output_partial_type,
                 output: output_type,
                 lse: lse_type,
+                sm_scale: T.float32,
             ):
                 run_no_extra(
                     q,
@@ -1759,6 +1757,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                     output_partial,
                     output,
                     lse,
+                    sm_scale,
                 )
 
         elif has_attn_sink:
@@ -1777,6 +1776,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 output_partial: output_partial_type,
                 output: output_type,
                 lse: lse_type,
+                sm_scale: T.float32,
             ):
                 run_no_extra(
                     q,
@@ -1792,6 +1792,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                     output_partial,
                     output,
                     lse,
+                    sm_scale,
                 )
 
         else:
@@ -1809,6 +1810,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 output_partial: output_partial_type,
                 output: output_type,
                 lse: lse_type,
+                sm_scale: T.float32,
             ):
                 run_no_extra(
                     q,
@@ -1824,6 +1826,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                     output_partial,
                     output,
                     lse,
+                    sm_scale,
                 )
 
     elif not has_extra:
@@ -1842,6 +1845,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 num_splits: num_splits_type,
                 output: output_type,
                 lse: lse_type,
+                sm_scale: T.float32,
             ):
                 run_no_extra(
                     q,
@@ -1857,6 +1861,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                     None,
                     output,
                     lse,
+                    sm_scale,
                 )
 
         elif has_topk_length:
@@ -1873,6 +1878,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 num_splits: num_splits_type,
                 output: output_type,
                 lse: lse_type,
+                sm_scale: T.float32,
             ):
                 run_no_extra(
                     q,
@@ -1888,6 +1894,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                     None,
                     output,
                     lse,
+                    sm_scale,
                 )
 
         elif has_attn_sink:
@@ -1904,6 +1911,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 num_splits: num_splits_type,
                 output: output_type,
                 lse: lse_type,
+                sm_scale: T.float32,
             ):
                 run_no_extra(
                     q,
@@ -1919,6 +1927,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                     None,
                     output,
                     lse,
+                    sm_scale,
                 )
 
         else:
@@ -1934,6 +1943,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 num_splits: num_splits_type,
                 output: output_type,
                 lse: lse_type,
+                sm_scale: T.float32,
             ):
                 run_no_extra(
                     q,
@@ -1949,6 +1959,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                     None,
                     output,
                     lse,
+                    sm_scale,
                 )
 
     elif support_split:
@@ -1980,6 +1991,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 output_partial: output_partial_type,
                 output: output_type,
                 lse: lse_type,
+                sm_scale: T.float32,
             ):
                 run_extra(
                     q,
@@ -2000,6 +2012,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                     output_partial,
                     output,
                     lse,
+                    sm_scale,
                 )
 
         elif has_topk_length and has_extra_topk_length:
@@ -2023,6 +2036,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 output_partial: output_partial_type,
                 output: output_type,
                 lse: lse_type,
+                sm_scale: T.float32,
             ):
                 run_extra(
                     q,
@@ -2043,6 +2057,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                     output_partial,
                     output,
                     lse,
+                    sm_scale,
                 )
 
         elif has_topk_length and has_attn_sink:
@@ -2066,6 +2081,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 output_partial: output_partial_type,
                 output: output_type,
                 lse: lse_type,
+                sm_scale: T.float32,
             ):
                 run_extra(
                     q,
@@ -2086,6 +2102,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                     output_partial,
                     output,
                     lse,
+                    sm_scale,
                 )
 
         elif has_topk_length:
@@ -2108,6 +2125,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 output_partial: output_partial_type,
                 output: output_type,
                 lse: lse_type,
+                sm_scale: T.float32,
             ):
                 run_extra(
                     q,
@@ -2128,6 +2146,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                     output_partial,
                     output,
                     lse,
+                    sm_scale,
                 )
 
         elif has_extra_topk_length and has_attn_sink:
@@ -2151,6 +2170,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 output_partial: output_partial_type,
                 output: output_type,
                 lse: lse_type,
+                sm_scale: T.float32,
             ):
                 run_extra(
                     q,
@@ -2171,6 +2191,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                     output_partial,
                     output,
                     lse,
+                    sm_scale,
                 )
 
         elif has_extra_topk_length:
@@ -2193,6 +2214,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 output_partial: output_partial_type,
                 output: output_type,
                 lse: lse_type,
+                sm_scale: T.float32,
             ):
                 run_extra(
                     q,
@@ -2213,6 +2235,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                     output_partial,
                     output,
                     lse,
+                    sm_scale,
                 )
 
         elif has_attn_sink:
@@ -2235,6 +2258,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 output_partial: output_partial_type,
                 output: output_type,
                 lse: lse_type,
+                sm_scale: T.float32,
             ):
                 run_extra(
                     q,
@@ -2255,6 +2279,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                     output_partial,
                     output,
                     lse,
+                    sm_scale,
                 )
 
         else:
@@ -2276,6 +2301,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 output_partial: output_partial_type,
                 output: output_type,
                 lse: lse_type,
+                sm_scale: T.float32,
             ):
                 run_extra(
                     q,
@@ -2296,6 +2322,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                     output_partial,
                     output,
                     lse,
+                    sm_scale,
                 )
 
     else:
@@ -2319,6 +2346,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 num_splits: num_splits_type,
                 output: output_type,
                 lse: lse_type,
+                sm_scale: T.float32,
             ):
                 run_extra(
                     q,
@@ -2339,6 +2367,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                     None,
                     output,
                     lse,
+                    sm_scale,
                 )
 
         elif has_topk_length and has_extra_topk_length:
@@ -2360,6 +2389,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 num_splits: num_splits_type,
                 output: output_type,
                 lse: lse_type,
+                sm_scale: T.float32,
             ):
                 run_extra(
                     q,
@@ -2380,6 +2410,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                     None,
                     output,
                     lse,
+                    sm_scale,
                 )
 
         elif has_topk_length and has_attn_sink:
@@ -2401,6 +2432,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 num_splits: num_splits_type,
                 output: output_type,
                 lse: lse_type,
+                sm_scale: T.float32,
             ):
                 run_extra(
                     q,
@@ -2421,6 +2453,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                     None,
                     output,
                     lse,
+                    sm_scale,
                 )
 
         elif has_topk_length:
@@ -2441,6 +2474,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 num_splits: num_splits_type,
                 output: output_type,
                 lse: lse_type,
+                sm_scale: T.float32,
             ):
                 run_extra(
                     q,
@@ -2461,6 +2495,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                     None,
                     output,
                     lse,
+                    sm_scale,
                 )
 
         elif has_extra_topk_length and has_attn_sink:
@@ -2482,6 +2517,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 num_splits: num_splits_type,
                 output: output_type,
                 lse: lse_type,
+                sm_scale: T.float32,
             ):
                 run_extra(
                     q,
@@ -2502,6 +2538,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                     None,
                     output,
                     lse,
+                    sm_scale,
                 )
 
         elif has_extra_topk_length:
@@ -2522,6 +2559,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 num_splits: num_splits_type,
                 output: output_type,
                 lse: lse_type,
+                sm_scale: T.float32,
             ):
                 run_extra(
                     q,
@@ -2542,6 +2580,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                     None,
                     output,
                     lse,
+                    sm_scale,
                 )
 
         elif has_attn_sink:
@@ -2562,6 +2601,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 num_splits: num_splits_type,
                 output: output_type,
                 lse: lse_type,
+                sm_scale: T.float32,
             ):
                 run_extra(
                     q,
@@ -2582,6 +2622,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                     None,
                     output,
                     lse,
+                    sm_scale,
                 )
 
         else:
@@ -2601,6 +2642,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                 num_splits: num_splits_type,
                 output: output_type,
                 lse: lse_type,
+                sm_scale: T.float32,
             ):
                 run_extra(
                     q,
@@ -2621,6 +2663,7 @@ def sparse_attention_decode_fwd_scheduled_kernel_model1(
                     None,
                     output,
                     lse,
+                    sm_scale,
                 )
 
     return dsa_decode
@@ -2691,6 +2734,7 @@ def sparse_mla_decode_fwd_scheduled_interface_model1(
     assert kv_scales_shape == (num_blocks, page_block_bytes)
     _, _, _, topk = indices_shape
     assert indices_shape == (batch, seq_len, kv_group, topk)
+    assert topk % block_i == 0, "topk must be a multiple of block_i"
 
     extra_inputs = (extra_kv_nope, extra_kv_rope, extra_kv_scales, extra_indices)
     has_extra = all(tensor is not None for tensor in extra_inputs)
@@ -2708,6 +2752,7 @@ def sparse_mla_decode_fwd_scheduled_interface_model1(
         )
         extra_topk = extra_indices_shape[-1]
         assert extra_topk > 0, "extra_indices must contain at least one index"
+        assert extra_topk % block_i == 0, "extra topk must be a multiple of block_i"
         assert extra_indices_shape == (batch, seq_len, kv_group, extra_topk)
         assert extra_kv_nope.dtype == torch.float8_e4m3fn, (
             "extra_kv_nope must be float8_e4m3fn"
@@ -2787,19 +2832,20 @@ def sparse_mla_decode_fwd_scheduled_interface_model1(
         d_v,
         has_extra=has_extra,
         kv_group=kv_group,
-        sm_scale=sm_scale,
         block_m=block_m,
         block_i=block_i,
         threads=threads,
         consumer0_threads=consumer0_threads,
         consumer1_threads=consumer1_threads,
         producer_threads=producer_threads,
-        max_nums_splits=runtime.max_nums_splits,
+        # The scheduler supports 32 or 64 MP parts.  Keep this compile-time
+        # resource bound aligned with the metadata-derived runtime choice;
+        # hard-coding 32 silently overflowed the combine workspace for
+        # num_mp_parts in [33, 64].
+        max_nums_splits=runtime.max_nums_splits if support_split else 1,
         has_attn_sink=runtime.has_attn_sink,
         has_topk_length=runtime.topk_length is not None,
         has_extra_topk_length=extra_topk_length is not None,
-        page_block_size=page_block_size,
-        extra_page_block_size=extra_page_block_size,
         support_split=support_split,
         use_8byte_kv_loads=use_8byte_kv_loads,
         use_int64_cosize=(
@@ -2823,6 +2869,9 @@ def sparse_mla_decode_fwd_scheduled_interface_model1(
         assert runtime.glse is not None and runtime.out_partial is not None
         args.extend((runtime.glse, runtime.out_partial))
     args.extend((runtime.out, runtime.lse))
+    runtime_sm_scale = (1.0 / d_v) ** 0.5 if sm_scale is None else float(sm_scale)
+    runtime_sm_scale *= 1.44269504
+    args.append(runtime_sm_scale)
     kernel(*args)
 
     return runtime.out, runtime.lse

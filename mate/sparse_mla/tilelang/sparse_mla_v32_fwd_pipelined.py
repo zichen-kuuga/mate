@@ -34,17 +34,14 @@ def sparse_attention_fwd_kernel(
     num_heads,
     dim,
     tail_dim,
-    topk,
     *,
     kv_group=1,
-    sm_scale=None,
     is_causal=False,
     block_i=64,
     threads=640,
     has_attn_sink=False,
     has_topk_length=False,
     is_persistence=True,
-    persistent_blocks=None,
 ):
     assert dim == tilelang.math.next_power_of_2(dim), (
         f"haven't check padding correctness yet, dim={dim}"
@@ -53,15 +50,7 @@ def sparse_attention_fwd_kernel(
         f"haven't check padding correctness yet, dim={tail_dim}"
     )
     assert is_causal == False, "casual is not supported for sparse_attention"
-    assert topk % block_i == 0, (
-        "otherwise will load some index=0 thus causing wrong kv to be loaded"
-    )
-    if sm_scale is None:
-        logits_scale = (1.0 / (dim + tail_dim)) ** 0.5
-    else:
-        logits_scale = sm_scale
-    sm_scale = logits_scale * 1.44269504  # log2(e)
-
+    topk = T.dynamic("topk")
     seq_len = T.dynamic("seq_len")
     seq_len_kv = T.dynamic("seq_len_kv")
     q_stride_s = T.dynamic("q_stride_s")
@@ -108,13 +97,8 @@ def sparse_attention_fwd_kernel(
 
     heads_per_block = padded_head_kv if head_repeats == 1 else 64
     if is_persistence:
-        persistent_blocks = resolve_num_mps(num_mps=persistent_blocks)
-        assert persistent_blocks > 0, "persistent_blocks must be positive"
         assert kv_group == 1, "persistent V3.2 prefill currently supports MQA only"
     logical_blocks = seq_len * head_repeats
-    launch_blocks = (
-        T.min(persistent_blocks, logical_blocks) if is_persistence else logical_blocks
-    )
 
     @T.macro
     def dsa_prefill_body(
@@ -126,7 +110,14 @@ def sparse_attention_fwd_kernel(
         output,
         max_logits_out,
         lse,
+        sm_scale,
+        persistent_blocks,
     ):
+        launch_blocks = (
+            T.min(persistent_blocks, logical_blocks)
+            if is_persistence
+            else logical_blocks
+        )
         with T.Kernel(launch_blocks, kv_group, threads=threads) as (
             bx,
             by,
@@ -159,7 +150,9 @@ def sparse_attention_fwd_kernel(
             bar_kv1_ready = T.alloc_barrier(arrive_count=128)
             bar_kv1_read_ready = T.alloc_barrier(arrive_count=256)
             bar_kv0_free = T.alloc_barrier(arrive_count=256)
-            bar_kv1_free = T.alloc_barrier(arrive_count=256)
+            # The right KV and tail buffers are read by both consumer groups:
+            # wait for c0's final tail SQMMA and c1's LMA read before reuse.
+            bar_kv1_free = T.alloc_barrier(arrive_count=512)
 
             bar_vl0_ready = T.alloc_barrier(arrive_count=256)
             bar_vl1_ready = T.alloc_barrier(arrive_count=256)
@@ -328,6 +321,7 @@ def sparse_attention_fwd_kernel(
                         )
                         T.warpgroup_commit_batch()
                         T.warpgroup_wait(0)
+                        T.barrier_arrive(bar_kv1_free)
 
                         # online softmax
                         T.copy(m_i, m_i_prev)
@@ -436,7 +430,7 @@ def sparse_attention_fwd_kernel(
                     for h_i in T.Parallel(heads_per_block):
                         if m_i[h_i] > -(2**29):
                             sumexp_inv[h_i] = 1 / sumexp[h_i]
-                            max_logits[h_i] = m_i[h_i] * logits_scale
+                            max_logits[h_i] = m_i[h_i] * sm_scale * 0.6931471805599453
                             sumexp[h_i] = T.log2(sumexp[h_i]) + m_i[h_i] * sm_scale
                             if has_attn_sink:
                                 if sumexp_inv[h_i] > 0:
@@ -837,6 +831,8 @@ def sparse_attention_fwd_kernel(
             lse: T.Tensor(lse_shape, accum_dtype),
             topk_length: T.Tensor([seq_len], indices_dtype),
             attn_sink: T.Tensor([num_heads], accum_dtype),
+            sm_scale: T.float32,
+            persistent_blocks: T.int32,
         ):
             dsa_prefill_body(
                 q,
@@ -847,6 +843,8 @@ def sparse_attention_fwd_kernel(
                 output,
                 max_logits_out,
                 lse,
+                sm_scale,
+                persistent_blocks,
             )
 
     elif has_topk_length:
@@ -860,6 +858,8 @@ def sparse_attention_fwd_kernel(
             max_logits_out: T.Tensor(max_logits_shape, accum_dtype),
             lse: T.Tensor(lse_shape, accum_dtype),
             topk_length: T.Tensor([seq_len], indices_dtype),
+            sm_scale: T.float32,
+            persistent_blocks: T.int32,
         ):
             dsa_prefill_body(
                 q,
@@ -870,6 +870,8 @@ def sparse_attention_fwd_kernel(
                 output,
                 max_logits_out,
                 lse,
+                sm_scale,
+                persistent_blocks,
             )
 
     elif has_attn_sink:
@@ -883,6 +885,8 @@ def sparse_attention_fwd_kernel(
             max_logits_out: T.Tensor(max_logits_shape, accum_dtype),
             lse: T.Tensor(lse_shape, accum_dtype),
             attn_sink: T.Tensor([num_heads], accum_dtype),
+            sm_scale: T.float32,
+            persistent_blocks: T.int32,
         ):
             dsa_prefill_body(
                 q,
@@ -893,6 +897,8 @@ def sparse_attention_fwd_kernel(
                 output,
                 max_logits_out,
                 lse,
+                sm_scale,
+                persistent_blocks,
             )
 
     else:
@@ -905,6 +911,8 @@ def sparse_attention_fwd_kernel(
             output: T.Tensor(o_shape, dtype),
             max_logits_out: T.Tensor(max_logits_shape, accum_dtype),
             lse: T.Tensor(lse_shape, accum_dtype),
+            sm_scale: T.float32,
+            persistent_blocks: T.int32,
         ):
             dsa_prefill_body(
                 q,
@@ -915,6 +923,8 @@ def sparse_attention_fwd_kernel(
                 output,
                 max_logits_out,
                 lse,
+                sm_scale,
+                persistent_blocks,
             )
 
     return dsa_prefill
@@ -954,6 +964,7 @@ def tilelang_sparse_mla_prefill_fwd_interface(
     tail_dim = dim_plus_tail_dim - dim
     _, _, topk = indices_shape
     assert indices_shape == (seq_len, kv_group, topk)
+    assert topk % 64 == 0, "topk must be a multiple of 64"
     assert dim == 512, f"V3.2 kernel currently expects d_v=512, got {dim}"
     assert tail_dim == 64, f"V3.2 kernel currently expects tail_dim=64, got {tail_dim}"
     topk_length = validate_token_lengths(topk_length, seq_len, "topk_length")
@@ -970,19 +981,20 @@ def tilelang_sparse_mla_prefill_fwd_interface(
         kv,
         indices,
     )
+    runtime_sm_scale = (
+        (1.0 / (dim + tail_dim)) ** 0.5 if sm_scale is None else float(sm_scale)
+    )
+    runtime_sm_scale *= 1.44269504
     kernel = kernel_factory(
         heads,
         dim,
         tail_dim,
-        topk,
         kv_group=kv_group,
-        sm_scale=sm_scale,
         is_causal=is_casual,
         threads=threads,
         has_attn_sink=attn_sink is not None,
         has_topk_length=topk_length is not None,
         is_persistence=is_persistence,
-        persistent_blocks=persistent_blocks,
     )
     if verbose:
         kernel.show_source()
@@ -993,6 +1005,8 @@ def tilelang_sparse_mla_prefill_fwd_interface(
         args.append(topk_length)
     if attn_sink is not None:
         args.append(attn_sink)
+    args.append(runtime_sm_scale)
+    args.append(int(persistent_blocks))
     out = kernel(*args)
     out_tensor, max_logits, lse_tensor = out
     if return_max_logits:
