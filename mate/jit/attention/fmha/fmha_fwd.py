@@ -948,6 +948,7 @@ def _fmha_fwd(
         kernel_pack_gqa,
         q_v is not None,
         q.dtype in _FP8_DTYPES,
+        is_local and attention_chunk != 0,
     )
     # print(
     #     f"{tile_m=}, {tile_n=}, {stages_k=}, {stages_v=}, {headdim_rounded=}, {headdim_v_rounded=}, {consumers_qk=}, {consumers_pv=}, {enable_packgqa=}"
