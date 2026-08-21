@@ -63,10 +63,18 @@ class ExportConfig:
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SOURCE_REF = "HEAD"
 REPORT_SUFFIX = ".export_report.json"
-MANDATORY_DROP_PATHS = ("internal", ".ciConfig.yaml")
+MANDATORY_DROP_PATHS = (
+    "internal",
+    ".ci",
+    ".ciConfig.yaml",
+    "scripts/ci_test_selector.py",
+)
 INTERNAL_AGENT_BLOCK_PATH = "AGENTS.md"
 INTERNAL_AGENT_BLOCK_START = "<!-- MATE_INTERNAL_ONLY_START -->"
 INTERNAL_AGENT_BLOCK_END = "<!-- MATE_INTERNAL_ONLY_END -->"
+INTERNAL_PRECOMMIT_BLOCK_PATH = ".pre-commit-config.yaml"
+INTERNAL_PRECOMMIT_BLOCK_START = "# MATE_INTERNAL_ONLY_START"
+INTERNAL_PRECOMMIT_BLOCK_END = "# MATE_INTERNAL_ONLY_END"
 MANDATORY_DENY_PATTERNS = (
     r"sh-code\.mthreads\.com",
     r"sh-moss\.mthreads\.com",
@@ -74,6 +82,8 @@ MANDATORY_DENY_PATTERNS = (
     r"/musa/internal/",
     r"MATE_INTERNAL_ONLY_(?:START|END)",
     r"(?i:internal[\\/](?:AGENTS\.md|skills(?:[\\/]|\b)))",
+    r"(?i)(?:^|[^A-Za-z0-9_])\.ci(?:[\\/]|[^A-Za-z0-9_]|$)",
+    r"(?i)(?:^|[^A-Za-z0-9_])scripts[\\/]ci_test_selector\.py(?:[^A-Za-z0-9_]|$)",
     r"(?i)(?:access_token|api_key|auth_token)=[^&\s\"']+",
 )
 
@@ -422,37 +432,40 @@ def _drop_paths(root: Path, relative_paths: Iterable[str]) -> list[str]:
     return dropped
 
 
-def _strip_internal_agent_block(root: Path) -> dict[str, Any]:
-    candidate = _safe_candidate(root, INTERNAL_AGENT_BLOCK_PATH)
+def _strip_private_block(
+    root: Path,
+    *,
+    relative_path: str,
+    start_marker: str,
+    end_marker: str,
+    block_label: str,
+) -> dict[str, Any]:
+    candidate = _safe_candidate(root, relative_path)
     result: dict[str, Any] = {
-        "path": INTERNAL_AGENT_BLOCK_PATH,
+        "path": relative_path,
         "removed": 0,
     }
     if not candidate.exists():
         return result
     if candidate.is_symlink() or not candidate.is_file():
-        raise ExportError("AGENTS.md must be a regular file for public export")
+        raise ExportError(f"{relative_path} must be a regular file for public export")
 
     try:
         original = candidate.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
-        raise ExportError("Failed to read AGENTS.md for public export") from exc
+        raise ExportError(f"Failed to read {relative_path} for public export") from exc
 
-    start_occurrences = original.count(INTERNAL_AGENT_BLOCK_START)
-    end_occurrences = original.count(INTERNAL_AGENT_BLOCK_END)
+    start_occurrences = original.count(start_marker)
+    end_occurrences = original.count(end_marker)
     if start_occurrences == 0 and end_occurrences == 0:
         return result
 
     lines = original.splitlines(keepends=True)
     start_lines = [
-        index
-        for index, line in enumerate(lines)
-        if line.strip() == INTERNAL_AGENT_BLOCK_START
+        index for index, line in enumerate(lines) if line.strip() == start_marker
     ]
     end_lines = [
-        index
-        for index, line in enumerate(lines)
-        if line.strip() == INTERNAL_AGENT_BLOCK_END
+        index for index, line in enumerate(lines) if line.strip() == end_marker
     ]
     if (
         start_occurrences != 1
@@ -461,15 +474,39 @@ def _strip_internal_agent_block(root: Path) -> dict[str, Any]:
         or len(end_lines) != 1
         or start_lines[0] >= end_lines[0]
     ):
-        raise ExportError("AGENTS.md contains a malformed private agent block")
+        raise ExportError(
+            f"{relative_path} contains a malformed private {block_label} block"
+        )
 
     updated = "".join(lines[: start_lines[0]] + lines[end_lines[0] + 1 :])
     try:
         candidate.write_text(updated, encoding="utf-8")
     except OSError as exc:
-        raise ExportError("Failed to sanitize AGENTS.md for public export") from exc
+        raise ExportError(
+            f"Failed to sanitize {relative_path} for public export"
+        ) from exc
     result["removed"] = 1
     return result
+
+
+def _strip_internal_agent_block(root: Path) -> dict[str, Any]:
+    return _strip_private_block(
+        root,
+        relative_path=INTERNAL_AGENT_BLOCK_PATH,
+        start_marker=INTERNAL_AGENT_BLOCK_START,
+        end_marker=INTERNAL_AGENT_BLOCK_END,
+        block_label="agent",
+    )
+
+
+def _strip_internal_precommit_block(root: Path) -> dict[str, Any]:
+    return _strip_private_block(
+        root,
+        relative_path=INTERNAL_PRECOMMIT_BLOCK_PATH,
+        start_marker=INTERNAL_PRECOMMIT_BLOCK_START,
+        end_marker=INTERNAL_PRECOMMIT_BLOCK_END,
+        block_label="pre-commit",
+    )
 
 
 def _apply_text_rewrites(
@@ -979,7 +1016,12 @@ def export_public_repo(
             raise ExportError("Leak scan failed for public config targets")
 
         report["drop_policy"] = {
-            "mandatory": ["internal/", ".ciConfig.yaml"],
+            "mandatory": [
+                "internal/",
+                ".ci/",
+                ".ciConfig.yaml",
+                "scripts/ci_test_selector.py",
+            ],
             "configured": config.drop_paths,
         }
         report["recommended_push_command"] = (
@@ -1034,6 +1076,9 @@ def export_public_repo(
                 "generated": dropped_generated,
             }
             report["private_agent_block"] = _strip_internal_agent_block(snapshot_root)
+            report["private_precommit_block"] = _strip_internal_precommit_block(
+                snapshot_root
+            )
             report["text_rewrites"] = _apply_text_rewrites(
                 snapshot_root, config.text_rewrites
             )

@@ -14,6 +14,8 @@ from internal.release_tool.export_public_repo import (
     ExportError,
     INTERNAL_AGENT_BLOCK_END,
     INTERNAL_AGENT_BLOCK_START,
+    INTERNAL_PRECOMMIT_BLOCK_END,
+    INTERNAL_PRECOMMIT_BLOCK_START,
     _report_path_for,
     _scan_output_repo,
     export_public_repo,
@@ -135,6 +137,14 @@ def test_mandatory_drops_remove_source_and_public_sentinels(
 ) -> None:
     source = export_case.source
     (source / ".ciConfig.yaml").write_text("private CI\n", encoding="utf-8")
+    (source / ".ci").mkdir()
+    (source / ".ci" / "test_sets.json").write_text(
+        '{"private": true}\n', encoding="utf-8"
+    )
+    (source / "scripts").mkdir()
+    (source / "scripts" / "ci_test_selector.py").write_text(
+        "# private CI selector\n", encoding="utf-8"
+    )
     (source / "internal").mkdir()
     (source / "internal" / "tracked.txt").write_text(
         "tracked private data\n", encoding="utf-8"
@@ -152,6 +162,12 @@ def test_mandatory_drops_remove_source_and_public_sentinels(
 
     public = export_case.public
     (public / ".ciConfig.yaml").write_text("stale private CI\n", encoding="utf-8")
+    (public / ".ci").mkdir()
+    (public / ".ci" / "stale.json").write_text('{"stale": true}\n', encoding="utf-8")
+    (public / "scripts").mkdir()
+    (public / "scripts" / "ci_test_selector.py").write_text(
+        "# stale private CI selector\n", encoding="utf-8"
+    )
     (public / "internal").mkdir()
     (public / "internal" / "stale.txt").write_text(
         "stale private data\n", encoding="utf-8"
@@ -166,21 +182,30 @@ def test_mandatory_drops_remove_source_and_public_sentinels(
 
     assert result["result_mode"] == "commit"
     assert not (export_case.output / "internal").exists()
+    assert not (export_case.output / ".ci").exists()
     assert not (export_case.output / ".ciConfig.yaml").exists()
+    assert not (export_case.output / "scripts/ci_test_selector.py").exists()
     tracked = set(_git(export_case.output, "ls-files").stdout.splitlines())
     assert not any(
         path == "internal" or path.startswith("internal/") for path in tracked
     )
+    assert not any(path == ".ci" or path.startswith(".ci/") for path in tracked)
     assert ".ciConfig.yaml" not in tracked
-    report = _report(export_case)
-    assert report["drop_policy"]["mandatory"] == [
+    assert "scripts/ci_test_selector.py" not in tracked
+    assert result["drop_policy"]["mandatory"] == [
         "internal/",
+        ".ci/",
         ".ciConfig.yaml",
+        "scripts/ci_test_selector.py",
     ]
-    assert set(report["dropped_paths"]["mandatory"]) == {
+    assert set(result["dropped_paths"]["mandatory"]) == {
         "internal",
+        ".ci",
         ".ciConfig.yaml",
+        "scripts/ci_test_selector.py",
     }
+    report = _report(export_case)
+    assert "<redacted>" in report["drop_policy"]["mandatory"]
     assert report["status"] == "ok"
 
 
@@ -198,6 +223,10 @@ def test_dry_run_validates_without_creating_output(
     assert result["commit"] is None
     assert result["private_agent_block"] == {
         "path": "AGENTS.md",
+        "removed": 0,
+    }
+    assert result["private_precommit_block"] == {
+        "path": ".pre-commit-config.yaml",
         "removed": 0,
     }
     assert not export_case.output.exists()
@@ -243,6 +272,52 @@ def test_internal_agent_block_is_removed_and_public_skills_remain(
     }
 
 
+def test_internal_precommit_block_is_removed_and_public_hooks_remain(
+    export_case: ExportCase,
+) -> None:
+    source = export_case.source
+    (source / ".pre-commit-config.yaml").write_text(
+        "repos:\n"
+        "  - repo: local\n"
+        "    hooks:\n"
+        "      - id: public-before\n"
+        f"      {INTERNAL_PRECOMMIT_BLOCK_START}\n"
+        "      - id: check-ci-test-map\n"
+        "        entry: python scripts/ci_test_selector.py pre-commit\n"
+        "        language: system\n"
+        f"      {INTERNAL_PRECOMMIT_BLOCK_END}\n"
+        "      - id: public-after\n",
+        encoding="utf-8",
+    )
+    (source / "scripts").mkdir()
+    (source / "scripts" / "ci_test_selector.py").write_text(
+        'manifest = ".ci/test_sets.json"\n', encoding="utf-8"
+    )
+    (source / ".ci").mkdir()
+    (source / ".ci" / "test_sets.json").write_text("{}\n", encoding="utf-8")
+    _commit(source, "add private pre-commit hook")
+
+    result = export_public_repo(
+        source,
+        export_case.config,
+        export_case.output,
+    )
+
+    exported_config = (export_case.output / ".pre-commit-config.yaml").read_text(
+        encoding="utf-8"
+    )
+    parsed = yaml.safe_load(exported_config)
+    hook_ids = [hook["id"] for hook in parsed["repos"][0]["hooks"]]
+    assert hook_ids == ["public-before", "public-after"]
+    assert "MATE_INTERNAL_ONLY" not in exported_config
+    assert "ci_test_selector" not in exported_config
+    assert not (export_case.output / "scripts/ci_test_selector.py").exists()
+    assert result["private_precommit_block"] == {
+        "path": ".pre-commit-config.yaml",
+        "removed": 1,
+    }
+
+
 @pytest.mark.parametrize(
     "content",
     [
@@ -266,6 +341,54 @@ def test_malformed_internal_agent_block_fails_closed(
     _commit(export_case.source, "add malformed private agent block")
 
     with pytest.raises(ExportError, match="malformed private agent block"):
+        export_public_repo(
+            export_case.source,
+            export_case.config,
+            export_case.output,
+        )
+
+    assert not export_case.output.exists()
+
+
+def test_malformed_internal_precommit_block_fails_closed(
+    export_case: ExportCase,
+) -> None:
+    (export_case.source / ".pre-commit-config.yaml").write_text(
+        f"repos: []\n{INTERNAL_PRECOMMIT_BLOCK_START}\n# missing private block end\n",
+        encoding="utf-8",
+    )
+    _commit(export_case.source, "add malformed private pre-commit block")
+
+    with pytest.raises(ExportError, match="malformed private pre-commit block"):
+        export_public_repo(
+            export_case.source,
+            export_case.config,
+            export_case.output,
+        )
+
+    assert not export_case.output.exists()
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        ".ci/README.md",
+        r".ci\test_sets.json",
+        "scripts/ci_test_selector.py",
+        r"scripts\ci_test_selector.py",
+    ],
+)
+def test_ci_reference_fails_scan(
+    export_case: ExportCase,
+    reference: str,
+) -> None:
+    (export_case.source / "README.md").write_text(
+        f"Read {reference}.\n",
+        encoding="utf-8",
+    )
+    _commit(export_case.source, "add leaked private CI reference")
+
+    with pytest.raises(ExportError, match="Leak scan failed"):
         export_public_repo(
             export_case.source,
             export_case.config,

@@ -114,9 +114,11 @@ Validate both catalogs with:
 python scripts/validate_skills.py
 ```
 
-The public exporter always drops `internal/` and removes the marked private
-block from the root `AGENTS.md`. Malformed markers or leaked internal skill
-references fail closed before a public repository is generated.
+The public exporter always drops `internal/`, `.ci/`, `.ciConfig.yaml`, and the
+private CI selector script. It removes marked private blocks from the root
+`AGENTS.md` and `.pre-commit-config.yaml`. Malformed markers, leaked internal
+skill references, or remaining private CI references fail closed before a
+public repository is generated.
 
 ## Generate a public repository
 
@@ -163,6 +165,9 @@ remotes, and symbolic-link targets. Unsafe relative paths and links that escape
 the exported tree fail closed. Match text is omitted from JSON reports.
 
 ## CI credentials
+
+Private CI test-impact selection is documented in
+[`.ci/README.md`](../.ci/README.md).
 
 Private CI credentials must be injected by the CI secret store at runtime.
 Never commit webhook URLs, access tokens, or generated `.env` files. The

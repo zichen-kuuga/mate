@@ -76,12 +76,14 @@ repos:
         pass_filenames: false
         files: (^|/)(AGENTS\.md|SKILL\.md|skills/.*|scripts/validate_skills\.py|tests/test_validate_skills\.py)$
 
+      # MATE_INTERNAL_ONLY_START
       - id: check-ci-test-map
         name: check-ci-test-map
         entry: python scripts/ci_test_selector.py pre-commit
         language: system
         pass_filenames: false
         always_run: true
+      # MATE_INTERNAL_ONLY_END
 
       - id: check-api-docs
         name: check-api-docs

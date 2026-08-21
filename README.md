@@ -217,7 +217,6 @@ MATE includes a guarded MUSA allocator that can replace the default `torch_musa`
 - Guard allocator debugging: [docs/guard_allocator.md](docs/guard_allocator.md)
 - Environment variables: [docs/environment_variables.md](docs/environment_variables.md)
 - Development container: [docker/README.md](docker/README.md)
-- CI test impact selection: [.ci/README.md](.ci/README.md)
 - FlashAttention-3 compatibility summary: [docs/source/wrappers/flash_attention_forward_compatibility.md](docs/source/wrappers/flash_attention_forward_compatibility.md)
 
 ## Acknowledgement

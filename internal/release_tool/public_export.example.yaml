@@ -1,5 +1,5 @@
-# The exporter always drops internal/ and .ciConfig.yaml. These mandatory
-# exclusions cannot be disabled or replaced by this manifest.
+# The exporter always drops internal/, .ci/, .ciConfig.yaml, and the private CI
+# selector script. These exclusions cannot be disabled or replaced here.
 public_repo:
   url: git@github.com:MooreThreads/mate.git
   branch: main
