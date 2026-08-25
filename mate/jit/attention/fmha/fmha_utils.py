@@ -259,12 +259,18 @@ def _get_fwd_kernel_config(
                 tile_n = 128
                 stages_k = 2
                 stages_v = 2
-            case (256, 256, _):
+            case (256, 256, False):
                 tile_m = 192
                 tile_n = 128
                 stages_k = 1
                 stages_v = 1
-            case (128, 128, True) | (192, 128, True) | (192, 192, True) | (384, 384, _):
+            case (
+                (128, 128, True)
+                | (192, 128, True)
+                | (192, 192, True)
+                | (256, 256, True)
+                | (384, 384, _)
+            ):
                 tile_m = 128
                 tile_n = 128
                 stages_k = 1

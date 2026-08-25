@@ -100,7 +100,14 @@ struct Softmax {
         float4 v4f32_src =
             make_float4(acc_qk_mn(i, j + 0), acc_qk_mn(i, j + 1), acc_qk_mn(i, j + 2), acc_qk_mn(i, j + 3));
 
+#if defined(MATE_FMHA_USE_SCALAR_EXP2)
+        v4f32_src.x = exp2f(v4f32_src.x);
+        v4f32_src.y = exp2f(v4f32_src.y);
+        v4f32_src.z = exp2f(v4f32_src.z);
+        v4f32_src.w = exp2f(v4f32_src.w);
+#else
         mute::fast_exp2(v4f32_src, v4f32_src);
+#endif
 
         acc_qk_mn(i, j + 0) = v4f32_src.x;
         acc_qk_mn(i, j + 1) = v4f32_src.y;
