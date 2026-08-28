@@ -161,6 +161,7 @@ def prewarm_modules(
     include_flash_attention: bool = False,
     include_gemm: bool = False,
     include_deep_gemm: bool = False,
+    include_mixed_dtype_moe: bool = False,
     include_hyperconnection: bool = False,
     include_mqa_logits: bool = False,
     include_paged_mqa_logits: bool = False,
@@ -196,11 +197,13 @@ def prewarm_modules(
         specs.append(gen_gemm_ops_spec())
     if include_deep_gemm:
         from .gemm.deep_gemm import gen_deep_gemm_gemm_aot
+
+        specs.extend(gen_deep_gemm_gemm_aot())
+    if include_mixed_dtype_moe:
         from .gemm.masked_moe_gemm_mixed_dtype import (
             gen_masked_moe_gemm_mixed_dtype_aot,
         )
 
-        specs.extend(gen_deep_gemm_gemm_aot())
         specs.extend(gen_masked_moe_gemm_mixed_dtype_aot())
     if include_hyperconnection:
         from .gemm.deep_gemm.hyperconnection import gen_hyperconnection_aot
