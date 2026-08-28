@@ -13,7 +13,7 @@ from .jit.attention.fmha import (
 )  # noqa: F401
 from .jit.attention.fmha import _fmha_fwd as jit_fmha_fwd  # noqa: F401
 from .jit.attention.fmha.fmha_combine import _flash_attn_combine
-from .execution_context import raise_complete_if_dry_run
+from .execution_context import skip_kernel_launch_if_dry_run
 
 
 @functools.cache
@@ -439,9 +439,6 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
             )
 
         elif select_backend == "mubin":
-            # In dry run, don't run mubin kernels
-            raise_complete_if_dry_run()
-
             is_varlen = cu_seqlens_q is not None and cu_seqlens_k is not None
 
             window_size_left, window_size_right = window_size
@@ -504,19 +501,20 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
                     (batch, nr_heads, seq_q), dtype=torch.float32, device=q.device
                 )
 
-            flash_atten_varlen_asm_mubin(
-                q,
-                k,
-                v,
-                softmax_scale,
-                out,
-                softmax_lse,
-                causal,
-                cu_seqlens_q,
-                cu_seqlens_k,
-                max_seqlen_q,
-                max_seqlen_k,
-            )
+            if not skip_kernel_launch_if_dry_run():
+                flash_atten_varlen_asm_mubin(
+                    q,
+                    k,
+                    v,
+                    softmax_scale,
+                    out,
+                    softmax_lse,
+                    causal,
+                    cu_seqlens_q,
+                    cu_seqlens_k,
+                    max_seqlen_q,
+                    max_seqlen_k,
+                )
 
         else:
             raise ValueError(

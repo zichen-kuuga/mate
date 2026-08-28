@@ -15,7 +15,7 @@ from .sparse_mla_prefill_common import (
     validate_token_lengths,
 )
 from .sparse_mla_index_type import jit_for_tensor_addressing
-from ...execution_context import raise_complete_if_dry_run
+from ...execution_context import skip_kernel_launch_if_dry_run
 
 
 def get_test_device() -> str:
@@ -998,17 +998,20 @@ def tilelang_sparse_mla_prefill_fwd_interface(
     )
     if verbose:
         kernel.show_source()
-    raise_complete_if_dry_run()
-
-    args = [q, kv, indices]
-    if topk_length is not None:
-        args.append(topk_length)
-    if attn_sink is not None:
-        args.append(attn_sink)
-    args.append(runtime_sm_scale)
-    args.append(int(persistent_blocks))
-    out = kernel(*args)
-    out_tensor, max_logits, lse_tensor = out
+    if skip_kernel_launch_if_dry_run():
+        out_tensor = torch.empty((seq_len, heads, dim), dtype=q.dtype, device=q.device)
+        max_logits = torch.empty((seq_len, heads), dtype=torch.float32, device=q.device)
+        lse_tensor = torch.empty_like(max_logits)
+    else:
+        args = [q, kv, indices]
+        if topk_length is not None:
+            args.append(topk_length)
+        if attn_sink is not None:
+            args.append(attn_sink)
+        args.append(runtime_sm_scale)
+        args.append(int(persistent_blocks))
+        out = kernel(*args)
+        out_tensor, max_logits, lse_tensor = out
     if return_max_logits:
         return out_tensor, max_logits, lse_tensor
     return out_tensor, lse_tensor

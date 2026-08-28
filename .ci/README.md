@@ -78,7 +78,7 @@ test checkout: ci_test_selector.py plan
 
 - `tests`：该测试集的正式 pytest 文件。
 
-- `preflight_tests`：正式测试前以 `MATE_DRY_RUN=1` 执行的 JIT 预编译测试。
+- `preflight_tests`：正式测试前以 `pytest --dry-run` 执行的 JIT 预编译测试。
 
 - `ci_job`：执行该测试集的 CI lane。当前所有测试集统一使用 `mate`。
 
@@ -258,7 +258,7 @@ runCmd: "cd .. && python scripts/ci_test_selector.py plan --base origin/master -
 
 单 job 保留原 FMHA job 的 64 CPU / 500 GiB 资源配置，确保 FMHA 被选中时具有足够的 JIT 编译资源。代价是非 FMHA 变更也使用同一资源规格；如果 CI 平台后续支持根据 plan 动态设置资源，可以进一步按测试集选择资源 profile。
 
-FMHA、FMHA backward 和 SparseMLA 当前保留 `preflight_tests`。它们通过 FakeTensor 和 `MATE_DRY_RUN=1` 并行完成 JIT 预编译及 cache warmup，不是第二个 GPU correctness job。正式测试仍只在同一个 `mate` job 中执行一次。
+FMHA、FMHA backward 和 SparseMLA 当前保留 `preflight_tests`。它们通过 `pytest --dry-run` 并行完成 JIT 预编译及 cache warmup；该选项在测试进程中启用与 `MATE_DRY_RUN=1` 相同的行为。这不是第二个 GPU correctness job，正式测试仍只在同一个 `mate` job 中执行一次。
 
 选择器会将 `MATE_PYTEST_SHARD_TOTAL` 固定为 `1`，因为测试文件已经由 plan 选定，不再需要 `tests/conftest.py` 二次分片。
 

@@ -10,7 +10,11 @@ import pytest
 import torch
 from pathlib import Path
 
-from mate.execution_context import MateDryRunComplete
+from mate.execution_context import (
+    MATE_DRY_RUN_ENV,
+    MateDryRunComplete,
+    is_dry_run_enabled,
+)
 from mate.testing.arch import MUSA_ARCH_CHECKER_ATTR, MUSA_ARCH_REQUIREMENT_ATTR
 
 
@@ -191,6 +195,16 @@ def _is_musa_oom(excinfo) -> bool:
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
+    dry_run_group = parser.getgroup("mate-dry-run")
+    dry_run_group.addoption(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help=(
+            "Compile selected MATE kernels without launching them. "
+            f"Equivalent to setting {MATE_DRY_RUN_ENV}=1."
+        ),
+    )
     group = parser.getgroup("mate-guard")
     group.addoption(
         "--guard-alloc",
@@ -293,6 +307,10 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    if config.getoption("dry_run"):
+        os.environ[MATE_DRY_RUN_ENV] = "1"
+        is_dry_run_enabled.cache_clear()
+
     config.addinivalue_line(
         "markers",
         "guard_incompatible: skip this test when pytest guard allocator mode is active",
@@ -357,7 +375,11 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]):
     """
     report = yield
 
-    if call.when == "call" and _is_dry_run_complete(call.excinfo):
+    if (
+        call.when == "call"
+        and is_dry_run_enabled()
+        and _is_dry_run_complete(call.excinfo)
+    ):
         report.outcome = "passed"
         report.longrepr = None
     elif call.when == "call" and _is_musa_oom(call.excinfo):

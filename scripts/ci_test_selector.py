@@ -897,11 +897,11 @@ def run_plan(plan: dict, manifest: Manifest, root: Path, ci_job: str) -> int:
     preflight_tests = plan["preflight_tests_by_ci_job"].get(ci_job, [])
     if preflight_tests:
         preflight_env = base_env.copy()
-        preflight_env["MATE_DRY_RUN"] = "1"
         command = [
             sys.executable,
             "-m",
             "pytest",
+            "--dry-run",
             "-n",
             "auto",
             "-v",

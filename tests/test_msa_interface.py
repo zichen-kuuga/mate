@@ -8,7 +8,7 @@ import torch
 
 import mate
 from mate import msa_interface as msa
-from mate.execution_context import is_dry_run_enabled
+from mate.execution_context import is_dry_run_enabled, raise_complete_if_dry_run
 from mate.testing import supported_musa_compute_capability
 from mate.testing.operator import OpMode
 from mate.testing.operator.msa import (
@@ -750,6 +750,7 @@ def _run_msa_workload(workload: MsaWorkload) -> None:
             pytest.skip(str(error))
         reference = operator.reference(inputs) if mode is OpMode.NORMAL else None
         outputs = operator.call(inputs)
+        raise_complete_if_dry_run()
         if reference is not None:
             operator.verify(inputs, outputs, reference)
 

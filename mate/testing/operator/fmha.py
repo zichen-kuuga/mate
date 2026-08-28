@@ -13,7 +13,7 @@ from typing import Any, Sequence
 import torch
 from einops import rearrange
 
-from mate.execution_context import empty_if_dry_run, is_fake_mode
+from mate.execution_context import is_fake_mode
 from mate.mha_interface import (
     flash_attn_combine,
     flash_attn_varlen_func,
@@ -1521,11 +1521,7 @@ class FmhaOperator(Operator[FmhaWorkload, FmhaInputs, FmhaOutputs, FmhaReference
             raise ValueError("scheduler metadata requires K and V")
         max_seqlen_k = inputs.max_seqlen_k or kv.shape[1]
         page_size = kv.shape[1] if inputs.page_table is not None else None
-        batch_rounded = (batch_size + 3) // 4 * 4
-        empty_metadata = torch.empty(
-            4 * batch_rounded, dtype=torch.int32, device=inputs.q.device
-        )
-        return empty_if_dry_run(get_scheduler_metadata, empty_values=empty_metadata)(
+        return get_scheduler_metadata(
             batch_size=batch_size,
             max_seqlen_q=max_seqlen_q,
             max_seqlen_k=max_seqlen_k,

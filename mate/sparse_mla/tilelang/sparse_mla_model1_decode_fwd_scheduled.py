@@ -29,7 +29,7 @@ from .sparse_mla_decode_scheduled_common import (
 )
 from .sparse_mla_index_type import jit_for_tensor_addressing
 
-from ...execution_context import raise_complete_if_dry_run
+from ...execution_context import skip_kernel_launch_if_dry_run
 
 
 MODEL1_DECODE_COMPILE_FLAGS = [
@@ -2854,24 +2854,24 @@ def sparse_mla_decode_fwd_scheduled_interface_model1(
     )
     if verbose:
         kernel.show_source()
-    raise_complete_if_dry_run()
-    args = [q, kv_nope, kv_rope, kv_scales, indices]
-    if runtime.topk_length is not None:
-        args.append(runtime.topk_length)
-    if has_extra:
-        args.extend((extra_kv_nope, extra_kv_rope, extra_kv_scales, extra_indices))
-        if extra_topk_length is not None:
-            args.append(extra_topk_length)
-    if runtime.attn_sink is not None:
-        args.append(runtime.attn_sink)
-    args.extend((tile_scheduler_metadata, num_splits))
-    if support_split:
-        assert runtime.glse is not None and runtime.out_partial is not None
-        args.extend((runtime.glse, runtime.out_partial))
-    args.extend((runtime.out, runtime.lse))
-    runtime_sm_scale = (1.0 / d_v) ** 0.5 if sm_scale is None else float(sm_scale)
-    runtime_sm_scale *= 1.44269504
-    args.append(runtime_sm_scale)
-    kernel(*args)
+    if not skip_kernel_launch_if_dry_run():
+        args = [q, kv_nope, kv_rope, kv_scales, indices]
+        if runtime.topk_length is not None:
+            args.append(runtime.topk_length)
+        if has_extra:
+            args.extend((extra_kv_nope, extra_kv_rope, extra_kv_scales, extra_indices))
+            if extra_topk_length is not None:
+                args.append(extra_topk_length)
+        if runtime.attn_sink is not None:
+            args.append(runtime.attn_sink)
+        args.extend((tile_scheduler_metadata, num_splits))
+        if support_split:
+            assert runtime.glse is not None and runtime.out_partial is not None
+            args.extend((runtime.glse, runtime.out_partial))
+        args.extend((runtime.out, runtime.lse))
+        runtime_sm_scale = (1.0 / d_v) ** 0.5 if sm_scale is None else float(sm_scale)
+        runtime_sm_scale *= 1.44269504
+        args.append(runtime_sm_scale)
+        kernel(*args)
 
     return runtime.out, runtime.lse

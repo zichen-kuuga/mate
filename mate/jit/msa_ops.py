@@ -10,6 +10,8 @@ import torch
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
+from mate.execution_context import skip_kernel_launch_if_dry_run
+
 from . import env as jit_env
 from .core import JitSpec, gen_jit_spec
 from .utils import TVM_HEADER, maybe_contiguous
@@ -382,6 +384,8 @@ def _msa_maxscore(
         head_ratio,
         int(max_seqlen_q),
     ).get_function(dispatch_name)
+    if skip_kernel_launch_if_dry_run():
+        return max_score
     kernel(
         q,
         k,
@@ -428,7 +432,10 @@ def _msa_sparse_topk_select(
 ) -> torch.Tensor:
     max_score = maybe_contiguous(max_score)
     output_indices = maybe_contiguous(output_indices)
-    get_msa_sparse_topk_select_module().get_function("sparse_topk_select")(
+    kernel = get_msa_sparse_topk_select_module().get_function("sparse_topk_select")
+    if skip_kernel_launch_if_dry_run():
+        return output_indices
+    kernel(
         max_score,
         output_indices,
         int(topk),
@@ -611,6 +618,8 @@ def _msa_fwd(
     config = make_msa_fwd_config(causal=causal, dtype=q.dtype)
     dispatch_name = _msa_fwd_encode(dtype=q.dtype, causal=bool(config["causal"]))
     kernel = get_msa_fwd_module(q.dtype, causal).get_function(dispatch_name)
+    if skip_kernel_launch_if_dry_run():
+        return out, lse
     kernel(
         q,
         k,

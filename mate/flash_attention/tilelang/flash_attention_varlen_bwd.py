@@ -2,7 +2,7 @@
 # type: ignore
 import torch
 
-from ...execution_context import raise_complete_if_dry_run
+from ...execution_context import skip_kernel_launch_if_dry_run
 from ._flash_attention_bwd_common import (
     _check_attention_strides,
     _contiguous_cosize_bytes,
@@ -773,8 +773,8 @@ def flashattn_varlen_bwd_interface(
             dtype=kernel_dtype,
         )
 
-    # All kernels needed by this backward path have been compiled at this point.
-    raise_complete_if_dry_run()
+    if skip_kernel_launch_if_dry_run():
+        return torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
 
     if compute_delta_kernel is not None:
         compute_delta_kernel(

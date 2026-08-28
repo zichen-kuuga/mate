@@ -29,7 +29,7 @@ from ...utils import (
     EXPORT_FUNC,
 )
 from ...configs import KernelConfigGraph, ParamSpec, domain_by_case
-from ....execution_context import raise_complete_if_dry_run, is_fake_mode
+from ....execution_context import is_fake_mode, skip_kernel_launch_if_dry_run
 
 
 kern_fwd = get_fmha_template("fwd_kern.j2")
@@ -1019,9 +1019,6 @@ def _fmha_fwd(
     dispatch_name, mod = _fmha_fwd_module(constexpr_dict)
     fmha_fwd_impl = mod.get_function(dispatch_name)
 
-    # Short-circuit kernel call in fake mode.
-    raise_complete_if_dry_run()
-
     accums, num_splits = fmha_fwd_impl(
         q,
         k,
@@ -1062,6 +1059,7 @@ def _fmha_fwd(
         cp_world_size,
         cp_rank,
         cp_tot_seqused_k,
+        skip_kernel_launch_if_dry_run(),
     )
     o_accum, lse_accum = accums
 

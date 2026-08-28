@@ -25,7 +25,7 @@ from .sparse_mla_prefill_common import (
     validate_token_lengths,
 )
 from .sparse_mla_index_type import jit_for_tensor_addressing
-from ...execution_context import raise_complete_if_dry_run
+from ...execution_context import skip_kernel_launch_if_dry_run
 
 
 # tilelang.disable_cache()
@@ -1132,22 +1132,25 @@ def sparse_mla_fwd_interface_model1_pack(
     kernel = kernel_factory(packed_heads, dim, pack_s, **kernel_kwargs)
     if verbose:
         kernel.show_source()
-    raise_complete_if_dry_run()
-
-    args = [q_pack, kv, indices]
-    if topk_length is not None:
-        args.append(topk_length)
-    if row_masks is not None:
-        args.append(row_masks)
-    if attn_sink_pack is not None:
-        args.append(attn_sink_pack)
-    args.append(runtime_sm_scale)
-    args.extend((int(causal_window), int(compressed_kv_len), int(compress_ratio)))
-    out = kernel(*args)
-    out_tensor, max_logits, lse_tensor = out
-    out_tensor = out_tensor.view(seq_len, heads, dim)
-    lse_tensor = lse_tensor.view(seq_len, heads)
-    max_logits = max_logits.view(seq_len, heads)
+    if skip_kernel_launch_if_dry_run():
+        out_tensor = torch.empty((seq_len, heads, dim), dtype=q.dtype, device=q.device)
+        max_logits = torch.empty((seq_len, heads), dtype=torch.float32, device=q.device)
+        lse_tensor = torch.empty_like(max_logits)
+    else:
+        args = [q_pack, kv, indices]
+        if topk_length is not None:
+            args.append(topk_length)
+        if row_masks is not None:
+            args.append(row_masks)
+        if attn_sink_pack is not None:
+            args.append(attn_sink_pack)
+        args.append(runtime_sm_scale)
+        args.extend((int(causal_window), int(compressed_kv_len), int(compress_ratio)))
+        out = kernel(*args)
+        out_tensor, max_logits, lse_tensor = out
+        out_tensor = out_tensor.view(seq_len, heads, dim)
+        lse_tensor = lse_tensor.view(seq_len, heads)
+        max_logits = max_logits.view(seq_len, heads)
     if return_max_logits:
         return out_tensor, max_logits, lse_tensor
     return out_tensor, lse_tensor

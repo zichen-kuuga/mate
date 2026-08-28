@@ -11,7 +11,7 @@ import torch
 import torch_musa  # noqa: F401
 
 from mate import flash_attn_combine  # noqa: F401
-from mate.execution_context import is_dry_run_enabled
+from mate.execution_context import is_dry_run_enabled, raise_complete_if_dry_run
 from mate.testing.flash_attn import attention_ref
 from mate.testing.operator import OpMode
 from mate.testing.operator.fmha import (
@@ -416,6 +416,7 @@ def _run_fmha_workload(workload: FmhaWorkload) -> None:
             pytest.skip(str(error))
         reference = operator.reference(inputs) if mode is OpMode.NORMAL else None
         outputs = operator.call(inputs)
+        raise_complete_if_dry_run()
         if reference is not None:
             operator.verify(inputs, outputs, reference)
 
@@ -521,6 +522,7 @@ def test_fp8_softcap_all_masked_block(workload: FmhaWorkload) -> None:
             reference = FmhaReference(out=out_ref, baseline_out=baseline_out)
 
         outputs = operator.call(inputs)
+        raise_complete_if_dry_run()
         if reference is not None:
             operator.verify(inputs, outputs, reference)
 

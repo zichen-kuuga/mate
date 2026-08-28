@@ -13,7 +13,7 @@ from .sparse_mla_decode_scheduled_common import (
     make_scheduled_decode_indices_loader,
     make_scheduled_decode_stage_value_shared,
 )
-from ...execution_context import raise_complete_if_dry_run
+from ...execution_context import skip_kernel_launch_if_dry_run
 from ...mate_runtime import get_physical_num_mps
 
 
@@ -1238,23 +1238,23 @@ def sparse_mla_fp8_decode_interface(
     )
     if verbose:
         kernel.show_source()
-    raise_complete_if_dry_run()
-    kv_latent_f8 = kv.view(torch.float8_e4m3fn)
-    kv_packed_bf16 = kv.view(torch.bfloat16)
-    kernel(
-        q,
-        kv_latent_f8,
-        kv_packed_bf16,
-        indices,
-        seq_lens,
-        unused_attn_sink,
-        scheduler_metadata,
-        num_splits,
-        glse,
-        out_partial,
-        out,
-        lse,
-        float(bmm1_scale),
-        float(bmm2_scale),
-    )
+    if not skip_kernel_launch_if_dry_run():
+        kv_latent_f8 = kv.view(torch.float8_e4m3fn)
+        kv_packed_bf16 = kv.view(torch.bfloat16)
+        kernel(
+            q,
+            kv_latent_f8,
+            kv_packed_bf16,
+            indices,
+            seq_lens,
+            unused_attn_sink,
+            scheduler_metadata,
+            num_splits,
+            glse,
+            out_partial,
+            out,
+            lse,
+            float(bmm1_scale),
+            float(bmm2_scale),
+        )
     return out, lse
