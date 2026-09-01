@@ -93,6 +93,7 @@ ffi::Array<ffi::Any> {{ func_name }} (
   constexpr int StagesV = {{ stages_v }};
   constexpr int NumQKConsumers = {{ consumers_qk }};
   constexpr int NumPVConsumers = {{ consumers_pv }};
+  constexpr int TileHeadDim = {{ tile_head_dim }};
   constexpr bool IsPackGQA = {{ 'true' if is_packgqa else 'false' }};
   constexpr bool IsEvenHeadDim = {{ 'true' if is_even_headdim else 'false' }};
   constexpr bool HasMetadata = {{ 'true' if has_metadata else 'false' }};
@@ -150,10 +151,11 @@ ffi::Array<ffi::Any> {{ func_name }} (
                                                          HasSeqlensRotary,
                                                          EnableCP,
                                                          HasAttentionChunk,
-                                                         NumPVConsumers>;
+                                                         NumPVConsumers,
+                                                         TileHeadDim>;
   using CollectiveEpilogue =
     mate::attention::fmha::CollectiveEpilogueFwd<ElementOut,
-                                                 CollectiveMainloop::TileShapePDV,
+                                                 CollectiveMainloop::TileShapePDVFull,
                                                  HasCuseqlensQ,
                                                  HasSequsedQ,
                                                  IsPackGQA,
@@ -430,7 +432,7 @@ ffi::Array<ffi::Any> {{ func_name }} (
 
     // Rotary
     .ptr_rotary_cos = static_cast<Element const*>(params.rotary_cos_ptr),
-    .shape_rotary = {params.seqlen_k, params.rotary_dim / 2},
+    .shape_rotary = {IsRotary ? static_cast<int>(rotary_cos.value().size(0)) : 0, params.rotary_dim / 2},
     .stride_rotary_cos = {params.rotary_dim / 2, _1{}},
     .ptr_rotary_sin = static_cast<Element const*>(params.rotary_sin_ptr),
     .stride_rotary_sin = {params.rotary_dim / 2, _1{}},

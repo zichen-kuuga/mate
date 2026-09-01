@@ -713,10 +713,10 @@ def flash_attn_varlen_func(
     cp_rank: int
         The rank of the current device within the CP group. Default 0.
     cp_tot_seqused_k: Optional[Tensor]
-        The **global** (across all CP ranks) cumulative key sequence lengths, shape
-        ``(batch_size + 1,)``, dtype ``int32``. Required when CP is enabled (``cp_world_size > 1``)
-        so that each rank can correctly compute causal masking boundaries against the full
-        key sequence. Ignored when ``cp_world_size == 1``.
+        The final **global** key sequence length for each batch across all CP ranks, shape
+        ``(batch_size,)``, dtype ``int32``. Required when CP is enabled (``cp_world_size > 1``)
+        so that each rank can compute masking boundaries against the full key sequence.
+        Ignored when ``cp_world_size == 1``.
 
     Returns
     -------
@@ -903,10 +903,12 @@ def flash_attn_with_kvcache(
     cp_rank: int
         The rank of the current device within the CP group. Default 0.
     cp_tot_seqused_k: Optional[Tensor]
-        The **global** (across all CP ranks) cumulative key sequence lengths, shape
-        ``(batch_size + 1,)``, dtype ``int32``. Required when CP is enabled (``cp_world_size > 1``)
-        so that each rank can correctly compute causal masking boundaries against the full
-        key sequence. Ignored when ``cp_world_size == 1``.
+        The final **global** key sequence length for each batch across all CP ranks, shape
+        ``(batch_size,)``, dtype ``int32``. Required when CP is enabled (``cp_world_size > 1``).
+        With AppendKV, each value must include the KV appended by all ranks in this call;
+        ``cache_seqlens`` remains the rank-local pre-append cache position. With rotary,
+        ``rotary_seqlens`` is the global pre-append position and each rank's new KV must use
+        the cyclic global positions owned by that rank. Ignored when ``cp_world_size == 1``.
     only_qv: bool
         Skip the QK score and use only the QV score.
 

@@ -361,6 +361,18 @@ COMBINE_WORKLOADS = [
     for num_splits, reuse_output in product((129, 256), (False, True))
 ]
 
+ADVANCED_HEAD_DIMS_AND_QV_MODES = (
+    tuple(
+        product(
+            ((192, 128), (128, 128), (64, 256), (64, 512)),
+            ((False, False), (True, False), (True, True)),
+        )
+    )
+    + tuple(product(((64, 64), (64, 128)), ((True, False), (True, True))))
+    + tuple(product(((384, 384), (512, 512)), ((False, False),)))
+)
+
+
 ADVANCED_WORKLOADS = [
     FmhaWorkload(
         api=FmhaApi.KVCACHE,
@@ -391,15 +403,14 @@ ADVANCED_WORKLOADS = [
         pack_gqa=True,
         num_splits=0,
     )
-    for dtype, page_size, (head_dim_qk, head_dim_v), (has_qv, only_qv), (
+    for dtype, page_size, ((head_dim_qk, head_dim_v), (has_qv, only_qv)), (
         seqlen_q,
         seqlen_k,
     ), batch_size in product(
         (torch.bfloat16, torch.float8_e4m3fn),
         (None, 32, 64),
-        ((192, 128), (128, 128), (64, 256), (64, 512)),
-        ((False, False), (True, False), (True, True)),
-        ((1, 339), (3, 1024), (64, 800), (3, 799), (16, 20000)),
+        ADVANCED_HEAD_DIMS_AND_QV_MODES,
+        ((1, 339), (3, 1024), (6, 800), (64, 800), (3, 799), (16, 20000)),
         (1, 43, 77),
     )
 ]

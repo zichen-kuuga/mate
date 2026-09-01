@@ -411,16 +411,16 @@ def headdim_selector(cfg):
 
 HEADDIM_TABLE: Dict[str, Dict[str, Any]] = {
     "128_128": {
-        "tile_mn": [(32, 64), (64, 64), (128, 64), (192, 64), (256, 64)],
-        "stages_kv": [(2, 2)],
+        "tile_mn": [(16, 64), (32, 64), (64, 64), (128, 64), (192, 64), (256, 64)],
+        "stages_kv": [(3, 3)],
     },
     "192_128": {
         "tile_mn": [(32, 64), (64, 64), (128, 64), (192, 64), (256, 64)],
         "stages_kv": [(1, 1)],
     },
     "256_256": {
-        "tile_mn": [(32, 64), (192, 64)],
-        "stages_kv": [(1, 1), (2, 2)],
+        "tile_mn": [(16, 64), (32, 64), (64, 64), (128, 64), (192, 64)],
+        "stages_kv": [(1, 1)],
     },
     "384_384": {
         "tile_mn": [(64, 64)],
@@ -503,6 +503,7 @@ specs_sel = [
         depends_on=("consumers_qk",),
         sweep=False,
     ),
+    ParamSpec(name="tile_head_dim", domain=[0], default=0),
 ]
 
 
@@ -833,6 +834,13 @@ def _fmha_fwd(
                 "seqlens_rotary must have dtype torch.int32"
             )
             assert seqlens_rotary.shape == (batch_size,)
+            if cp_world_size > 1:
+                assert seqlens_rotary.device == q.device, (
+                    "CP seqlens_rotary must be on the same device as q"
+                )
+                assert seqlens_rotary.stride(0) == 1, (
+                    "CP seqlens_rotary must be contiguous"
+                )
 
     if q_v is not None:
         assert head_dim_v <= 512, "q_v is only supported for value head dim <= 512"
@@ -891,17 +899,27 @@ def _fmha_fwd(
     kernel_pack_gqa = pack_gqa
 
     # CP sanity checks
-    assert cp_world_size > 0, (
-        "cp_world_size must be positive, required by downstream unified code path. Use 1 if CP is not enabled."
-    )
-    assert cp_world_size != 1 or cp_rank == 0, (
-        "When context parallelism is disabled, cp_rank must be zero"
-    )
-    assert cp_world_size == 1 or cp_tot_seqused_k is not None, (
-        "cp_tot_seqused_k must be provided when context parallelism is enabled."
-    )
+    assert cp_world_size > 0, "cp_world_size must be positive"
+    assert 0 <= cp_rank < cp_world_size, "cp_rank must be in [0, cp_world_size)"
+    if cp_world_size > 1:
+        assert cp_tot_seqused_k is not None, (
+            "cp_tot_seqused_k must be provided when context parallelism is enabled"
+        )
+        assert cp_tot_seqused_k.device == q.device, (
+            "cp_tot_seqused_k must be on the same device as q"
+        )
+        assert cp_tot_seqused_k.dtype == torch.int32, (
+            "cp_tot_seqused_k must have dtype torch.int32"
+        )
+        assert cp_tot_seqused_k.shape == (batch_size,), (
+            "cp_tot_seqused_k must contain one final global KV length per batch"
+        )
+        assert cp_tot_seqused_k.stride(0) == 1, "cp_tot_seqused_k must be contiguous"
     assert not (is_local and cp_world_size > 1), (
         "Local attention (sliding window) is not currently supported with context parallelism (cp_world_size > 1)."
+    )
+    assert cp_world_size == 1 or rotary_cos is None or seqlens_rotary is not None, (
+        "CP AppendKV rotary requires rotary_seqlens to contain global sequence offsets."
     )
 
     out_torch_dtype = torch.bfloat16 if q.dtype in _FP8_DTYPES else q.dtype
@@ -951,6 +969,7 @@ def _fmha_fwd(
         headdim_v_rounded,
         consumers_qk,
         consumers_pv,
+        tile_head_dim,
         enable_packgqa,
     ) = _get_fwd_kernel_config(
         max_seqlen_q,
@@ -963,6 +982,7 @@ def _fmha_fwd(
         q.dtype in _FP8_DTYPES,
         is_local and attention_chunk != 0,
     )
+    multi_chunk = tile_head_dim > 0
     # print(
     #     f"{tile_m=}, {tile_n=}, {stages_k=}, {stages_v=}, {headdim_rounded=}, {headdim_v_rounded=}, {consumers_qk=}, {consumers_pv=}, {enable_packgqa=}"
     # )
@@ -974,6 +994,8 @@ def _fmha_fwd(
         has_qv=q_v is not None,
         dtype=q.dtype,
     )
+    if multi_chunk and q_v is None:
+        use_lsu_load_k = use_lsu_load_v = use_lsu_load_k or use_lsu_load_v
     constexpr_dict = {
         "has_cu_seqlens_q": cu_seqlens_q is not None,
         "has_cu_seqlens_k": cu_seqlens_k is not None,
@@ -1004,6 +1026,7 @@ def _fmha_fwd(
         "head_dim_vo": headdim_v_rounded,
         "consumers_qk": consumers_qk,
         "consumers_pv": consumers_pv,
+        "tile_head_dim": tile_head_dim,
         "is_even_headdim": headdim_v_rounded == head_dim_v,
         "has_metadata": scheduler_metadata is not None,
         "enable_cp": cp_world_size > 1,

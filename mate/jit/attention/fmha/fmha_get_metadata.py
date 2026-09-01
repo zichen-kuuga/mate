@@ -374,6 +374,7 @@ def _fmha_get_metadata(
         headdim_v_rounded,
         consumers_qk,
         consumers_pv,
+        tile_head_dim,
         enable_packgqa,
     ) = _get_metadata_kernel_config(
         max_seqlen_q,
