@@ -346,9 +346,11 @@
       "id": "msa",
       "patterns": [
         "mate/msa_interface.py",
-        "mate/jit/msa_ops.py",
+        "mate/msa_kernels/**",
+        "mate/jit/msa_*.py",
         "include/mate/attention/msa/**",
         "csrc/templates/attention/msa/**",
+        "artifacts/msa/**",
         "mate/testing/operator/msa.py"
       ],
       "test_sets": ["msa"]
@@ -450,7 +452,8 @@
         "benchmarks/bench_mla_rope_quantize_fp8.py",
         "benchmarks/bench_mla_decode.py",
         "benchmarks/bench_sparse_mla.py",
-        "benchmarks/bench_msa_fwd.py"
+        "benchmarks/bench_msa_*.py",
+        "benchmarks/analyze_msa_*.py"
       ],
       "test_sets": ["mla", "sparse_mla", "msa"]
     },
@@ -580,7 +583,7 @@
     },
     {
       "id": "test-msa",
-      "patterns": ["tests/test_msa_fwd.py", "tests/test_msa_interface.py"],
+      "patterns": ["tests/test_msa*.py"],
       "test_sets": ["msa"]
     },
     {
