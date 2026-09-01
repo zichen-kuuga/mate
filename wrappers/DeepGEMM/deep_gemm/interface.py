@@ -28,11 +28,6 @@ from .utils import get_mk_alignment_for_contiguous_layout
 from .utils.w4a8 import _is_packed_fp4, _prepare_m_grouped_w4a8_operands
 
 
-def _reject_unsupported_parameters(parameter: object) -> None:
-    if parameter is not None:
-        raise ValueError("parameter is not supported by Mate; leave it unset")
-
-
 def bf16_gemm_nt(
     a: torch.Tensor,
     b: torch.Tensor,
@@ -168,9 +163,9 @@ def m_grouped_bf16_gemm_nt_contiguous(
     backend: str = "auto",
 ):
     _ = compiled_dims
-    _reject_unsupported_parameters(use_psum_layout)
-    _reject_unsupported_parameters(ensure_zero_padding)
-    _reject_unsupported_parameters(expected_m_for_psum_layout)
+    assert use_psum_layout is None
+    assert ensure_zero_padding is None
+    assert expected_m_for_psum_layout is None
     if alignment_m is None:
         alignment_m = get_mk_alignment_for_contiguous_layout()
 
@@ -229,10 +224,10 @@ def m_grouped_fp8_fp4_gemm_nt_contiguous(
     backend: str = "auto",
 ):
     _ = compiled_dims
-    _reject_unsupported_parameters(disable_ue8m0_cast)
-    _reject_unsupported_parameters(use_psum_layout)
-    _reject_unsupported_parameters(ensure_zero_padding)
-    _reject_unsupported_parameters(expected_m_for_psum_layout)
+    assert disable_ue8m0_cast is None or disable_ue8m0_cast is True
+    assert use_psum_layout is None
+    assert ensure_zero_padding is None
+    assert expected_m_for_psum_layout is None
 
     a_is_fp4 = _is_packed_fp4(a[0])
     b_is_fp4 = _is_packed_fp4(b[0])
@@ -261,8 +256,8 @@ def m_grouped_fp8_fp4_gemm_nt_contiguous(
     if b_is_fp4:
         raise ValueError("Mate W4A8 requires FP8 E4M3 A and packed FP4 B")
 
-    _reject_unsupported_parameters(recipe_a)
-    _reject_unsupported_parameters(recipe_b)
+    assert recipe_a is None
+    assert recipe_b is None
     if not a_is_fp8 or not b_is_fp8:
         raise ValueError(
             "m_grouped_fp8_fp4_gemm_nt_contiguous expects FP8 A and B tensors"
@@ -326,7 +321,7 @@ def m_grouped_fp8_fp4_gemm_nt_masked(
     backend: str = "auto",
 ):
     _ = compiled_dims
-    _reject_unsupported_parameters(disable_ue8m0_cast)
+    assert disable_ue8m0_cast is None or disable_ue8m0_cast is True
 
     a_is_fp4 = _is_packed_fp4(a[0])
     b_is_fp4 = _is_packed_fp4(b[0])
@@ -357,8 +352,8 @@ def m_grouped_fp8_fp4_gemm_nt_masked(
     if b_is_fp4:
         raise ValueError("Mate W4A8 requires FP8 E4M3 A and packed FP4 B")
 
-    _reject_unsupported_parameters(recipe_a)
-    _reject_unsupported_parameters(recipe_b)
+    assert recipe_a is None
+    assert recipe_b is None
     if not a_is_fp8 or not b_is_fp8:
         raise ValueError("m_grouped_fp8_fp4_gemm_nt_masked expects FP8 A and B tensors")
 
@@ -389,8 +384,8 @@ def k_grouped_fp8_gemm_tn_contiguous(
     use_psum_layout: Optional[bool] = None,
 ):
     _ = compiled_dims
-    _reject_unsupported_parameters(ks_cpu)
-    _reject_unsupported_parameters(use_psum_layout)
+    assert ks_cpu is None
+    assert use_psum_layout is None
     if a[0].shape[0] != b[0].shape[0]:
         raise ValueError("a.shape[0] and b.shape[0] must be the same")
     if c is not None:
@@ -522,8 +517,8 @@ def k_grouped_bf16_gemm_tn_contiguous(
     use_psum_layout: Optional[bool] = None,
 ):
     _ = compiled_dims
-    _reject_unsupported_parameters(ks_cpu)
-    _reject_unsupported_parameters(use_psum_layout)
+    assert ks_cpu is None
+    assert use_psum_layout is None
     if a.shape[0] != b.shape[0]:
         raise ValueError("a.shape[0] and b.shape[0] must be the same")
     if c is not None:
@@ -817,7 +812,7 @@ def get_paged_mqa_logits_metadata(
     Tensor
         Schedule metadata, shape ``(num_mps + 1, 2)``
     """
-    _reject_unsupported_parameters(indices)
+    assert indices is None
     return mate_get_paged_mqa_logits_metadata(context_lens, block_kv, num_mps)
 
 
@@ -872,7 +867,7 @@ def fp8_paged_mqa_logits(
     Tensor
         FP32 logits, shape ``(batch_size * next_n, max_context_len)``
     """
-    _reject_unsupported_parameters(indices)
+    assert indices is None
     return mate_fp8_paged_mqa_logits(
         q,
         kv_cache,
