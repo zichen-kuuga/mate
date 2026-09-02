@@ -1,7 +1,7 @@
 import functools
 from pathlib import Path
 import torch
-from typing import Optional, Dict, Any, Mapping, Sequence
+from typing import Optional, Dict, Any, Mapping, Sequence, cast
 import math
 
 import hashlib
@@ -121,13 +121,16 @@ def _dtype_from_config(cfg: Mapping[str, object]) -> torch.dtype:
 
 def _select_lsu_load_kv_for_config(cfg: Mapping[str, object]) -> tuple[bool, bool]:
     dtype = _dtype_from_config(cfg)
-    return _select_lsu_load_kv(
+    use_lsu_load_k, use_lsu_load_v = _select_lsu_load_kv(
         paged_kv=bool(cfg["paged_kv"]),
         page_size=_paged_kv_tme_page_size(dtype),
         has_leftpad_k=bool(cfg["has_leftpad_k"]),
         has_qv=bool(cfg["has_qv"]),
         dtype=dtype,
     )
+    if cast(int, cfg["tile_head_dim"]) > 0 and not cast(bool, cfg["has_qv"]):
+        use_lsu_load_k = use_lsu_load_v = use_lsu_load_k or use_lsu_load_v
+    return use_lsu_load_k, use_lsu_load_v
 
 
 CONFIG_TABLE: Dict[int, Dict[str, Any]] = {
@@ -146,7 +149,15 @@ CONFIG_TABLE: Dict[int, Dict[str, Any]] = {
     },
     2: {
         "dtype": [torch.bfloat16],
-        "headdim": [(128, 128), (192, 128), (256, 256)],
+        "headdim": [
+            (128, 128),
+            (192, 128),
+            (256, 256),
+            (64, 256),
+            (64, 512),
+            (384, 384),
+            (512, 512),
+        ],
         "head_ratio": [1, 4, 5, 8, 12, 16],
         "mode_q": ["ragged"],
         "mode_k": ["normal", "ragged", "padded"],
@@ -223,6 +234,7 @@ mode_k = [
             "paged_kv",
             "has_leftpad_k",
             "has_qv",
+            "tile_head_dim",
         ),
         sweep=False,
     ),
@@ -234,6 +246,7 @@ mode_k = [
             "paged_kv",
             "has_leftpad_k",
             "has_qv",
+            "tile_head_dim",
         ),
         sweep=False,
     ),
@@ -331,8 +344,9 @@ score_mode = [
 specs_attn = [
     ParamSpec(
         name="has_qv",
-        domain=[False],
+        domain=lambda cfg: HEADDIM_TABLE[headdim_selector(cfg)]["has_qv"],
         default=False,
+        depends_on=("headdim",),
     ),
     ParamSpec(
         name="only_qv",
@@ -403,8 +417,14 @@ def headdim_selector(cfg):
         return "192_128"
     elif hd == (256, 256):
         return "256_256"
-    # elif hd == (384, 384):
-    #     return "384_384"
+    elif hd == (64, 256):
+        return "64_256"
+    elif hd == (64, 512):
+        return "64_512"
+    elif hd == (384, 384):
+        return "384_384"
+    elif hd == (512, 512):
+        return "512_512"
     else:
         raise ValueError(f"Unsupported headdim {hd}")
 
@@ -413,18 +433,44 @@ HEADDIM_TABLE: Dict[str, Dict[str, Any]] = {
     "128_128": {
         "tile_mn": [(16, 64), (32, 64), (64, 64), (128, 64), (192, 64), (256, 64)],
         "stages_kv": [(3, 3)],
+        "has_qv": [False],
+        "tile_head_dim": [0],
     },
     "192_128": {
         "tile_mn": [(32, 64), (64, 64), (128, 64), (192, 64), (256, 64)],
         "stages_kv": [(1, 1)],
+        "has_qv": [False],
+        "tile_head_dim": [0],
     },
     "256_256": {
         "tile_mn": [(16, 64), (32, 64), (64, 64), (128, 64), (192, 64)],
         "stages_kv": [(1, 1)],
+        "has_qv": [False],
+        "tile_head_dim": [0],
+    },
+    "64_256": {
+        "tile_mn": [(32, 64), (64, 64), (128, 64)],
+        "stages_kv": [(1, 1)],
+        "has_qv": [True],
+        "tile_head_dim": [0],
+    },
+    "64_512": {
+        "tile_mn": [(64, 64), (128, 64)],
+        "stages_kv": [(4, 4)],
+        "has_qv": [True],
+        "tile_head_dim": [64],
     },
     "384_384": {
-        "tile_mn": [(64, 64)],
-        "stages_kv": [(1, 1)],
+        "tile_mn": [(64, 64), (128, 64)],
+        "stages_kv": [(4, 4)],
+        "has_qv": [False],
+        "tile_head_dim": [128],
+    },
+    "512_512": {
+        "tile_mn": [(64, 64), (128, 64)],
+        "stages_kv": [(3, 3)],
+        "has_qv": [False],
+        "tile_head_dim": [128],
     },
 }
 specs_sel = [
@@ -493,8 +539,10 @@ specs_sel = [
     ),
     ParamSpec(
         name="consumers_qk",
-        compute=lambda cfg: ceil_div(cfg["tile_m"], 64),
-        depends_on=("tile_m",),
+        compute=lambda cfg: ceil_div(
+            cfg["tile_m"], 32 if cfg["tile_head_dim"] > 0 else 64
+        ),
+        depends_on=("tile_m", "tile_head_dim"),
         sweep=False,
     ),
     ParamSpec(
@@ -503,7 +551,12 @@ specs_sel = [
         depends_on=("consumers_qk",),
         sweep=False,
     ),
-    ParamSpec(name="tile_head_dim", domain=[0], default=0),
+    ParamSpec(
+        name="tile_head_dim",
+        domain=domain_by_case(headdim_selector, HEADDIM_TABLE, "tile_head_dim"),
+        default=0,
+        depends_on=("headdim",),
+    ),
 ]
 
 

@@ -180,6 +180,9 @@ def _get_fwd_kernel_config(
     is_fp8: bool = False,
     is_high_regpressure: bool = False,
 ):
+    packgqa_alignment = 128 // (element_size * 8)
+    if headdim % packgqa_alignment != 0 or headdim_v % packgqa_alignment != 0:
+        enable_packgqa = False
     headdim, headdim_v = _roundup_headdim(headdim, headdim_v)
 
     candidate_tile_m, enable_packgqa = _get_tile_m(m, head_ratio, enable_packgqa)

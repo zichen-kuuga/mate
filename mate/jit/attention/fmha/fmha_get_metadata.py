@@ -388,7 +388,9 @@ def _fmha_get_metadata(
         is_local and attention_chunk != 0,
     )
 
-    packgqa = enable_packgqa if kernel_packgqa is None else kernel_packgqa
+    packgqa = (
+        enable_packgqa  # here packgqa may turn off if headdim is not 128-bit aligned.
+    )
     # num_warps = 1 << (math.ceil(batch_size / 31) - 1).bit_length()
     num_warps = min(math.ceil(batch_size / 31), 32)
     constexpr_dict = {
