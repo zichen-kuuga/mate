@@ -218,6 +218,7 @@
       "id": "masked-moe-mixed-gemm",
       "patterns": [
         "mate/jit/gemm/masked_moe_gemm_mixed_dtype.py",
+        "include/mate/gemm/deep_gemm/mp31_masked_moe_gemm_mixed_dtype.hpp",
         "csrc/templates/gemm/masked_moe_gemm_mixed_dtype/**"
       ],
       "test_sets": ["gemm"]
