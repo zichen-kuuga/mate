@@ -16,6 +16,7 @@ from mate.execution_context import (
     is_dry_run_enabled,
 )
 from mate.testing.arch import MUSA_ARCH_CHECKER_ATTR, MUSA_ARCH_REQUIREMENT_ATTR
+from mate.testing.operators import MATE_BITWISE_CHECKS_ENV
 
 
 _ENV_ENABLE = "MATE_PYTEST_GUARD_ALLOC"
@@ -205,6 +206,16 @@ def pytest_addoption(parser: pytest.Parser) -> None:
             f"Equivalent to setting {MATE_DRY_RUN_ENV}=1."
         ),
     )
+    parser.addoption(
+        "--bitwise-checks",
+        action="store",
+        type=int,
+        default=None,
+        help=(
+            "Repeat each Operator call N additional times and require exact outputs. "
+            f"Overrides {MATE_BITWISE_CHECKS_ENV}."
+        ),
+    )
     group = parser.getgroup("mate-guard")
     group.addoption(
         "--guard-alloc",
@@ -307,6 +318,23 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    bitwise_checks = config.getoption("bitwise_checks")
+    if bitwise_checks is None:
+        value = os.environ.get(MATE_BITWISE_CHECKS_ENV)
+        if value is not None:
+            try:
+                bitwise_checks = int(value)
+            except ValueError as error:
+                raise pytest.UsageError(
+                    f"{MATE_BITWISE_CHECKS_ENV} must be an integer, got {value!r}"
+                ) from error
+    if bitwise_checks is not None:
+        if bitwise_checks < 1:
+            raise pytest.UsageError(
+                f"--bitwise-checks and {MATE_BITWISE_CHECKS_ENV} must be at least 1"
+            )
+        os.environ[MATE_BITWISE_CHECKS_ENV] = str(bitwise_checks)
+
     if config.getoption("dry_run"):
         os.environ[MATE_DRY_RUN_ENV] = "1"
         is_dry_run_enabled.cache_clear()

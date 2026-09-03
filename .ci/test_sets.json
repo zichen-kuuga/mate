@@ -167,13 +167,15 @@
         "mate/testing/__init__.py",
         "mate/testing/arch.py",
         "mate/testing/utils.py",
+        "mate/testing/operators/__init__.py",
         "csrc/guard_allocator.cpp",
         "csrc/mate_utils.hpp",
         "csrc/op_utils.hpp",
         "csrc/tvm_ffi_utils.hpp",
         "include/mate/common/**",
         "mate/**/operator/__init__.py",
-        "mate/**/operator/operator.py"
+        "mate/**/operator/operator.py",
+        "mate/**/operator/operator_*.py"
       ],
       "full": true
     },
@@ -278,7 +280,8 @@
     {
       "id": "fmha-python",
       "patterns": [
-        "mate/**/operator/fmha.py",
+        "mate/testing/operator/fmha.py",
+        "mate/testing/operators/fmha.py",
         "mate/mha_interface.py",
         "mate/jit/attention/**",
         "csrc/templates/attention/fmha/**",
@@ -352,7 +355,7 @@
         "include/mate/attention/msa/**",
         "csrc/templates/attention/msa/**",
         "artifacts/msa/**",
-        "mate/testing/operator/msa.py"
+        "mate/testing/operators/msa.py"
       ],
       "test_sets": ["msa"]
     },

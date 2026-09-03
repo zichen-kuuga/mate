@@ -10,8 +10,8 @@ import mate
 from mate import msa_interface as msa
 from mate.execution_context import is_dry_run_enabled, raise_complete_if_dry_run
 from mate.testing import supported_musa_compute_capability
-from mate.testing.operator import OpMode
-from mate.testing.operator.msa import (
+from mate.testing.operators import OpMode
+from mate.testing.operators.msa import (
     MsaApi,
     MsaKernelMode,
     MsaKvLayout,

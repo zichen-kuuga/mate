@@ -11,7 +11,13 @@ import torch
 from torch._subclasses.fake_tensor import unset_fake_temporarily
 
 from mate import msa_interface as msa
-from mate.testing.operator import Operator
+from .operator import (
+    Operator,
+    OperatorInputs,
+    OperatorOutputs,
+    OperatorReference,
+    OperatorWorkload,
+)
 
 _FP8_E4M3_DTYPE = getattr(torch, "float8_e4m3fn", None)
 _DTYPE_NAMES = {
@@ -47,7 +53,7 @@ class UnsupportedMsaWorkload(ValueError):
 
 
 @dataclass(frozen=True, kw_only=True)
-class MsaWorkload:
+class MsaWorkload(OperatorWorkload):
     api: MsaApi
     num_q_heads: int
     num_kv_heads: int
@@ -190,7 +196,7 @@ class MsaWorkload:
 
 
 @dataclass(kw_only=True)
-class MsaInputs:
+class MsaInputs(OperatorInputs):
     workload: MsaWorkload | None = None
 
     q: torch.Tensor | None = None
@@ -209,7 +215,7 @@ class MsaInputs:
 
 
 @dataclass(frozen=True, kw_only=True)
-class MsaOutputs:
+class MsaOutputs(OperatorOutputs):
     out: torch.Tensor | None = None
     lse: torch.Tensor | None = None
     max_score: torch.Tensor | None = None
@@ -217,17 +223,17 @@ class MsaOutputs:
 
 
 @dataclass(frozen=True, kw_only=True)
-class MsaReference:
+class MsaReference(OperatorReference):
     out: torch.Tensor | None = None
     out_fp32: torch.Tensor | None = None
     max_score: torch.Tensor | None = None
     selected_blocks: torch.Tensor | None = None
 
 
-class MsaOperator(Operator[MsaWorkload, MsaInputs, MsaOutputs, MsaReference]):
+class MsaOperator(Operator):
     """Generate, invoke, reference, and verify MSA workloads."""
 
-    def generate(self, workload: MsaWorkload) -> MsaInputs:
+    def generate(self, workload):
         self._seed(workload.seed, workload.device)
         if workload.api is MsaApi.MAXSCORE:
             return self._generate_maxscore(workload)
@@ -235,7 +241,7 @@ class MsaOperator(Operator[MsaWorkload, MsaInputs, MsaOutputs, MsaReference]):
             return self._generate_sparse_topk(workload)
         return self._generate_sparse_fwd(workload)
 
-    def call(self, inputs: MsaInputs) -> MsaOutputs:
+    def call(self, inputs):
         workload = inputs.workload
         if workload is None:
             raise ValueError("operator inputs must carry their workload")
@@ -245,7 +251,7 @@ class MsaOperator(Operator[MsaWorkload, MsaInputs, MsaOutputs, MsaReference]):
             return self._call_sparse_topk(inputs)
         return self._call_sparse_fwd(inputs)
 
-    def reference(self, inputs: MsaInputs) -> MsaReference:
+    def reference(self, inputs):
         workload = inputs.workload
         if workload is None:
             raise ValueError("operator inputs must carry their workload")
@@ -257,9 +263,9 @@ class MsaOperator(Operator[MsaWorkload, MsaInputs, MsaOutputs, MsaReference]):
 
     def verify(
         self,
-        inputs: MsaInputs,
-        outputs: MsaOutputs,
-        reference: MsaReference,
+        inputs,
+        outputs,
+        reference,
     ) -> None:
         workload = inputs.workload
         if workload is None:
