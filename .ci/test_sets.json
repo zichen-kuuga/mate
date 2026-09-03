@@ -83,6 +83,13 @@
       "preflight_tests": [],
       "ci_job": "mate"
     },
+    "norm": {
+      "tests": [
+        "tests/test_norm.py"
+      ],
+      "preflight_tests": [],
+      "ci_job": "mate"
+    },
     "sage_attention": {
       "tests": ["tests/test_sage_attention_interface.py"],
       "preflight_tests": [],
@@ -360,6 +367,11 @@
       "test_sets": ["msa"]
     },
     {
+      "id": "norm",
+      "patterns": ["mate/norm/__init__.py", "mate/norm/tilelang/**"],
+      "test_sets": ["norm"]
+    },
+    {
       "id": "kda",
       "patterns": [
         "mate/kda.py",
@@ -486,6 +498,11 @@
       "full": true
     },
     {
+      "id": "benchmarks-norm",
+      "patterns": ["benchmarks/bench_norm_tilelang.py"],
+      "test_sets": ["norm"]
+    },
+    {
       "id": "wrapper-deep-gemm",
       "patterns": ["wrappers/DeepGEMM/**"],
       "test_sets": ["deep_gemm", "hyperconnection", "mega_moe"]
@@ -493,7 +510,7 @@
     {
       "id": "wrapper-flash-infer",
       "patterns": ["wrappers/FlashInfer/**"],
-      "test_sets": ["bmm", "groupwise_gemm", "gemm"]
+      "test_sets": ["bmm", "groupwise_gemm", "gemm", "norm"]
     },
     {
       "id": "wrapper-flash-kda",
@@ -589,6 +606,14 @@
       "id": "test-msa",
       "patterns": ["tests/test_msa*.py"],
       "test_sets": ["msa"]
+    },
+    {
+      "id": "test-norm",
+      "patterns": [
+        "tests/test_flashinfer_norm_wrapper.py",
+        "tests/test_norm*.py"
+      ],
+      "test_sets": ["norm"]
     },
     {
       "id": "test-sage-attention",
