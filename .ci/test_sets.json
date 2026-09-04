@@ -458,7 +458,8 @@
         "benchmarks/bench_flash_attn_bwd.py",
         "benchmarks/bench_flash_attn_bwd_split_dq.py",
         "benchmarks/bench_flash_attn_config.py",
-        "benchmarks/bench_flash_attn_token_sweep.py"
+        "benchmarks/bench_flash_attn_token_sweep.py",
+        "benchmarks/flash_attention_bwd_shape_list.json"
       ],
       "test_sets": ["fmha", "fmha_bwd"]
     },

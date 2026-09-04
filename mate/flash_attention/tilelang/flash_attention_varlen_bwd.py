@@ -42,13 +42,11 @@ _UNSPLIT_DQ_BLOCK_N = 64
 _LOG2E = 1.44269504
 
 
-def _select_bwd_plan(dim, deterministic, heads_q_eq_heads_kv=True):
+def _select_bwd_plan(dim, deterministic):
     if dim == 256:
         return "split_separate" if deterministic else "split"
     if dim == 128:
-        if deterministic or not heads_q_eq_heads_kv:
-            return "unsplit_separate"
-        return "unsplit"
+        return "unsplit_separate" if deterministic else "unsplit"
     raise NotImplementedError(
         f"TileLang FlashAttention backward currently supports dim 128 or 256, got {dim}"
     )
@@ -323,7 +321,7 @@ def flashattn_bwd_ws(
     softcap = float(softcap)
     has_softcap = softcap > 0.0
     smscale, rln2_scale = _resolve_backward_scales(dim, smscale)
-    plan = _select_bwd_plan(dim, deterministic, heads_q_eq_heads_kv)
+    plan = _select_bwd_plan(dim, deterministic)
     if plan.endswith("_separate"):
         kernel = _make_separate_bwd_kernel(
             plan,
@@ -561,7 +559,7 @@ def flashattn_varlen_bwd_interface(
 
     smscale, rln2_scale = _resolve_backward_scales(actual_qk_dim, smscale)
 
-    plan = _select_bwd_plan(kernel_dim, deterministic, heads_q_eq_heads_kv)
+    plan = _select_bwd_plan(kernel_dim, deterministic)
 
     batch = cu_seqlens_q.numel() - 1 if is_varlen else q.shape[0]
     _check_seqused("seqused_q", seqused_q, batch)
