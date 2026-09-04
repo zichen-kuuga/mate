@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from contextlib import contextmanager, nullcontext
 from functools import lru_cache, wraps
-from typing import Any, Callable, TypeVar
+from typing import Any, Callable, ContextManager, TypeVar
 
 from torch._guards import active_fake_mode
 
@@ -21,14 +21,22 @@ def is_dry_run_enabled() -> bool:
     return os.environ.get(MATE_DRY_RUN_ENV, "0") == "1"
 
 
+def _fake_tensor_mode(
+    allow_non_fake_inputs: bool = False,
+) -> ContextManager[Any]:
+    if active_fake_mode() is not None:
+        return nullcontext()
+    return FakeTensorMode(allow_non_fake_inputs=allow_non_fake_inputs)
+
+
 @contextmanager
-def dry_run_context():
+def dry_run_context(allow_non_fake_inputs: bool = False):
     """Enable MATE dry-run behavior and fake tensors for one execution scope."""
     previous = os.environ.get(MATE_DRY_RUN_ENV)
     os.environ[MATE_DRY_RUN_ENV] = "1"
     is_dry_run_enabled.cache_clear()
     try:
-        with FakeTensorMode(allow_non_fake_inputs=True):
+        with _fake_tensor_mode(allow_non_fake_inputs=allow_non_fake_inputs):
             yield
     finally:
         if previous is None:
@@ -36,25 +44,6 @@ def dry_run_context():
         else:
             os.environ[MATE_DRY_RUN_ENV] = previous
         is_dry_run_enabled.cache_clear()
-
-
-def maybe_fake_tensor_mode(fake: bool | None = True):
-    """
-    One way to populate/pre-compile cache is to use torch fake tensor mode,
-    which does not allocate actual GPU tensors but retains tensor shape/dtype
-    metadata for cute.compile.
-    """
-
-    def decorator(fn):
-        @wraps(fn)
-        def wrapper(*args, **kwargs):
-            use_fake_mode = is_dry_run_enabled() if fake is None else fake
-            with FakeTensorMode() if use_fake_mode else nullcontext():
-                return fn(*args, **kwargs)
-
-        return wrapper
-
-    return decorator
 
 
 def is_fake_mode() -> bool:

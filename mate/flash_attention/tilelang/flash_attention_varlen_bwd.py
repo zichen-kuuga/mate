@@ -1,8 +1,10 @@
 # ruff: noqa
 # type: ignore
 import torch
+from packaging.version import Version
 
 from ...execution_context import skip_kernel_launch_if_dry_run
+from ...jit.cpp_ext import get_mcc_version
 from ._flash_attention_bwd_common import (
     _check_attention_strides,
     _contiguous_cosize_bytes,
@@ -40,13 +42,24 @@ _UNSPLIT_DKDV_BLOCK_N = 128
 _UNSPLIT_DQ_BLOCK_M = 128
 _UNSPLIT_DQ_BLOCK_N = 64
 _LOG2E = 1.44269504
+_MCC_BWD_D128_GQA_WORKAROUND_CUTOFF = Version("5.2.0")
 
 
-def _select_bwd_plan(dim, deterministic):
+def _select_bwd_plan(dim, deterministic, heads_q_eq_heads_kv=True):
     if dim == 256:
         return "split_separate" if deterministic else "split"
     if dim == 128:
-        return "unsplit_separate" if deterministic else "unsplit"
+        if deterministic:
+            return "unsplit_separate"
+        if not heads_q_eq_heads_kv:
+            mcc_version = get_mcc_version()
+            # MTCC <= 5.2.0 can crash when compiling the monolithic D128 GQA kernel.
+            if (
+                mcc_version is not None
+                and mcc_version <= _MCC_BWD_D128_GQA_WORKAROUND_CUTOFF
+            ):
+                return "unsplit_separate"
+        return "unsplit"
     raise NotImplementedError(
         f"TileLang FlashAttention backward currently supports dim 128 or 256, got {dim}"
     )
@@ -321,7 +334,7 @@ def flashattn_bwd_ws(
     softcap = float(softcap)
     has_softcap = softcap > 0.0
     smscale, rln2_scale = _resolve_backward_scales(dim, smscale)
-    plan = _select_bwd_plan(dim, deterministic)
+    plan = _select_bwd_plan(dim, deterministic, heads_q_eq_heads_kv)
     if plan.endswith("_separate"):
         kernel = _make_separate_bwd_kernel(
             plan,
@@ -559,7 +572,7 @@ def flashattn_varlen_bwd_interface(
 
     smscale, rln2_scale = _resolve_backward_scales(actual_qk_dim, smscale)
 
-    plan = _select_bwd_plan(kernel_dim, deterministic)
+    plan = _select_bwd_plan(kernel_dim, deterministic, heads_q_eq_heads_kv)
 
     batch = cu_seqlens_q.numel() - 1 if is_varlen else q.shape[0]
     _check_seqused("seqused_q", seqused_q, batch)

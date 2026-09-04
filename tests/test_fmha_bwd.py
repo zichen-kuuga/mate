@@ -7,7 +7,6 @@ import torch_musa  # noqa: F401
 from mate import flash_attn_varlen_func
 from mate.execution_context import (
     is_dry_run_enabled,
-    maybe_fake_tensor_mode,
     raise_complete_if_dry_run,
 )
 from mate.flash_attention.tilelang.flash_attention_varlen_bwd import (
@@ -356,7 +355,6 @@ def _dry_run_fmha_forward_backward(
 
 
 @supported_musa_compute_capability([31])
-@maybe_fake_tensor_mode(fake=None)
 @pytest.mark.parametrize(
     "seq_lens",
     [
@@ -533,7 +531,6 @@ def test_varlen_fast_attn(
 
 
 @supported_musa_compute_capability([31])
-@maybe_fake_tensor_mode(fake=None)
 @pytest.mark.parametrize("seq_lens", [[(511, 511)], [(63, 63)]])
 @pytest.mark.parametrize("num_heads", [(6, 1), (6, 6)])
 @pytest.mark.parametrize(

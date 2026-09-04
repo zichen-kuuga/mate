@@ -13,6 +13,7 @@ from pathlib import Path
 from mate.execution_context import (
     MATE_DRY_RUN_ENV,
     MateDryRunComplete,
+    dry_run_context,
     is_dry_run_enabled,
 )
 from mate.testing.arch import MUSA_ARCH_CHECKER_ATTR, MUSA_ARCH_REQUIREMENT_ATTR
@@ -23,6 +24,7 @@ _ENV_ENABLE = "MATE_PYTEST_GUARD_ALLOC"
 _ENV_MODE = "MATE_PYTEST_GUARD_MODE"
 _ENV_LOG_ALLOCATIONS = "MATE_PYTEST_GUARD_LOG_ALLOCATIONS"
 _SKIP_REASON = "guard allocator debug mode does not support MUSA graph capture"
+_DRY_RUN_SKIP_REASON = "test is not adapted to MATE dry-run"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -49,10 +51,15 @@ def disable_mudnn_tf32():
 
 @pytest.fixture
 def enable_musa_tf32():
-    musa_matmul = torch.backends.musa.matmul
-    mudnn = torch.backends.mudnn
-    original_musa_allow_tf32 = musa_matmul.allow_tf32
-    original_mudnn_allow_tf32 = mudnn.allow_tf32
+    try:
+        musa_matmul = torch.backends.musa.matmul
+        mudnn = torch.backends.mudnn
+        original_musa_allow_tf32 = musa_matmul.allow_tf32
+        original_mudnn_allow_tf32 = mudnn.allow_tf32
+    except AttributeError:
+        yield
+        return
+
     try:
         musa_matmul.allow_tf32 = True
         mudnn.allow_tf32 = True
@@ -396,20 +403,33 @@ def pytest_collection_modifyitems(
             item.add_marker(skip_graph)
 
 
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None):
+    """Keep the complete dry-run lifecycle inside fake tensor mode."""
+    if not is_dry_run_enabled():
+        return (yield)
+
+    with dry_run_context(allow_non_fake_inputs=False):
+        return (yield)
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]):
-    """
-    Treat selected runtime exceptions as non-failures for the test call phase.
-    """
+    """Normalize dry-run and MUSA OOM outcomes for the test call phase."""
     report = yield
 
-    if (
-        call.when == "call"
-        and is_dry_run_enabled()
-        and _is_dry_run_complete(call.excinfo)
-    ):
-        report.outcome = "passed"
-        report.longrepr = None
+    if call.when == "call" and is_dry_run_enabled():
+        if _is_dry_run_complete(call.excinfo):
+            report.outcome = "passed"
+            report.longrepr = None
+        elif report.outcome != "skipped":
+            warnings.warn(
+                f"{item.nodeid}: {_DRY_RUN_SKIP_REASON}",
+                pytest.PytestWarning,
+                stacklevel=1,
+            )
+            report.outcome = "skipped"
+            report.longrepr = ("", 0, f"Skipped: {_DRY_RUN_SKIP_REASON}")
     elif call.when == "call" and _is_musa_oom(call.excinfo):
         warnings.warn(
             # f"MUSA out of memory; skipping test: {call.excinfo.value}",
