@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="560" viewBox="0 0 900 560">
+  <title>K2 H=84 roofline</title>
+  <desc>Log-log roofline for MTT S5000 MP31, BF16 peak 437 TFLOPS and 1.6 TB/s bandwidth.</desc>
+  <rect width="900" height="560" fill="white"/>
+  <style>
+    text { font-family: sans-serif; fill: #222; font-size: 13px; }
+    .grid { stroke: #e6e6e6; stroke-width: 1; }
+    .axis { stroke: #222; stroke-width: 1.5; }
+    .roof { fill: none; stroke: #d62728; stroke-width: 3; }
+    .measured { fill: #1f77b4; stroke: white; stroke-width: 1.5; }
+    .theory { fill: none; stroke: #2ca02c; stroke-width: 2; stroke-dasharray: 7,5; }
+    .legend { font-size: 12px; }
+  </style>
+  <text x="450" y="24" text-anchor="middle" font-size="17">K2 roofline, H=84, D=128, C=16</text>
+
+  <!-- log2 axes: x=1..512 FLOP/Byte, y=1..512 TFLOPS -->
+  <g>
+    <line class="grid" x1="90" y1="470" x2="850" y2="470"/>
+    <line class="grid" x1="90" y1="423" x2="850" y2="423"/>
+    <line class="grid" x1="90" y1="376" x2="850" y2="376"/>
+    <line class="grid" x1="90" y1="329" x2="850" y2="329"/>
+    <line class="grid" x1="90" y1="282" x2="850" y2="282"/>
+    <line class="grid" x1="90" y1="235" x2="850" y2="235"/>
+    <line class="grid" x1="90" y1="188" x2="850" y2="188"/>
+    <line class="grid" x1="90" y1="141" x2="850" y2="141"/>
+    <line class="grid" x1="90" y1="94" x2="850" y2="94"/>
+    <line class="grid" x1="90" y1="47" x2="850" y2="47"/>
+    <line class="grid" x1="90" y1="45" x2="90" y2="470"/>
+    <line class="grid" x1="174.44" y1="45" x2="174.44" y2="470"/>
+    <line class="grid" x1="258.89" y1="45" x2="258.89" y2="470"/>
+    <line class="grid" x1="343.33" y1="45" x2="343.33" y2="470"/>
+    <line class="grid" x1="427.78" y1="45" x2="427.78" y2="470"/>
+    <line class="grid" x1="512.22" y1="45" x2="512.22" y2="470"/>
+    <line class="grid" x1="596.67" y1="45" x2="596.67" y2="470"/>
+    <line class="grid" x1="681.11" y1="45" x2="681.11" y2="470"/>
+    <line class="grid" x1="765.56" y1="45" x2="765.56" y2="470"/>
+    <line class="grid" x1="850" y1="45" x2="850" y2="470"/>
+  </g>
+  <line class="axis" x1="90" y1="470" x2="850" y2="470"/>
+  <line class="axis" x1="90" y1="45" x2="90" y2="470"/>
+
+  <!-- Theoretical asymptotic arithmetic intensity: (6D^2+4CD)/(10D+4C+4D/C). -->
+  <line class="theory" x1="619.82" y1="45" x2="619.82" y2="470"/>
+  <text x="626" y="64" fill="#2ca02c" transform="rotate(-90 626 64)">theory AI∞ = 77.395 FLOP/Byte</text>
+
+  <g text-anchor="middle">
+    <text x="90" y="490">1</text><text x="174.44" y="490">2</text>
+    <text x="258.89" y="490">4</text><text x="343.33" y="490">8</text>
+    <text x="427.78" y="490">16</text><text x="512.22" y="490">32</text>
+    <text x="596.67" y="490">64</text><text x="681.11" y="490">128</text>
+    <text x="765.56" y="490">256</text><text x="850" y="490">512</text>
+  </g>
+  <g text-anchor="end">
+    <text x="82" y="474">1</text><text x="82" y="427">2</text>
+    <text x="82" y="380">4</text><text x="82" y="333">8</text>
+    <text x="82" y="286">16</text><text x="82" y="239">32</text>
+    <text x="82" y="192">64</text><text x="82" y="145">128</text>
+    <text x="82" y="98">256</text><text x="82" y="51">512</text>
+  </g>
+  <text x="470" y="525" text-anchor="middle">Arithmetic intensity (FLOP/Byte, log2)</text>
+  <text x="20" y="260" text-anchor="middle" transform="rotate(-90 20 260)">Performance (TFLOPS, log2)</text>
+
+  <!-- P = 1.6 * AI until ridge point 273.125 FLOP/Byte, then compute roof 437 TFLOPS. -->
+  <polyline class="roof" points="90,437.98 773.44,55.79 850,55.79"/>
+  <text x="690" y="78" fill="#d62728">437 TFLOPS compute roof</text>
+  <text x="520" y="300" fill="#d62728" transform="rotate(-29 520 300)">1.6 TB/s roof</text>
+  <line x1="773.44" y1="55.79" x2="773.44" y2="470" stroke="#d62728" stroke-dasharray="5,4" stroke-width="1"/>
+  <text x="778" y="462" fill="#d62728" text-anchor="start">ridge 273</text>
+
+  <!-- measured p50 points: T=512,1K,2K,4K,8K,16K -->
+  <circle class="measured" cx="599.03" cy="214.94" r="5"/><text x="606" y="211">512</text>
+  <circle class="measured" cx="608.98" cy="209.74" r="5"/><text x="616" y="207">1K</text>
+  <circle class="measured" cx="614.28" cy="204.45" r="5"/><text x="622" y="202">2K</text>
+  <circle class="measured" cx="617.02" cy="201.30" r="5"/><text x="625" y="198">4K</text>
+  <circle class="measured" cx="618.41" cy="199.72" r="5"/><text x="626" y="216">8K</text>
+  <circle class="measured" cx="619.11" cy="198.56" r="5"/><text x="627" y="194">16K</text>
+  <circle class="measured" cx="125" cy="90" r="5"/>
+  <text class="legend" x="138" y="94">measured p50</text>
+  <line x1="118" y1="112" x2="145" y2="112" class="roof"/>
+  <text class="legend" x="153" y="116">roofline</text>
+  <line x1="118" y1="132" x2="145" y2="132" class="theory"/>
+  <text class="legend" x="153" y="136">theory AI∞</text>
+</svg>
