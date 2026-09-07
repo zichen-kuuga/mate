@@ -36,6 +36,8 @@ from .operator import (
     OperatorWorkload,
 )
 
+_FP8_DTYPES = (torch.float8_e4m3fn, torch.float8_e5m2)
+
 
 class FmhaApi(Enum):
     VARLEN = "varlen"
@@ -881,8 +883,8 @@ class FmhaOperator(Operator):
             low_precision_out = low_precision_out[valid_queries]
         if out.numel() == 0:
             return
-        max_multiplier = 4 if inputs.workload.dtype == torch.float8_e4m3fn else 2
-        mean_multiplier = 3 if inputs.workload.dtype == torch.float8_e4m3fn else 1.5
+        max_multiplier = 4 if inputs.workload.dtype in _FP8_DTYPES else 2
+        mean_multiplier = 3 if inputs.workload.dtype in _FP8_DTYPES else 1.5
         diff = (out - out_ref).abs()
         reference_diff = (low_precision_out - out_ref).abs()
         if diff.max().item() > max_multiplier * reference_diff.max().item() + 1e-5:
@@ -941,7 +943,7 @@ class FmhaOperator(Operator):
         v_actual = v_actual[:, : inputs.workload.seqlen_k].to(
             inputs.workload.reference_dtype
         )
-        if inputs.workload.dtype == torch.float8_e4m3fn:
+        if inputs.workload.dtype in _FP8_DTYPES:
             torch.testing.assert_close(
                 v_actual, reference.expected_v_cache, atol=1e-3, rtol=1e-3
             )
@@ -951,7 +953,7 @@ class FmhaOperator(Operator):
             )
         if inputs.rotary_dim == 0:
             atol = rtol = 0.0
-        elif inputs.workload.dtype == torch.float8_e4m3fn:
+        elif inputs.workload.dtype in _FP8_DTYPES:
             atol = rtol = 1e-1
         else:
             atol, rtol = 1e-2, 1.5e-2
@@ -1010,7 +1012,7 @@ class FmhaOperator(Operator):
             workload.has_rotary_seqlens or not workload.rotary_interleaved
         ):
             return "rotary layout options require rotary embeddings"
-        if workload.dtype == torch.float8_e4m3fn and workload.qv is not None:
+        if workload.dtype in _FP8_DTYPES and workload.qv is not None:
             if dimensions not in ((64, 256), (64, 512)):
                 return "float8 QV only supports d64x256 and d64x512"
             if workload.appends_kv or workload.rotary_fraction > 0:
@@ -1283,7 +1285,7 @@ class FmhaOperator(Operator):
             rotary_cos = rotary_sin = None
             rotary_cos_reference = rotary_sin_reference = None
 
-        if workload.dtype == torch.float8_e4m3fn:
+        if workload.dtype in _FP8_DTYPES:
             q_descale, k_descale, v_descale = [
                 torch.rand(
                     workload.batch_size,
@@ -1491,23 +1493,22 @@ class FmhaOperator(Operator):
             .to(dtype)
             .to(reference_dtype)
         )
-        actual_padded = padded.to(dtype)
         if spec.layout is FmhaLayout.NORMAL:
-            return spec.init(actual_padded), padded, None, None, None, None
+            return spec.init(padded.to(dtype)), padded, None, None, None, None
         used_mask = FmhaOperator._length_mask(used_lengths, maximum, device)
         seqused = torch.tensor(used_lengths, dtype=torch.int32, device=device)
         if spec.layout is FmhaLayout.PADDED:
-            return spec.init(actual_padded), padded, used_mask, None, None, seqused
+            return spec.init(padded.to(dtype)), padded, used_mask, None, None, seqused
         if spec.layout is not FmhaLayout.RAGGED:
             raise ValueError(f"unsupported tensor layout: {spec.layout.value}")
         # cu_seqlens describes packed storage; seqused limits the logical prefix.
         storage_mask = FmhaOperator._length_mask(lengths, maximum, device)
         unused_mask = storage_mask & ~used_mask
         unpadded, indices, cu_seqlens, _, generated_seqused = unpad_input(
-            actual_padded, used_mask, unused_mask
+            padded, used_mask, unused_mask
         )
         return (
-            spec.init(unpadded),
+            spec.init(unpadded.to(dtype)),
             padded,
             used_mask,
             indices,
@@ -1814,7 +1815,7 @@ class FmhaOperator(Operator):
                 upcast=False,
                 reorder_ops=True,
                 intermediate_dtype=(
-                    workload.dtype if workload.dtype == torch.float8_e4m3fn else None
+                    workload.dtype if workload.dtype in _FP8_DTYPES else None
                 ),
                 only_qv=inputs.only_qv,
                 softmax_scale=inputs.softmax_scale,
