@@ -1657,8 +1657,6 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       pipeline_k.consumer_wait(state);
     };
 
-    // PH1 shares one deschedule mask between barrier phases. Guard each reused V phase unless a reload-QV block
-    // advances by an exact V-ring multiple with ratio >= 2.
     static constexpr bool RequiresVPhaseGuard =
         IsHeadDimTiled &&
         (!HasQv || PipelineVState::BarPerStageRatio == 1 || (2 * PVIterations) % PipelineVState::BarrierRingSize != 0);
