@@ -903,7 +903,7 @@ def run_plan(plan: dict, manifest: Manifest, root: Path, ci_job: str) -> int:
             "pytest",
             "--dry-run",
             "-n",
-            "auto",
+            "32",
             "-v",
             *preflight_tests,
             "--max-worker-restart",

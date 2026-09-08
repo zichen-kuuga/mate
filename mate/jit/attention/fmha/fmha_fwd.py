@@ -48,13 +48,22 @@ FMHA_FWD_EXTRA_CUDA_CFLAGS = [
 ]
 
 _MCC_FMHA_WORKAROUND_CUTOFF = Version("5.2.0")
+_MCC_FMHA_FP16_CVT_WORKAROUND_CUTOFF = Version("5.3.0")
 
 
-def _get_fmha_fwd_extra_cuda_cflags() -> list[str]:
+def _get_fmha_fwd_extra_cuda_cflags(config: Mapping[str, object]) -> list[str]:
     flags = list(FMHA_FWD_EXTRA_CUDA_CFLAGS)
     mcc_version = get_mcc_version()
     if mcc_version is not None and mcc_version < _MCC_FMHA_WORKAROUND_CUTOFF:
         flags.extend(("-fno-slp-vectorize", "-DMATE_FMHA_USE_SCALAR_EXP2"))
+    if (
+        mcc_version is not None
+        and _MCC_FMHA_WORKAROUND_CUTOFF
+        <= mcc_version
+        < _MCC_FMHA_FP16_CVT_WORKAROUND_CUTOFF
+        and config.get("element") == "mutlass::half_t"
+    ):
+        flags.append("-DMATE_FMHA_USE_SCALAR_FP16_CVT")
     return flags
 
 
@@ -602,7 +611,7 @@ def gen_fmha_fwd_spec(config: Mapping[str, object]) -> JitSpec:
         name=dispatch_name,
         sources=[source_file],
         generated_sources={source_file: _render_fmha_fwd_source(config)},
-        extra_cuda_cflags=_get_fmha_fwd_extra_cuda_cflags(),
+        extra_cuda_cflags=_get_fmha_fwd_extra_cuda_cflags(config),
         extra_include_paths=fmha_extra_include_paths(),
     )
 

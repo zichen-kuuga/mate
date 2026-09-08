@@ -407,8 +407,12 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
   using TmeLoadVLayout  = std::conditional_t<HasQv, SmemLayoutVMmaQV, /* We don't need it actually */ SmemLayoutK>;
   using TmeLoadVBuilder = Mp31FmhaTmeLoadKeyBuilder<Element, TmeLoadVLayout, StrideQKV, TmeVInnerHint, TmeVOuterHint>;
 
-  static constexpr int FragmentSize    = TmeLoadKeyBuilder::Fragment;
+  static constexpr int FragmentSize = TmeLoadKeyBuilder::Fragment;
+#if defined(MATE_FMHA_USE_SCALAR_FP16_CVT)
+  static constexpr int CvtFragmentSize = mute::is_same_v<Element, mutlass::half_t> ? 1 : FragmentSize;
+#else
   static constexpr int CvtFragmentSize = FragmentSize;
+#endif
 
   using FragmentTypeR2S = typename TmeLoadKeyBuilder::FragmentType;
   using PermuteTileR2S  = Tile<Underscore, typename TmeLoadKeyBuilder::PermuteTileN, Underscore>;
