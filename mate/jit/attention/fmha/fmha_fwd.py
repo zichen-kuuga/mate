@@ -9,6 +9,8 @@ import json
 
 from packaging.version import Version
 
+from mate._jit_dependencies import JitSourceTemplate
+
 from ... import env as jit_env
 from ...cpp_ext import get_mcc_version
 from ...core import JitSpec, gen_jit_spec
@@ -17,7 +19,6 @@ from .fmha_utils import (
     _FP8_DTYPES,
     _get_fwd_kernel_config,
     fmha_extra_include_paths,
-    get_fmha_template,
     _resolve_mask,
     round_multiple,
 )
@@ -26,13 +27,11 @@ from ...utils import (
     dtype_torch2mutlass_map,
     maybe_contiguous,
     TVM_HEADER,
-    EXPORT_FUNC,
+    EXPORT_FUNC_SOURCE,
 )
 from ...configs import KernelConfigGraph, ParamSpec, domain_by_case
 from ....execution_context import is_fake_mode, skip_kernel_launch_if_dry_run
 
-
-kern_fwd = get_fmha_template("fwd_kern.j2")
 
 FMHA_FWD_EXTRA_CUDA_CFLAGS = [
     "-Od3",
@@ -72,14 +71,12 @@ def _fmha_fwd_encode(config: Mapping[str, object]) -> str:
     return f"fmha_fwd_{uri}"
 
 
-def _render_fmha_fwd_source(config: Mapping[str, object]) -> str:
+def _fmha_fwd_render_config(config: Mapping[str, object]) -> dict[str, object]:
     render_config = dict(config)
     render_config["func_name"] = str(
         render_config.get("func_name") or _fmha_fwd_encode(render_config)
     )
-    return (
-        TVM_HEADER + kern_fwd.render(render_config) + EXPORT_FUNC.render(render_config)
-    )
+    return render_config
 
 
 @functools.cache
@@ -607,10 +604,20 @@ def get_fmha_fwd_aot_configs(config_level: int) -> list[dict[str, object]]:
 def gen_fmha_fwd_spec(config: Mapping[str, object]) -> JitSpec:
     dispatch_name = _fmha_fwd_encode(config)
     source_file = Path(jit_env.MATE_GEN_SRC_DIR / f"{dispatch_name}.mu")
+    render_config = _fmha_fwd_render_config(config)
     return gen_jit_spec(
         name=dispatch_name,
         sources=[source_file],
-        generated_sources={source_file: _render_fmha_fwd_source(config)},
+        generated_sources={
+            source_file: JitSourceTemplate(
+                template=(
+                    jit_env.MATE_TEMPLATE_DIR / "attention" / "fmha" / "fwd_kern.j2"
+                ),
+                context=render_config,
+                prefix=TVM_HEADER,
+                suffix=EXPORT_FUNC_SOURCE,
+            )
+        },
         extra_cuda_cflags=_get_fmha_fwd_extra_cuda_cflags(config),
         extra_include_paths=fmha_extra_include_paths(),
     )

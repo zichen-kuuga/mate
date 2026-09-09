@@ -16,6 +16,9 @@ from typing import NamedTuple, Optional  # noqa: F401
 from mate.testing import supported_musa_compute_capability
 
 
+pytestmark = pytest.mark.mate_dry_run
+
+
 def ref_attn(
     query: torch.Tensor,
     key_cache: torch.Tensor,

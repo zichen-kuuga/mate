@@ -24,6 +24,9 @@ from mate.testing.sparse_mla import (
 )
 
 
+pytestmark = pytest.mark.mate_dry_run
+
+
 PREFILL_CASES = (
     SparseMlaCase("v32_regular", "v32", 1, 128, 64, 128),
     SparseMlaCase(

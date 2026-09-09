@@ -7,6 +7,8 @@ from typing import Literal, Optional
 
 import torch
 
+from mate.execution_context import is_dry_run_enabled
+
 
 Variant = Literal["v32", "v4"]
 
@@ -567,19 +569,24 @@ def make_fp8_decode_data(
         dtype=torch.float32,
         device=device,
     )
-    flat_kv_float = flat_kv.float()
-    for batch_index, active in enumerate(seq_lens.cpu().tolist()):
-        for query_index in range(case.q_len):
-            selected = indices[batch_index, query_index, :active]
-            selected = selected[(selected >= 0) & (selected < storage_tokens)].long()
-            if not selected.numel():
-                continue
-            selected_kv = flat_kv_float.index_select(0, selected)
-            scores = query[batch_index, query_index].float() @ selected_kv.T * 0.0625
-            ref_out[batch_index, query_index] = (
-                torch.softmax(scores, dim=-1) @ selected_kv[:, :512]
-            ).to(torch.bfloat16)
-            ref_lse[batch_index, query_index] = torch.logsumexp(scores, dim=-1)
+    if not is_dry_run_enabled():
+        flat_kv_float = flat_kv.float()
+        for batch_index, active in enumerate(seq_lens.cpu().tolist()):
+            for query_index in range(case.q_len):
+                selected = indices[batch_index, query_index, :active]
+                selected = selected[
+                    (selected >= 0) & (selected < storage_tokens)
+                ].long()
+                if not selected.numel():
+                    continue
+                selected_kv = flat_kv_float.index_select(0, selected)
+                scores = (
+                    query[batch_index, query_index].float() @ selected_kv.T * 0.0625
+                )
+                ref_out[batch_index, query_index] = (
+                    torch.softmax(scores, dim=-1) @ selected_kv[:, :512]
+                ).to(torch.bfloat16)
+                ref_lse[batch_index, query_index] = torch.logsumexp(scores, dim=-1)
     return Fp8DecodeData(query, kv_cache, indices, seq_lens, ref_out, ref_lse)
 
 

@@ -29,6 +29,9 @@ from mate.testing.operators.fmha import (
 from mate.testing import supported_musa_compute_capability
 
 
+pytestmark = pytest.mark.mate_dry_run
+
+
 HEADS = ((40, 8), (96, 8), (32, 8), (64, 4), (8, 1))
 HEAD_DIMS = ((128, 128), (256, 256))
 NORMAL_TENSOR = FmhaTensorSpec()
