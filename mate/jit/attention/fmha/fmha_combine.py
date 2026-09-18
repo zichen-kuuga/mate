@@ -16,6 +16,7 @@ from .fmha_utils import (
     fmha_extra_include_paths,
 )
 from ....execution_context import skip_kernel_launch_if_dry_run
+from ....mate_runtime import get_physical_num_mps
 
 
 def _fmha_fwd_combine_encode(config: Mapping[str, object]) -> str:
@@ -139,6 +140,12 @@ specs_select = [
 specs.extend(mode_q)
 specs.extend(specs_select)
 aot_combine_configs = KernelConfigGraph(specs).resolve_and_expand()
+aot_combine_configs += [
+    {**config, "tile_m": tile_m, "tile_n": 32}
+    for config in aot_combine_configs
+    for tile_m in (8, 16)
+    if tile_m == 16 or config["max_splits"] >= 32
+]
 
 
 def get_fmha_fwd_combine_aot_configs(config_level: int) -> list[dict[str, object]]:
@@ -204,6 +211,16 @@ def _fmha_fwd_combine(
         assert metadata.shape[0] >= batch_size * 4, "metadata buffer is too small"
 
     tile_m, max_splits = _get_fwd_combine_kernel_config(tile_n, num_split=num_split)
+    if tile_n == 64 and num_split >= 4:
+        batch = cu_seqlens_q.shape[0] - 1 if cu_seqlens_q is not None else out.shape[0]
+        rows = (
+            max_seqlen_q if cu_seqlens_q is not None else out.shape[-3]
+        ) * out.shape[-2]
+        ctas = batch * ((rows + 15) // 16) * ((out.shape[-1] + 63) // 64)
+        num_mps = get_physical_num_mps(out.device)
+        if ctas <= 2 * num_mps:
+            tile_m, tile_n = (8 if 4 * ctas <= 2 * num_mps else 16), 32
+            max_splits = max(max_splits, 256 // tile_m)
     constexpr_dict = {
         "has_cu_seqlens_q": cu_seqlens_q is not None,
         "has_seqused_q": seqused_q is not None,

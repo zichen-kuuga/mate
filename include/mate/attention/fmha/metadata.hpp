@@ -337,8 +337,14 @@ __global__ void get_metadata_kernel(int                   seqlen_q_static,
     return min(nheads_in_l2, num_head);
   };
 
-  int num_m_blocks = get_num_m_blocks(batch_idx);
-  int num_n_blocks = get_num_n_blocks(batch_idx);
+  int       num_m_blocks = get_num_m_blocks(batch_idx);
+  int       num_n_blocks = get_num_n_blocks(batch_idx);
+  int const m_blocks_static =
+      mutlass::ceil_div(seqlen_q_static * (PackGQA ? qhead_per_khead : 1), blockm_divmod.divisor);
+  int const rows_static = num_batch * num_head * m_blocks_static;
+  int const split_waves =
+      static_cast<int>(std::max<int64_t>(mutlass::ceil_div(1LL * rows_static * num_splits_static, num_mp), 1));
+  int const wave_capacity = num_mp * split_waves;
 
   int num_splits_dynamic;
   if (num_splits_static == 1 || static_cast<int>(gridDim.x) != 1) {
@@ -354,16 +360,11 @@ __global__ void get_metadata_kernel(int                   seqlen_q_static,
     __syncthreads();
     total_blocks = total_blocks_smem[0];
 
-    int blocks_per_mp =
-        static_cast<int>(ceilf(static_cast<float>(total_blocks) * 1.1f * static_cast<float>(num_head) / num_mp));
+    int blocks_per_mp = std::max(
+        static_cast<int>(ceilf(static_cast<float>(total_blocks) * 1.1f * static_cast<float>(num_head) / wave_capacity)),
+        1);
     // if (threadIdx.x == 0) printf("total_block=%d, blocks_per_mp=%d\n", total_blocks, blocks_per_mp);
     num_splits_dynamic = std::max(std::min(mutlass::ceil_div(num_n_blocks, blocks_per_mp), num_splits_static), 1);
-
-    if (num_m_blocks == 1 && num_batch * num_head <= 3) {
-      // Large number of splits is possible when total workload is small
-      // We decide each split should have at least 4 N blocks, otherwise the combine kernel will be too slow.
-      num_splits_dynamic = clamp_num_splits_for_min_n_blocks(num_n_blocks, num_splits_dynamic, 4);
-    }
 
     int valid_thread = (lane < kNumBatchPerWarp && batch_idx < num_batch) ? 1 : 0;
 
@@ -377,7 +378,7 @@ __global__ void get_metadata_kernel(int                   seqlen_q_static,
     }
     __syncthreads();
 
-    int overflow = max(total_splits_smem - num_mp, 0);
+    int overflow = max(total_splits_smem - wave_capacity, 0);
     while (overflow > 0) {
       SplitReductionCandidate items[BATCH_PER_THREAD];
       items[0] = {valid_thread ? split_removal_cost(num_n_blocks, num_splits_dynamic) : INT_MAX,
@@ -404,10 +405,6 @@ __global__ void get_metadata_kernel(int                   seqlen_q_static,
 
       if (total_splits_smem == 0) break;
       overflow -= total_splits_smem;
-    }
-    if (num_m_blocks == 1 && num_batch * num_head <= 3) {
-      // ceil_div may produce low-workload splits, so check again.
-      num_splits_dynamic = clamp_num_splits_for_min_n_blocks(num_n_blocks, num_splits_dynamic, 4);
     }
     num_n_blocks = mutlass::ceil_div(num_n_blocks, num_splits_dynamic);
   }
@@ -490,11 +487,6 @@ inline int num_splits_heuristic(int  total_mblocks,
   constexpr float kMinWaveOccupancy = 0.8f;
   constexpr float kEfficiencySlack  = 0.85f;
 
-  // If M blocks can already fill the SMs, SplitKV adds accumulator/combine
-  // overhead without increasing parallelism; do not apply the L2-residency exception.
-  if (total_mblocks >= kMinWaveOccupancy * num_mp) {
-    return 1;
-  }
   // If num_n_blocks is too small, use 1 split. For example, we never split for hdim = 128 and seqlen_k = 512.
   if (num_n_blocks <= 4) {
     return 1;
@@ -562,15 +554,9 @@ inline int get_num_splits(FmhaFwdParams const& params, int tile_m, int tile_n, b
     printf("size_one_kv_head: %d, total_mblocks: %d\n", size_one_kv_head, total_mblocks);
   }
 
-  int max_splits             = 128;
-  int min_n_blocks_per_split = 0;
-  if (num_m_blocks == 1 && total_mblocks <= 3) {
-    // Small workload case: when each request has only 1 M block, and the total is no more than 3
-    // the original rule tends to increase splits to fill the GPU.
-    min_n_blocks_per_split    = get_min_n_blocks_per_split(total_mblocks);
-    int const combine_cap     = get_combine_split_cap(num_n_blocks, tile_n, max_splits);
-    int const granularity_cap = std::max(num_n_blocks / min_n_blocks_per_split, 1);
-    max_splits                = std::min(combine_cap, granularity_cap);
+  int max_splits = 128;
+  if (total_mblocks > 0 && 2LL * total_mblocks <= params.num_mp) {
+    max_splits = std::min(max_splits, params.num_mp / total_mblocks);
   }
 
   return num_splits_heuristic(total_mblocks,
@@ -579,8 +565,7 @@ inline int get_num_splits(FmhaFwdParams const& params, int tile_m, int tile_n, b
                               num_m_blocks,
                               size_one_kv_head,
                               params.is_causal || params.is_local,
-                              max_splits,
-                              min_n_blocks_per_split);
+                              max_splits);
 }
 
 }  // namespace mate::attention::fmha

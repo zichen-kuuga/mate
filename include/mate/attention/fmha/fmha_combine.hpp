@@ -100,10 +100,14 @@ struct FmhaFwdCombine {
   static_assert(kBlockK % kGmemElemsPerLoad == 0, "kBlockK must be a multiple of kGmemElemsPerLoad");
   static constexpr int kBlockKGmem        = kBlockK % 128 == 0 ? 128 : (kBlockK % 64 == 0 ? 64 : 32);
   static constexpr int kGmemThreadsPerRow = kBlockKGmem / kGmemElemsPerLoad;
+  static constexpr int kOutputThreads     = std::min(int(MaxThreadsPerBlock), TileM* kGmemThreadsPerRow);
+  static constexpr int kSplitGroups       = MaxThreadsPerBlock / kOutputThreads;
+  static_assert(MaxThreadsPerBlock % kOutputThreads == 0);
+  static_assert(mutlass::NumThreadsPerWarp % kSplitGroups == 0);
   static_assert(MaxThreadsPerBlock % kGmemThreadsPerRow == 0,
                 "MaxThreadsPerBlock must be a multiple of kGmemThreadsPerRow");
   using GmemCopyAtom   = mute::Copy_Atom<AutoVectorizingCopyWithAssumedAlignment<128>, ElementPartial>;
-  using GmemLayoutAtom = Layout<Shape<Int<MaxThreadsPerBlock / kGmemThreadsPerRow>, Int<kGmemThreadsPerRow>>,
+  using GmemLayoutAtom = Layout<Shape<Int<kOutputThreads / kGmemThreadsPerRow>, Int<kGmemThreadsPerRow>>,
                                 Stride<Int<kGmemThreadsPerRow>, _1>>;
   static_assert(TileM % MUTE_STATIC_V(shape<0>(GmemLayoutAtom{})) == 0);
   using GmemTiledCopyAccum = decltype(make_tiled_copy(
@@ -153,6 +157,8 @@ struct FmhaFwdCombine {
   using S2RLayoutAtomLSE = Layout<Shape<Int<kSmemThreadsPerColLSEt>, Int<MaxThreadsPerBlock / kSmemThreadsPerColLSEt>>>;
   using S2RTiledCopyLSE =
       decltype(make_tiled_copy(mute::Copy_Atom<mute::DefaultCopy, float>{}, S2RLayoutAtomLSE{}, Layout<_1>{}));
+  static constexpr bool kWarpLocalLSE = TileM == TileMSmem && kOutputThreads == TileM * kGmemThreadsPerRow;
+  static constexpr bool kRegisterLSE  = kWarpLocalLSE;
 
   using ShapeOPartial    = Shape<int32_t, int32_t, int32_t, int32_t, int32_t>;  // (seqlen, d, num_splits, head, batch)
   using StrideOPartial   = Stride<int64_t, _1, int64_t, int64_t, int64_t>;
@@ -322,7 +328,7 @@ struct FmhaFwdCombine {
 
     // Step 2: Load O_partial - compute address.
     GmemTiledCopyAccum gmem_tiled_copy_O_partial;
-    auto               gmem_thr_copy_O_partial = gmem_tiled_copy_O_partial.get_thread_slice(thread_idx);
+    auto               gmem_thr_copy_O_partial = gmem_tiled_copy_O_partial.get_thread_slice(thread_idx / kSplitGroups);
     // Construct identity layout for gO
     Tensor cO = make_identity_tensor(TileShape_MK{});  // (BLK_M,BLK_K) -> (blk_m,blk_k)
     // Repeat the partitioning with identity layouts
@@ -412,12 +418,12 @@ struct FmhaFwdCombine {
       }
     }
     // Store the scales exp(lse - lse_logsum) back to smem
-    copy(s2r_tiled_copy_LSE, ts2rrLSE, ts2rsLSE);
+    if constexpr (!kRegisterLSE) copy(s2r_tiled_copy_LSE, ts2rrLSE, ts2rsLSE);
 
     // Store max_valid_split to smem
     MUTLASS_PRAGMA_UNROLL
     for (int m = 0; m < size<2>(ts2rrLSE); ++m) {
-      if (get<0>(ts2rcLSE(_0{}, _0{}, m)) == 0) {  // Only the thread responsible for s=0 writes to smem
+      if (!kRegisterLSE && get<0>(ts2rcLSE(_0{}, _0{}, m)) == 0) {
         int mi = int(get<1>(ts2rcLSE(_0{}, _0{}, m)));
         if (mi < TileM) {
           sMaxValidSplit[mi] = max_valid_split[m];
@@ -452,9 +458,17 @@ struct FmhaFwdCombine {
     }
 
     // Step 6: read O_partial from gmem -> smem -> rmem and accumulate the final O
-    __syncthreads();
+    if constexpr (kRegisterLSE) {
+      static_assert(MUTE_STATIC_V(size<2>(ts2rrLSE)) == 1);
+    } else if constexpr (kWarpLocalLSE) {
+      // Each output warp consumes exactly the LSE rows normalized by that warp.
+      static_assert(TileMSmem == TileM && kOutputThreads == TileM * kGmemThreadsPerRow);
+      __syncwarp();
+    } else {
+      __syncthreads();
+    }
     // Compute max split idx
-    int thr_max_valid_split = sMaxValidSplit[get<0>(tOcO(_0{}, _0{}, _0{}))];
+    int thr_max_valid_split = kRegisterLSE ? max_valid_split[0] : sMaxValidSplit[get<0>(tOcO(_0{}, _0{}, _0{}))];
     MUTLASS_PRAGMA_UNROLL
     for (int m = 1; m < size<1>(tOcO); ++m) {
       thr_max_valid_split = max(thr_max_valid_split, sMaxValidSplit[get<0>(tOcO(_0{}, m, _0{}))]);
@@ -464,14 +478,29 @@ struct FmhaFwdCombine {
     Tensor tOrOpartial = make_fragment_like<ElementPartial>(tOrOpartial_layout);
     Tensor tOrO        = make_fragment_like<float>(tOrOpartial);
     clear(tOrO);
+    // Same row and split residue: every named lane executes the same loop iterations,
+    // including weight providers whose output column is masked out.
+    constexpr uint32_t kRowMask     = uint32_t((uint64_t{1} << kSmemThreadsPerColLSEt) - 1);
+    constexpr uint32_t kResidueMask = uint32_t(uint64_t{0xffffffffu} / ((uint64_t{1} << kSplitGroups) - 1));
+    int                row_lane     = (thread_idx % 32) / kSmemThreadsPerColLSEt * kSmemThreadsPerColLSEt;
+    uint32_t           weight_mask  = (kRowMask << row_lane) & (kResidueMask << (thread_idx % kSplitGroups));
 #pragma unroll 4  // Already tuned for speed
-    for (int s = 0; s <= thr_max_valid_split; ++s) {
+    for (int s = thread_idx % kSplitGroups; s <= thr_max_valid_split; s += kSplitGroups) {
       // Row-wise scale for current split.
       Tensor scale = make_tensor<float>(make_shape(size<1>(tOrOpartial)));
       MUTLASS_PRAGMA_UNROLL
       for (int m = 0; m < size<1>(tOrOpartial); ++m) {
-        int mi   = get<0>(tOcO(_0{}, m, _0{}));  // row inside TileM
-        scale(m) = sLSE(s, mi);
+        int mi = get<0>(tOcO(_0{}, m, _0{}));  // row inside TileM
+        if constexpr (kRegisterLSE) {
+          static_assert(MUTE_STATIC_V(size<1>(tOrOpartial)) == 1);
+          float weight = ts2rrLSE(_0{}, _0{}, _0{});
+          MUTLASS_PRAGMA_UNROLL
+          for (int i = 1; i < size<1>(ts2rrLSE); ++i)
+            if (s >= i * kSmemThreadsPerColLSEt) weight = ts2rrLSE(_0{}, i, _0{});
+          scale(m) = __shfl_sync(weight_mask, weight, row_lane + s % kSmemThreadsPerColLSEt);
+        } else {
+          scale(m) = sLSE(s, mi);
+        }
       }
 
       MUTLASS_PRAGMA_UNROLL
@@ -503,6 +532,15 @@ struct FmhaFwdCombine {
       }
     }
 
+    if constexpr (kSplitGroups > 1) {
+      SumOp<float> sum_op;
+      MUTLASS_PRAGMA_UNROLL
+      for (int i = 0; i < size(tOrO); ++i) {
+        tOrO(i) = Allreduce<kSplitGroups>::run(tOrO(i), sum_op);
+      }
+      if (thread_idx % kSplitGroups != 0) return;
+    }
+
     // Step 7: Write the final O to gmem
     Tensor rO = make_tensor_like<Element>(tOrO);
     convert_type_out(tOrO, rO);
@@ -518,7 +556,7 @@ struct FmhaFwdCombine {
     Tensor mO_copy = tiled_divide(
         mO, Shape<_1, Int<kGmemElemsPerLoad>>{});  // mO_copy: (seqlen, d / kGmemElemsPerLoad, kGmemElemsPerLoad, head)
     GmemTiledCopy gmem_tiled_copy_O;
-    auto          gmem_thr_copy_O = gmem_tiled_copy_O.get_thread_slice(thread_idx);
+    auto          gmem_thr_copy_O = gmem_tiled_copy_O.get_thread_slice(thread_idx / kSplitGroups);
 
     MUTLASS_PRAGMA_UNROLL
     for (int m = 0; m < size<1>(tOcO); ++m) {
