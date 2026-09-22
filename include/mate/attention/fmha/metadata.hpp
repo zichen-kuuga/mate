@@ -4,88 +4,6 @@
 
 #include "fmha.hpp"
 
-template <typename T, typename Compare>
-__device__ __forceinline__ int merge_path_find_i(const T* A, int m, const T* B, int n, int d, Compare comp) {
-  int lo = max(0, d - n);
-  int hi = min(d, m);
-  while (lo < hi) {
-    int i = (lo + hi) >> 1;
-    int j = d - i;
-
-    // Want: A[i-1] not before B[j]  <=> B[j] before A[i-1]
-    bool a_im1_after_bj = false;
-    if (i > 0 && j < n) {
-      // if comp(B[j], A[i-1]) then A[i-1] should be after B[j]
-      a_im1_after_bj = comp(B[j], A[i - 1]);
-    }
-
-    // Want: B[j-1] before A[i]  (strict) to avoid crossing.
-    // If NOT (B[j-1] before A[i]) then we need larger i.
-    bool b_jm1_not_before_ai = false;
-    if (j > 0 && i < m) {
-      b_jm1_not_before_ai = !comp(B[j - 1], A[i]);
-    }
-
-    if (a_im1_after_bj) {
-      hi = i;
-    } else if (b_jm1_not_before_ai) {
-      lo = i + 1;
-    } else {
-      return i;
-    }
-  }
-  return lo;
-}
-
-// Block cooperative merge of two runs in shared memory.
-// Each thread writes a contiguous output segment.
-template <int BLOCK_THREADS, typename T, typename Compare>
-__device__ __forceinline__ void block_merge_two_runs(const T* in,
-                                                     T*       out,
-                                                     int      run0_begin,
-                                                     int      run0_len,
-                                                     int      run1_begin,
-                                                     int      run1_len,
-                                                     int      out_begin,
-                                                     int      out_len,
-                                                     Compare  comp) {
-  int tid = (int)threadIdx.x;
-
-  // Partition output across threads.
-  int chunk = (out_len + BLOCK_THREADS - 1) / BLOCK_THREADS;
-  int o0    = tid * chunk;
-  int o1    = min(out_len, o0 + chunk);
-  if (o0 >= o1) return;
-
-  const T* A = in + run0_begin;
-  const T* B = in + run1_begin;
-  int      m = run0_len, n = run1_len;
-
-  int d0 = o0;
-  int d1 = o1;
-  int i0 = merge_path_find_i(A, m, B, n, d0, comp);
-  int j0 = d0 - i0;
-  int i1 = merge_path_find_i(A, m, B, n, d1, comp);
-  int j1 = d1 - i1;
-
-  int ia = i0, ib = j0;
-  int out_idx = out_begin + o0;
-
-  // Stable merge: if neither is strictly before the other, take from left (A).
-  while (ia < i1 || ib < j1) {
-    bool takeA;
-    if (ib >= j1)
-      takeA = true;
-    else if (ia >= i1)
-      takeA = false;
-    else {
-      // take A unless B should come before A
-      takeA = !comp(B[ib], A[ia]);
-    }
-    out[out_idx++] = takeA ? A[ia++] : B[ib++];
-  }
-}
-
 template <typename T, int BLOCK_THREADS>
 struct BlockMergeSortLike_1Item {
   static constexpr int ITEMS_PER_THREAD = 1;
@@ -101,46 +19,29 @@ struct BlockMergeSortLike_1Item {
   __device__ __forceinline__ explicit BlockMergeSortLike_1Item(TempStorage& s) : temp(s) {
   }
 
+  // Stable rank sort: each lane counts the elements that must precede its own, which is its output index.
   template <typename Compare>
   __device__ __forceinline__ void Sort(T (&items)[1], Compare comp) {
     int tid = (int)threadIdx.x;
 
-    // Write to shared
     temp.buf0[tid] = items[0];
     __syncthreads();
 
-    T* in  = temp.buf0;
-    T* out = temp.buf1;
-
-    // Merge passes: run length doubles
-    MUTLASS_PRAGMA_UNROLL
-    for (int run = 1; run < TILE_ITEMS; run <<= 1) {
-      int pair_len = run << 1;
-
-      // Merge all pairs in this pass
-      MUTLASS_PRAGMA_UNROLL
-      for (int base = 0; base < TILE_ITEMS; base += pair_len) {
-        int len0 = min(run, TILE_ITEMS - base);
-        int len1 = min(run, TILE_ITEMS - (base + run));
-        if (len1 <= 0) {
-          // copy leftover run
-          int chunk = (len0 + BLOCK_THREADS - 1) / BLOCK_THREADS;
-          int o0    = tid * chunk;
-          int o1    = min(len0, o0 + chunk);
-          for (int k = o0; k < o1; ++k) out[base + k] = in[base + k];
-        } else {
-          block_merge_two_runs<BLOCK_THREADS>(in, out, base, len0, base + run, len1, base, len0 + len1, comp);
-        }
-      }
-
-      __syncthreads();
-      T* tmp = in;
-      in     = out;
-      out    = tmp;
-      __syncthreads();
+    T const mine = items[0];
+    int     rank = 0;
+    // Bounded on purpose: TILE_ITEMS reaches 1024, where a full unroll costs far more than it saves.
+#pragma unroll 8
+    for (int j = 0; j < TILE_ITEMS; ++j) {
+      T const other = temp.buf0[j];
+      // Equivalent elements fall back to lane order, which is what keeps the sort stable.
+      bool const before = comp(other, mine) || (!comp(mine, other) && j < tid);
+      rank += before ? 1 : 0;
     }
 
-    items[0] = in[tid];
+    temp.buf1[rank] = mine;
+    __syncthreads();
+
+    items[0] = temp.buf1[tid];
   }
 };
 
