@@ -74,6 +74,7 @@ def _write_config(
     drop_paths: list[str] | None = None,
     deny_patterns: list[str] | None = None,
     text_rewrites: list[dict[str, str]] | None = None,
+    submodule_path: str = "3rdparty/mutlass",
 ) -> None:
     data: dict[str, Any] = {
         "public_repo": {"url": str(public), "branch": "main"},
@@ -84,7 +85,7 @@ def _write_config(
         },
         "submodules": [
             {
-                "path": "3rdparty/mutlass",
+                "path": submodule_path,
                 "url": str(submodule),
                 "branch": "main",
                 "commit": submodule_commit,
@@ -149,6 +150,10 @@ def test_mandatory_drops_remove_source_and_public_sentinels(
     (source / "internal" / "tracked.txt").write_text(
         "tracked private data\n", encoding="utf-8"
     )
+    (source / "3rdparty" / "asm_render").mkdir(parents=True)
+    (source / "3rdparty" / "asm_render" / "tracked.txt").write_text(
+        "private renderer\n", encoding="utf-8"
+    )
     (source / ".gitignore").write_text("internal/forced.txt\n", encoding="utf-8")
     (source / "internal" / "forced.txt").write_text(
         "force-added private data\n", encoding="utf-8"
@@ -172,6 +177,10 @@ def test_mandatory_drops_remove_source_and_public_sentinels(
     (public / "internal" / "stale.txt").write_text(
         "stale private data\n", encoding="utf-8"
     )
+    (public / "3rdparty" / "asm_render").mkdir(parents=True)
+    (public / "3rdparty" / "asm_render" / "stale.txt").write_text(
+        "private renderer\n", encoding="utf-8"
+    )
     _commit(public, "add stale private paths")
 
     result = export_public_repo(
@@ -182,6 +191,7 @@ def test_mandatory_drops_remove_source_and_public_sentinels(
 
     assert result["result_mode"] == "commit"
     assert not (export_case.output / "internal").exists()
+    assert not (export_case.output / "3rdparty" / "asm_render").exists()
     assert not (export_case.output / ".ci").exists()
     assert not (export_case.output / ".ciConfig.yaml").exists()
     assert not (export_case.output / "scripts/ci_test_selector.py").exists()
@@ -189,17 +199,23 @@ def test_mandatory_drops_remove_source_and_public_sentinels(
     assert not any(
         path == "internal" or path.startswith("internal/") for path in tracked
     )
+    assert not any(
+        path == "3rdparty/asm_render" or path.startswith("3rdparty/asm_render/")
+        for path in tracked
+    )
     assert not any(path == ".ci" or path.startswith(".ci/") for path in tracked)
     assert ".ciConfig.yaml" not in tracked
     assert "scripts/ci_test_selector.py" not in tracked
     assert result["drop_policy"]["mandatory"] == [
         "internal/",
+        "3rdparty/asm_render/",
         ".ci/",
         ".ciConfig.yaml",
         "scripts/ci_test_selector.py",
     ]
     assert set(result["dropped_paths"]["mandatory"]) == {
         "internal",
+        "3rdparty/asm_render",
         ".ci",
         ".ciConfig.yaml",
         "scripts/ci_test_selector.py",
@@ -503,6 +519,30 @@ def test_unsafe_drop_paths_are_rejected(
     )
 
     with pytest.raises(ExportError, match="relative path|unsafe path"):
+        load_config(export_case.config)
+
+
+@pytest.mark.parametrize(
+    "submodule_path",
+    [
+        "3rdparty/asm_render",
+        "3rdparty/asm_render/nested",
+        "3rdparty",
+        "internal/mate_asm",
+    ],
+)
+def test_private_submodule_paths_are_rejected(
+    export_case: ExportCase, submodule_path: str
+) -> None:
+    _write_config(
+        export_case.config,
+        public=export_case.public,
+        submodule=export_case.submodule,
+        submodule_commit=export_case.submodule_commit,
+        submodule_path=submodule_path,
+    )
+
+    with pytest.raises(ExportError, match="overlaps a mandatory drop path"):
         load_config(export_case.config)
 
 

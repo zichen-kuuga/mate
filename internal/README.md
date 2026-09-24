@@ -22,7 +22,8 @@ manual git push to GitHub
 
 Do not add a GitHub push URL to the private source repository. The exporter
 rejects that configuration, never pushes by itself, and always removes
-`internal/` and `.ciConfig.yaml` even if a release manifest omits them.
+`internal/`, `.ci/`, `.ciConfig.yaml`, the private CI selector, and the private
+renderer submodule even if a release manifest omits them.
 
 ## Internal development image
 
@@ -114,11 +115,30 @@ Validate both catalogs with:
 python scripts/validate_skills.py
 ```
 
-The public exporter always drops `internal/`, `.ci/`, `.ciConfig.yaml`, and the
-private CI selector script. It removes marked private blocks from the root
-`AGENTS.md` and `.pre-commit-config.yaml`. Malformed markers, leaked internal
-skill references, or remaining private CI references fail closed before a
-public repository is generated.
+## Internal ASM artifact generation
+
+MATE-owned ASM kernels and artifact generation live under
+`internal/mate_asm/`. The private renderer is the `3rdparty/asm_render`
+submodule; it supplies rendering infrastructure only. Use the
+`mate-asm-workflow` internal skill for ASM source, generator, generation, and
+upload changes. Use `mate-mubin-kernel-integration` for downstream runtime
+dispatch, launcher ABI, artifact pin, packaging, and API integration.
+
+From the MATE root:
+
+```bash
+python3 internal/mate_asm/gen.py --module <family> --verbose
+python3 internal/mate_asm/upload_artifact.py --module <family> --dry-run
+```
+
+The generator and renderer are both excluded from public exports and release
+packages.
+
+The public exporter always drops `internal/`, the private renderer submodule,
+`.ci/`, `.ciConfig.yaml`, and the private CI selector script. It removes marked
+private blocks from the root `AGENTS.md` and `.pre-commit-config.yaml`.
+Malformed markers, leaked internal skill references, or remaining private CI
+references fail closed before a public repository is generated.
 
 ## Generate a public repository
 
