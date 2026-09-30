@@ -49,6 +49,7 @@ quantization, reusable decode scheduler metadata, and FP8 sparse decode.
 
 - ``mate.sparse_mla_interface.mla_rope_quantize_fp8``
 - ``mate.sparse_mla_interface.sparse_mla_fp8_decode``
+- ``mate.sparse_mla_nope_decode``
 
 SageAttention
 -------------
