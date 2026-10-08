@@ -120,6 +120,28 @@ def maybe_contiguous(x):
     return x.contiguous() if x is not None and x.stride(-1) != 1 else x
 
 
+def _reduce_max_logits(
+    max_logits: torch.Tensor,
+    seqused_q: Optional[torch.Tensor] = None,
+    cu_seqlens_q: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    if max_logits.numel() == 0:
+        return max_logits.new_full((max_logits.shape[-2],), float("-inf"))
+    if seqused_q is not None:
+        query = torch.arange(max_logits.shape[-1], device=max_logits.device)
+        if cu_seqlens_q is None:
+            invalid = (query[None, :] >= seqused_q[:, None])[:, None, :]
+        else:
+            batch = torch.searchsorted(cu_seqlens_q[1:], query, right=True)
+            invalid = (query - cu_seqlens_q[batch] >= seqused_q[batch])[None, :]
+        max_logits = max_logits.masked_fill(invalid, float("-inf"))
+    dims = (0, 2) if max_logits.ndim == 3 else 1
+    maximum = max_logits.amax(dim=dims)
+    # Preserve all-masked heads when MUSA amax returns a finite sentinel.
+    valid_count = torch.count_nonzero(~torch.isneginf(max_logits), dim=dims)
+    return maximum.masked_fill(valid_count == 0, float("-inf"))
+
+
 def _allocate_mla_decode_outputs(q: torch.Tensor, head_dim_v: int):
     if q.dim() == 4:
         out = torch.empty(
@@ -265,6 +287,7 @@ def _flash_attn_forward(
     cp_world_size: int = 1,
     cp_rank: int = 0,
     cp_tot_seqused_k: Optional[torch.Tensor] = None,
+    return_max_logits: bool = False,
 ):
     q, k, k_new, v_new = [maybe_contiguous(x) for x in (q, k, k_new, v_new)]
     v = v.contiguous() if v.stride(-1) != 1 and v.stride(-3) != 1 else v
@@ -319,6 +342,7 @@ def _flash_attn_forward(
         cp_world_size=cp_world_size,
         cp_rank=cp_rank,
         cp_tot_seqused_k=cp_tot_seqused_k,
+        return_max_logits=return_max_logits,
     )
 
     return out, softmax_lse, *rest
@@ -359,12 +383,20 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
         cp_rank: int = 0,
         cp_tot_seqused_k: Optional[torch.Tensor] = None,
         out: Optional[torch.Tensor] = None,
+        return_max_logits: bool = False,
     ):
         if window_size is None:
             window_size = (-1, -1)
         if attention_chunk is None:
             attention_chunk = 0
         select_backend = backend
+        if return_max_logits:
+            if select_backend in ("mubin", "tilelang"):
+                raise ValueError("max logits are only supported by the mutlass backend")
+            if isinstance(scheduler_metadata, tuple):
+                raise ValueError("max logits do not support MLA scheduler metadata")
+            if select_backend == "auto":
+                select_backend = "mutlass"
         if select_backend == "auto":
             enable_mubin = _check_valid_asm_input(
                 q=q,
@@ -436,6 +468,7 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
                 cp_world_size=cp_world_size,
                 cp_rank=cp_rank,
                 cp_tot_seqused_k=cp_tot_seqused_k,
+                return_max_logits=return_max_logits,
             )
 
         elif select_backend == "mubin":
@@ -544,6 +577,15 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
 
         should_return_lse = return_softmax_lse
 
+        if return_max_logits:
+            max_logits = _reduce_max_logits(rest[-1], seqused_q, cu_seqlens_q)
+            ctx.mark_non_differentiable(max_logits)
+            return (
+                (out, softmax_lse, max_logits)
+                if should_return_lse
+                else (out, max_logits)
+            )
+
         return (out, softmax_lse) if should_return_lse else out
 
     @staticmethod
@@ -619,6 +661,7 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
             None,
             None,
             None,
+            None,
         )
 
 
@@ -655,6 +698,7 @@ def flash_attn_varlen_func(
     cp_rank: int = 0,
     cp_tot_seqused_k: Optional[torch.Tensor] = None,
     out: Optional[torch.Tensor] = None,
+    return_max_logits: bool = False,
 ):
     r"""
     FlashAttention3 compaitible API: forward with varlen or non-varlen inputs
@@ -717,10 +761,17 @@ def flash_attn_varlen_func(
         ``(batch_size,)``, dtype ``int32``. Required when CP is enabled (``cp_world_size > 1``)
         so that each rank can compute masking boundaries against the full key sequence.
         Ignored when ``cp_world_size == 1``.
+    return_max_logits: bool
+        Return FP32, non-differentiable per-head maxima with shape ``(nheads,)``,
+        reduced over valid batch/query/key positions after scale/softcap/mask,
+        excluding sinks. Heads with no valid attention scores are ``-inf``.
+        Return ``(out, max_logits)`` or ``(out, lse, max_logits)`` when LSE is requested.
+        ``auto`` selects MUTLASS. CP maxima are rank-local. FP8 Q/K descales
+        and, without softcap, softmax scale must be non-negative.
 
     Returns
     -------
-    Union[Tensor, Tuple[Tensor, Tensor]]
+    Union[Tensor, Tuple[Tensor, Tensor], Tuple[Tensor, Tensor, Tensor]]
         If :attr:`return_softmax_lse` is ``False``, the attention output, shape ``(total_q, nheads, headdim_v)``
 
         If :attr:`return_softmax_lse` is ``True``, a tuple of two tensors:
@@ -761,6 +812,7 @@ def flash_attn_varlen_func(
         cp_rank,
         cp_tot_seqused_k,
         out,
+        return_max_logits,
     )
 
 
@@ -814,6 +866,7 @@ def flash_attn_with_kvcache(
     cp_rank: int = 0,
     cp_tot_seqused_k: Optional[torch.Tensor] = None,
     only_qv: bool = False,
+    return_max_logits: bool = False,
 ):
     r"""FlashAttention3 compatible API: forward with kv cache
 
@@ -911,10 +964,16 @@ def flash_attn_with_kvcache(
         the cyclic global positions owned by that rank. Ignored when ``cp_world_size == 1``.
     only_qv: bool
         Skip the QK score and use only the QV score.
+    return_max_logits: bool
+        Return FP32 per-head maxima with shape ``(nheads,)``, reduced over valid
+        batch/query/key positions after scale/softcap/mask, excluding sinks.
+        Heads with no valid attention scores are ``-inf``. CP maxima are rank-local.
+        Return ``(out, max_logits)`` or ``(out, lse, max_logits)`` when LSE is requested.
+        FP8 Q/K descales and, without softcap, softmax scale must be non-negative.
 
     Returns
     -------
-    Union[Tensor, Tuple[Tensor, Tensor]]
+    Union[Tensor, Tuple[Tensor, ...]]
         If :attr:`return_softmax_lse` is ``False``, the attention output, shape ``(batch_size, seqlen, nheads, headdim_v)`` if cu_seqlens_q is None,
         or ``(total_q, nheads, headdim_v)`` if cu_seqlens_q is not None
 
@@ -926,6 +985,8 @@ def flash_attn_with_kvcache(
           or ``(nheads, total_q)`` if cu_seqlens_q is not None
 
     """
+    if return_max_logits and isinstance(scheduler_metadata, tuple):
+        raise ValueError("max logits do not support MLA scheduler metadata")
     if only_qv:
         if qv is None:
             raise ValueError("only_qv=True requires qv")
@@ -1054,13 +1115,20 @@ def flash_attn_with_kvcache(
             num_splits=num_splits,
             pack_gqa=pack_gqa,
             mp_margin=sm_margin,
-            return_lse=return_softmax_lse,
+            return_lse=return_softmax_lse or return_max_logits,
             lse=None,
             out=None,
             cp_world_size=cp_world_size,
             cp_rank=cp_rank,
             cp_tot_seqused_k=cp_tot_seqused_k,
             only_qv=only_qv,
+            return_max_logits=return_max_logits,
+        )
+
+    if return_max_logits:
+        max_logits = _reduce_max_logits(rest[-1], cu_seqlens_q=cu_seqlens_q)
+        return (
+            (out, softmax_lse, max_logits) if return_softmax_lse else (out, max_logits)
         )
 
     return (out, softmax_lse, *rest) if return_softmax_lse else out

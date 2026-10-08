@@ -1,7 +1,7 @@
 from functools import lru_cache
 import functools
 from pathlib import Path
-from typing import Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 import torch
 
@@ -41,6 +41,8 @@ def _fmha_fwd_combine_encode(config: Mapping[str, object]) -> str:
         name_list.append(mode)
     if config["has_metadata"]:
         name_list.append("metadata")
+    if config.get("has_max_logits", False):
+        name_list.append("max_logits")
     return "_".join(name_list)
 
 
@@ -48,6 +50,7 @@ def _fmha_fwd_combine_render_config(
     config: Mapping[str, object],
 ) -> dict[str, object]:
     render_config = dict(config)
+    render_config.setdefault("has_max_logits", False)
     render_config["func_name"] = str(
         render_config.get("func_name") or _fmha_fwd_combine_encode(render_config)
     )
@@ -197,6 +200,8 @@ def _fmha_fwd_combine(
     max_seqlen_q: Optional[int] = None,
     num_split: int = 0,
     metadata: Optional[torch.Tensor] = None,
+    max_logits: Optional[torch.Tensor] = None,
+    max_logits_accum: Optional[torch.Tensor] = None,
 ) -> None:
     if metadata is None and num_split <= 1:
         return
@@ -230,13 +235,16 @@ def _fmha_fwd_combine(
         "tile_n": tile_n,
         "max_splits": max_splits,
     }
+    if max_logits is not None:
+        assert max_logits_accum is not None
+        constexpr_dict["has_max_logits"] = True
 
     dispatch_name, mod = _fmha_fwd_combine_module(constexpr_dict)
     fmha_fwd_combine_impl = mod.get_function(dispatch_name)
     if skip_kernel_launch_if_dry_run():
         return
 
-    fmha_fwd_combine_impl(
+    ffi_arguments: tuple[Any, ...] = (
         cu_seqlens_q,
         seqused_q,
         max_seqlen_q,
@@ -247,6 +255,9 @@ def _fmha_fwd_combine(
         metadata,
         num_split,
     )
+    if max_logits is not None:
+        ffi_arguments += (max_logits, max_logits_accum)
+    fmha_fwd_combine_impl(*ffi_arguments)
 
 
 def _flash_attn_combine(

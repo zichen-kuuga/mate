@@ -1606,7 +1606,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     // If invalid, return empty result.
     if (n_block_min >= n_block_max) {
       auto lse = make_tensor<float>(Shape<Int<Rows>>{});
-      return mute::make_tuple(false, mute::make_tuple(acc_pv, lse));
+      return mute::make_tuple(false, mute::make_tuple(acc_pv, lse, lse));
     }
 
     Tensor sQ = make_tensor(make_smem_ptr(shared_storage.smem_q.data()), SmemLayoutQFull{});
@@ -2240,7 +2240,12 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
             : params.ptr_v_descale[bidb * get<0>(params.stride_v_descale) + bidh_kv * get<1>(params.stride_v_descale)];
     Tensor lse = softmax.tail(acc_pv, tiled_mma_pv, sink_vals, v_descale);
 
-    return mute::make_tuple(true, mute::make_tuple(acc_pv, lse));
+    Tensor max_logits = make_fragment_like(softmax.row_max);
+    MUTLASS_PRAGMA_UNROLL
+    for (int i = 0; i < size(max_logits); ++i) {
+      max_logits(i) = softmax.row_max(i) == -INFINITY ? -INFINITY : softmax.row_max(i) * effective_scale;
+    }
+    return mute::make_tuple(true, mute::make_tuple(acc_pv, lse, max_logits));
   }
 
   template <class BlockCoord>
