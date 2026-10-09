@@ -29,24 +29,26 @@ if _HAS_FP8_E4M3:
 def test_msa_maxscore_prefill_tile_q_dispatch():
     from mate.jit.msa_ops import _maxscore_tile_q
 
-    assert (
-        _maxscore_tile_q(
-            1,
-            True,
-            dtype=torch.bfloat16,
-            max_seqlen_q=64 * 1024,
+    for max_seqlen_q in (513, 32 * 1024, 64 * 1024):
+        assert (
+            _maxscore_tile_q(
+                1,
+                True,
+                dtype=torch.bfloat16,
+                max_seqlen_q=max_seqlen_q,
+            )
+            == 128
         )
-        == 64
-    )
-    assert (
-        _maxscore_tile_q(
-            1,
-            True,
-            dtype=torch.bfloat16,
-            max_seqlen_q=32 * 1024,
+    for max_seqlen_q in (64, 128, 512):
+        assert (
+            _maxscore_tile_q(
+                1,
+                True,
+                dtype=torch.bfloat16,
+                max_seqlen_q=max_seqlen_q,
+            )
+            == 64
         )
-        == 64
-    )
     assert (
         _maxscore_tile_q(
             1,
@@ -56,12 +58,15 @@ def test_msa_maxscore_prefill_tile_q_dispatch():
         )
         == 16
     )
-    assert _maxscore_tile_q(
-        1,
-        True,
-        dtype=torch.float8_e4m3fn if _HAS_FP8_E4M3 else torch.bfloat16,
-        max_seqlen_q=128 * 1024,
-    ) == (128 if _HAS_FP8_E4M3 else 64)
+    assert (
+        _maxscore_tile_q(
+            1,
+            True,
+            dtype=torch.float8_e4m3fn if _HAS_FP8_E4M3 else torch.bfloat16,
+            max_seqlen_q=128 * 1024,
+        )
+        == 128
+    )
     if _HAS_FP8_E4M3:
         for max_seqlen_q in (1, 16, 17, 64, 128, 512):
             assert (
