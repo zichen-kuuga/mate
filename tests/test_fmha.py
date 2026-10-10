@@ -267,7 +267,7 @@ MUBIN_EMPTY_K_WORKLOADS = [
         head_dim_qk=128,
         head_dim_v=128,
         backend="auto",
-        compare_lse=False,
+        compare_lse=True,
         pack_gqa=pack_gqa,
         num_splits=num_splits,
         **_sequence_options(MUBIN_EMPTY_K_SEQUENCE),
