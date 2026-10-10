@@ -64,7 +64,7 @@ class ArtifactPath:
 
     GEMM: str = "gemm/fbd1a6df72047350033cb4c524dd8145b8f18698/"
     FLASH_ATTENTION: str = "flash_attention/26cdc86eaef0849b5ff79830c522dc94b9c096b9/"
-    FLASH_MLA: str = "flash_mla/fbd1a6df72047350033cb4c524dd8145b8f18698/"
+    FLASH_MLA: str = "flash_mla/073c926ec93babda7dfca235923e5f06c27f61c0/"
     SAGE_ATTENTION: str = "sage_attention/107d06a04203907f26b03449c13754032593b7bb/"
 
     @classmethod
@@ -97,7 +97,7 @@ class KernelMapHash:
     FLASH_ATTENTION: str = (
         "f2431e91746a5b1bf712173e0337c683c50100a57e121e311978212e22127457"
     )
-    FLASH_MLA: str = "9d0fdf71fd6cd11dfa04d4ec15c57279d21c3e3f6e670597b4162c6a339c7d06"
+    FLASH_MLA: str = "8ca5ac241c97ceebe17fb7b97615846185f7b9eb25c373bdbe3fd45a17e89ec7"
     SAGE_ATTENTION: str = (
         "9369ecee41db0d483a53c5b668df32433cbf8f1a5d6b6c43a330562961685f20"
     )

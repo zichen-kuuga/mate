@@ -47,7 +47,8 @@ if True:
   with_bn_mask = True
   reg_n_block = 8
 
-  min_float = -999999
+  neginf_float = 'FF800000'
+  posinf_float = '7F800000'
   max_float = 999999
   log2e=math.log2(math.exp(1))
   only_main_loop=True
@@ -389,6 +390,15 @@ def code_end(rst):
   rst.append(f'[N-wsD---]    ASYNC.SYNC')
   rst.append(f'[N--wD---]    CTRL.END')
 
+def update_softmax_max(rst):
+  rst.append(f'[N-s-D---]    FOP.MOV.BST4 max_m[0:3], max_i_m[0:3]')
+  for row_idx in range(mma1_reg_m_block):
+    rst.append(f'[N-wsD---]    INT.BYP.TE p0, max_m[{row_idx}].u32, ConstX{neginf_float}.u32')
+    rst.append(f'[N--wD---] P0 FOP.MOV max_i_m[{row_idx}], ConstF0')
+    rst.append(f'[N---D---]    FOP.ADD alpha_m[{row_idx}], old_max_m[{row_idx}], max_i_m[{row_idx}].neg')
+    rst.append(f'[N---D---] P0 FOP.MOV alpha_m[{row_idx}], ConstF0')
+    rst.append(f'[N-s-D---]    FOP.MOV old_max_m[{row_idx}], max_m[{row_idx}]')
+
 def reduce_max(rst):
   rst.append('; SOFTMAX REDUCE MAX')
   for mid in range(mma1_reg_m_block):
@@ -410,8 +420,7 @@ def reduce_max(rst):
   rst.append(f'[N--wD---]    FOP.CMP_MOVC.MAX_INF.XOR_TST.BST4 max_m[0:3], max_t_m[0:3], max_m[0:3]')
   rst.append(f'[N---D---]    FOP.MUL.BST4 max_m[0:3], rln2_scale, max_m[0:3]')
   rst.append(f'[N---D---]    FOP.CMP_MOVC.MAX_INF.XOR_TST.BST4 max_i_m[0:3], max_m[0:3], old_max_m[0:3]')
-  rst.append(f'[N-s-D---]    FOP.ADD.BST4 alpha_m[0:3], old_max_m[0:3], max_i_m[0:3].neg')
-  rst.append(f'[N---D---]    FOP.MOV.BST4 old_max_m[0:3], max_i_m[0:3]')
+  update_softmax_max(rst)
   rst.append(f'[N-wsD---]    AF32.EXP2.BST4 alpha_m[0], alpha_m[0]')
   # sub max
   # rst_p = rst_s * rln2_scale - max
@@ -612,7 +621,7 @@ def squad01_block(rst, block_name=None):
   rst.append(f'[N---D---]    INT.MADD tce_q_rope_desc.s32, ConstI{mma1_squad_m_block * mma1_squad_k_block * io_dtype.bits // 8}.s32, tce_q_rope_desc.s32, squad_idx_in_s01.s32')
   rst.append(f'[N--sD---]    INT.MADD s01_tce_p_desc.s32, ConstI{mma2_squad_m_block * mma2_squad_k_block * io_dtype.bits // 8}.s32, s01_tce_p_desc.s32, squad_idx_in_s01.s32')
   rst.append(f'[N---D---]    FOP.MOV.BST4 lse_m[0:3], ConstF0')
-  rst.append(f'[N-s-D---]    FOP.MOV.BST4 old_max_m[0:3], ConstF{min_float}')
+  rst.append(f'[N-s-D---]    FOP.MOV.BST4 old_max_m[0:3], ConstX{neginf_float}')
 
   if not LD_Key_COL:
     rst.append('; KEY COL 1')
@@ -882,10 +891,10 @@ def squad01_block(rst, block_name=None):
     for n_idx in range(reg_n_block):
       # TODO fence optimization
       rst.append(f'[N-wsD---]    INT.BYP.TGE p0, ConstI{n_idx}.s32, bn_mask_count.s32')
-      rst.append(f'[N--wD---] P0 FOP.MOV rst_s[{n_idx+0}], ConstF{min_float}')
-      rst.append(f'[N---D---] P0 FOP.MOV rst_s[{n_idx+8}], ConstF{min_float}')
-      rst.append(f'[N---D---] P0 FOP.MOV rst_s[{n_idx+16}], ConstF{min_float}')
-      rst.append(f'[N--sD---] P0 FOP.MOV rst_s[{n_idx+24}], ConstF{min_float}')
+      rst.append(f'[N--wD---] P0 FOP.MOV rst_s[{n_idx+0}], ConstX{neginf_float}')
+      rst.append(f'[N---D---] P0 FOP.MOV rst_s[{n_idx+8}], ConstX{neginf_float}')
+      rst.append(f'[N---D---] P0 FOP.MOV rst_s[{n_idx+16}], ConstX{neginf_float}')
+      rst.append(f'[N--sD---] P0 FOP.MOV rst_s[{n_idx+24}], ConstX{neginf_float}')
 
     rst.append(f'BB0_no_mov_rst_s_bn_mask_prologue:')
     rst.append(f'[N--wD---]    INT.ADD bn_mask_count, ConstI{64}.neg.s32, bn_mask_count.s32')
@@ -912,10 +921,10 @@ def squad01_block(rst, block_name=None):
 
     for n_idx in range(reg_n_block):
       rst.append(f'[N-wsD---]    INT.BYP.TG p0, causal_mask_count.s32, ConstI{n_idx}.s32')
-      rst.append(f'[N--wD---] !P0 FOP.MOV rst_s[{n_idx+0}], ConstF{min_float}')
-      rst.append(f'[N---D---] !P0 FOP.MOV rst_s[{n_idx+8}], ConstF{min_float}')
-      rst.append(f'[N---D---] !P0 FOP.MOV rst_s[{n_idx+16}], ConstF{min_float}')
-      rst.append(f'[N--sD---] !P0 FOP.MOV rst_s[{n_idx+24}], ConstF{min_float}')
+      rst.append(f'[N--wD---] !P0 FOP.MOV rst_s[{n_idx+0}], ConstX{neginf_float}')
+      rst.append(f'[N---D---] !P0 FOP.MOV rst_s[{n_idx+8}], ConstX{neginf_float}')
+      rst.append(f'[N---D---] !P0 FOP.MOV rst_s[{n_idx+16}], ConstX{neginf_float}')
+      rst.append(f'[N--sD---] !P0 FOP.MOV rst_s[{n_idx+24}], ConstX{neginf_float}')
 
     rst.append(f'BB0_no_mov_rst_s_causal_mask_prologue:')
     rst.append(f'[N--wD---]    INT.ADD causal_mask_count.s32, causal_mask_count.s32, ConstI{64}.neg.s32')
@@ -1272,10 +1281,10 @@ def squad01_block(rst, block_name=None):
     for n_idx in range(reg_n_block):
       # TODO fence optimization
       rst.append(f'[N-wsD---]    INT.BYP.TGE p0, ConstI{n_idx}.s32, bn_mask_count.s32')
-      rst.append(f'[N--wD---] P0 FOP.MOV rst_s[{n_idx+0}], ConstF{min_float}')
-      rst.append(f'[N---D---] P0 FOP.MOV rst_s[{n_idx+8}], ConstF{min_float}')
-      rst.append(f'[N---D---] P0 FOP.MOV rst_s[{n_idx+16}], ConstF{min_float}')
-      rst.append(f'[N--sD---] P0 FOP.MOV rst_s[{n_idx+24}], ConstF{min_float}')
+      rst.append(f'[N--wD---] P0 FOP.MOV rst_s[{n_idx+0}], ConstX{neginf_float}')
+      rst.append(f'[N---D---] P0 FOP.MOV rst_s[{n_idx+8}], ConstX{neginf_float}')
+      rst.append(f'[N---D---] P0 FOP.MOV rst_s[{n_idx+16}], ConstX{neginf_float}')
+      rst.append(f'[N--sD---] P0 FOP.MOV rst_s[{n_idx+24}], ConstX{neginf_float}')
 
     rst.append(f'BB0_no_mov_rst_s_bn_mask_mainloop:')
     rst.append(f'[N-swD---]    INT.ADD bn_mask_count, ConstI{64}.neg.s32, bn_mask_count.s32')
@@ -1289,10 +1298,10 @@ def squad01_block(rst, block_name=None):
     rst.append(f'[N-s-D---]    INT.MADD causal_mask_count.s32, ConstI{8}.s32, causal_mask_count.s32, reg_n_idx_base.neg.s32')
     for n_idx in range(reg_n_block):
       rst.append(f'[N-wsD---]    INT.BYP.TG p0, causal_mask_count.s32, ConstI{n_idx}.s32')
-      rst.append(f'[N--wD---] !P0 FOP.MOV rst_s[{n_idx+0}], ConstF{min_float}')
-      rst.append(f'[N---D---] !P0 FOP.MOV rst_s[{n_idx+8}], ConstF{min_float}')
-      rst.append(f'[N---D---] !P0 FOP.MOV rst_s[{n_idx+16}], ConstF{min_float}')
-      rst.append(f'[N--sD---] !P0 FOP.MOV rst_s[{n_idx+24}], ConstF{min_float}')
+      rst.append(f'[N--wD---] !P0 FOP.MOV rst_s[{n_idx+0}], ConstX{neginf_float}')
+      rst.append(f'[N---D---] !P0 FOP.MOV rst_s[{n_idx+8}], ConstX{neginf_float}')
+      rst.append(f'[N---D---] !P0 FOP.MOV rst_s[{n_idx+16}], ConstX{neginf_float}')
+      rst.append(f'[N--sD---] !P0 FOP.MOV rst_s[{n_idx+24}], ConstX{neginf_float}')
 
     rst.append(f'BB0_no_mov_rst_s_causal_mask_mainloop:')
     rst.append(f'[Ns-wD---]    INT.ADD causal_mask_count.s32, causal_mask_count.s32, ConstI{64}.neg.s32')
@@ -1357,8 +1366,7 @@ def squad01_block(rst, block_name=None):
     rst.append(f'[N---D---]    FOP.CMP_MOVC.MAX_INF.XOR_TST.BST4 max_i_m[0:3], max_m[0:3], old_max_m[0:3]')
 
   if with_softmax:
-    rst.append(f'[N-s-D---]    FOP.ADD.BST4 alpha_m[0:3], old_max_m[0:3], max_i_m[0:3].neg')
-    rst.append(f'[N---D---]    FOP.MOV.BST4 old_max_m[0:3], max_i_m[0:3]')
+    update_softmax_max(rst)
     rst.append(f'[N-w-Ds--]    AF32.EXP2.BST4 alpha_m[0], alpha_m[0]')
   # MAINLOOP TCE V2 BUF 2
   rst.append('; MAINLOOP TCE V2 BUF 2')
@@ -1527,7 +1535,17 @@ def squad01_block(rst, block_name=None):
   # load V7 buf3
   rst.append(f'[N---D---]    ASYNC.ARRIVE phase_id, 7')
 
-  rst.append(f'[N--sD---]    AF32.RCP.BST4 lse_m_rcp[0], lse_m[0]')
+  rst.append(f'[N-wsD---]    FOP.MOV.BST4 lse_m_rcp[0:3], lse_m[0:3]')
+  for row_idx in range(mma1_reg_m_block):
+    rst.append(f'[N-swD---]    INT.BYP.TE p0, lse_m[{row_idx}].u32, ConstI0.u32')
+    rst.append(f'[N-w-D---] P0 FOP.MOV lse_m_rcp[{row_idx}], ConstF1')
+    rst.append(f'[N--sD---]    FOP.MOV lse_m_rcp[{row_idx}], lse_m_rcp[{row_idx}]')
+  rst.append(f'[N--wD---]    CTRL.NOP')
+  rst.append(f'[N--sD---]    AF32.RCP.BST4 lse_m_rcp[0], lse_m_rcp[0]')
+  for row_idx in range(mma1_reg_m_block):
+    rst.append(f'[N-swD---]    INT.BYP.TE p0, lse_m[{row_idx}].u32, ConstI0.u32')
+    rst.append(f'[N-w-D---] P0 FOP.MOV lse_m_rcp[{row_idx}], ConstF0')
+    rst.append(f'[N--sD---]    FOP.MOV lse_m_rcp[{row_idx}], lse_m_rcp[{row_idx}]')
 
   cur_w_tce_bar_id = 10
   rst.append(f'[Nsw-D---]    FOP.MOV s01_bar_phase_id, s01_bar{cur_w_tce_bar_id}_phase_id')
@@ -1664,6 +1682,11 @@ def squad01_block(rst, block_name=None):
           # rst.append(f'[N--{wait_fence}D---]    FOP.MOV rst_o_n{n_part_id}[{reg_idx}]{fma_suffix_lo}, ConstF1')
           # rst.append(f'[N{fence}--D---]    FOP.MOV rst_o_n{n_part_id}[{reg_idx + 1}]{fma_suffix_lo}, ConstF1')
         rst.append(f'[Nw--Ds--]    LSU.ST.2D.L2 rst_o_n{n_part_id}[{lsu_reg_idx}], o_n{n_part_id}_ptr, output_offset{mid}, {input_dtype_size}, 8, 16')
+
+    for row_idx in range(mma1_reg_m_block):
+      rst.append(f'[N-wsD---]    INT.BYP.TE p0, lse_m[{row_idx}].u32, ConstX{neginf_float}.u32')
+      rst.append(f'[N--wD---] P0 FOP.MOV lse_m[{row_idx}], ConstX{posinf_float}')
+      rst.append(f'[N-s-D---]    FOP.MOV lse_m[{row_idx}], lse_m[{row_idx}]')
 
     rst.append(f'[N-wsD---]    BIT.LUT.AND.TZ p0, ConstI7, tid_in_warp')
     if is_varlen_q:
