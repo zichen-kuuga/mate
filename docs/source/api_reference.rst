@@ -87,11 +87,13 @@ Mega MoE
 
 Distributed :doc:`Mega MoE <api/mega_moe>` entrypoints for DeepGEMM-style
 expert execution across a process group. Use this path when you need the
-fused distributed FP8 expert runtime rather than a single MoE GEMM operator.
+split-prefill distributed FP8 expert runtime rather than a single MoE GEMM
+operator.
 The same APIs are available through ``mate.deep_gemm`` and ``mate.mega_moe``;
 the ``mate.deep_gemm`` aliases are the usual integration surface.
 
 - ``mate.deep_gemm.get_symm_buffer_for_mega_moe``
+- ``mate.deep_gemm.get_token_alignment_for_mega_moe``
 - ``mate.deep_gemm.transform_weights_for_mega_moe``
 - ``mate.deep_gemm.fp8_fp8_mega_moe``
 

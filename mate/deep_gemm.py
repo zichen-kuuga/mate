@@ -31,6 +31,7 @@ from mate.mega_moe import (
     SymmBuffer as SymmBuffer,
     fp8_fp8_mega_moe as fp8_fp8_mega_moe,
     get_symm_buffer_for_mega_moe as get_symm_buffer_for_mega_moe,
+    get_token_alignment_for_mega_moe as get_token_alignment_for_mega_moe,
     transform_weights_for_mega_moe as transform_weights_for_mega_moe,
 )
 

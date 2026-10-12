@@ -123,8 +123,15 @@ TEST_CATALOG.register(
 
 TEST_CATALOG.register(
     "mate.ops.moe.mega_moe",
-    interfaces=("mate/mega_moe.py",),
-    tests=("tests/test_mega_moe.py",),
+    interfaces=(
+        "mate/mega_moe.py",
+        "mate/jit/mega_moe.py",
+        "mate/jit/mega_moe_prefill.py",
+    ),
+    tests=(
+        "tests/test_mega_moe_decode.py",
+        "tests/test_mega_moe_prefill.py",
+    ),
 )
 
 TEST_CATALOG.register(
