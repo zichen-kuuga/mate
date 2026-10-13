@@ -11,12 +11,7 @@ namespace mega_moe::mp31 {
 constexpr float kActivationLog2e = 1.4426950408889634f;
 
 __device__ __forceinline__ float4 activation_tanh_bst4(const float4 value) {
-#if __has_builtin(__musa_tanh_f_bst4)
-  f4 result = __musa_tanh_f_bst4(*(const f4*)(&value));
-  return *(const float4*)(&result);
-#else
-  return make_float4(tanhf(value.x), tanhf(value.y), tanhf(value.z), tanhf(value.w));
-#endif
+  return make_float4(__musa_tanh_f(value.x), __musa_tanh_f(value.y), __musa_tanh_f(value.z), __musa_tanh_f(value.w));
 }
 
 __device__ __forceinline__ float4 activation_rcp_bst4(const float4 value) {
