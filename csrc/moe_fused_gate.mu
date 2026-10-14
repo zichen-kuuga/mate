@@ -515,7 +515,7 @@ __device__ void moe_fused_gate_impl_static(void*    input,
       }
       if (num_token_non_padded > 0 && thread_row >= num_token_non_padded) idx = -1;
       indices_ptr[last_idx] = idx;
-      output_ptr[last_idx]  = last_val;
+      output_ptr[last_idx]  = renorm ? last_val : output_sum * last_val;
       ++last_idx;
       ++expert_offset;
     }
@@ -805,6 +805,11 @@ bool dispatch_moe_fuse_gate_static(ffi::TensorView output,
   constexpr int block_size = 256;
 #define DISPATCH_FOR_MAP_POLICY(MAP_POLICY)                        \
   switch (num_experts) {                                           \
+    case 288:                                                      \
+      if (num_expert_group == 1 && input_dtype == float32_code) {  \
+        LAUNCH_MOE_GATE_CONFIG(float32_t, 288, 1, MAP_POLICY);     \
+      }                                                            \
+      break;                                                       \
     case 384:                                                      \
       if (num_expert_group == 8) {                                 \
         if (input_dtype == bfloat16_code) {                        \
