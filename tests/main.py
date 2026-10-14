@@ -97,6 +97,12 @@ TEST_CATALOG.register(
 )
 
 TEST_CATALOG.register(
+    "mate.ops.mamba",
+    interfaces=("mate/mamba.py",),
+    tests=("tests/test_mamba.py",),
+)
+
+TEST_CATALOG.register(
     "mate.ops.moe.deep_gemm",
     interfaces=("mate/deep_gemm.py",),
     tests=("tests/test_deep_gemm.py",),

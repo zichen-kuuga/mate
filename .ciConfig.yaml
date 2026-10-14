@@ -65,7 +65,9 @@ tests:
           TORCH_ALLOW_TF32_MUBLAS_OVERRIDE=1
           MUSA_ENABLE_CPU_COREDUMP_ON_EXCEPTION=1
           PYTEST_XDIST_AUTO_NUM_WORKERS=32
-        runCmd: "cd .. && python tests/main.py run --target origin/release_0.2.8 --head HEAD --verbose"
+        runCmd: |
+          cd .. && python tests/main.py run --target origin/release_0.2.8 --head HEAD --verbose &&
+          PYTHONPATH="wrappers/FlashInfer${PYTHONPATH:+:$PYTHONPATH}" python -m pytest wrappers/FlashInfer/tests/test_flashinfer_mamba.py -v
         containerImage: "sh-harbor.mthreads.com/qa/ubuntu-22-04-mudnn-test-image:v2"
         cluster: "cdfarm"
         podNodeSelector: "In=GPU_CHIP=ph1;In=GPU_TYPE=s5000;In=DDK_VERSION=master"
@@ -99,7 +101,9 @@ tests:
           TORCH_ALLOW_TF32_MUBLAS_OVERRIDE=1
           MUSA_ENABLE_CPU_COREDUMP_ON_EXCEPTION=1
           PYTEST_XDIST_AUTO_NUM_WORKERS=32
-        runCmd: "cd .. && python tests/main.py run --target origin/release_0.2.8 --head HEAD --verbose"
+        runCmd: |
+          cd .. && python tests/main.py run --target origin/release_0.2.8 --head HEAD --verbose &&
+          PYTHONPATH="wrappers/FlashInfer${PYTHONPATH:+:$PYTHONPATH}" python -m pytest wrappers/FlashInfer/tests/test_flashinfer_mamba.py -v
         containerImage: "sh-harbor.mthreads.com/qa/ubuntu-22-04-mudnn-test-image:v2"
         cluster: "cdfarm"
         podNodeSelector: "In=GPU_CHIP=ph1;In=GPU_TYPE=s5000;In=DDK_VERSION=master"
@@ -134,7 +138,9 @@ tests:
           TORCH_ALLOW_TF32_MUBLAS_OVERRIDE=1
           MUSA_ENABLE_CPU_COREDUMP_ON_EXCEPTION=1
           PYTEST_XDIST_AUTO_NUM_WORKERS=32
-        runCmd: "cd .. && python tests/main.py run --target origin/release_0.2.8 --head HEAD --verbose"
+        runCmd: |
+          cd .. && python tests/main.py run --target origin/release_0.2.8 --head HEAD --verbose &&
+          PYTHONPATH="wrappers/FlashInfer${PYTHONPATH:+:$PYTHONPATH}" python -m pytest wrappers/FlashInfer/tests/test_flashinfer_mamba.py -v
         containerImage: "sh-harbor.mthreads.com/qa/ubuntu-22-04-mudnn-test-image:v2"
         cluster: "cdfarm"
         podNodeSelector: "In=GPU_CHIP=ph1;In=GPU_TYPE=s5000;In=DDK_VERSION=master"
