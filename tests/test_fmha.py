@@ -616,3 +616,43 @@ def test_combine_high_splits(workload: FmhaWorkload) -> None:
 @torch.inference_mode()
 def test_kvcache_features(workload: FmhaWorkload) -> None:
     _run_fmha_workload(workload)
+
+
+@supported_musa_compute_capability([31])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float8_e4m3fn])
+@pytest.mark.parametrize("head_dim_v", [256, 512])
+@pytest.mark.parametrize("page_size", [None, 32])
+@pytest.mark.parametrize("rotary_interleaved", [None, False, True])
+@torch.inference_mode()
+def test_kvcache_qv_rotary_layout(dtype, head_dim_v, page_size, rotary_interleaved):
+    """Exercise const-preserving vector copies for QV append and rotary."""
+    workload = FmhaWorkload(
+        api=FmhaApi.KVCACHE,
+        verify_mode=FmhaVerifyMode.DIFF,
+        batch_size=1,
+        seqlen_q=3,
+        seqlen_k=799,
+        num_heads_q=96,
+        num_heads_kv=8,
+        head_dim_qk=64,
+        head_dim_v=head_dim_v,
+        dtype=dtype,
+        q=RAGGED_TENSOR,
+        k=RAGGED_TENSOR,
+        v=RAGGED_TENSOR,
+        qv=RAGGED_TENSOR,
+        k_cache=NORMAL_TENSOR if page_size is None else PAGED_TENSOR,
+        v_cache=NORMAL_TENSOR if page_size is None else PAGED_TENSOR,
+        page_size=page_size,
+        has_cache_batch_idx=True,
+        has_cache_leftpad=True,
+        rotary_fraction=0.0 if rotary_interleaved is None else 0.5,
+        rotary_interleaved=rotary_interleaved is not False,
+        has_rotary_seqlens=rotary_interleaved is not None,
+        causal=True,
+        attention_chunk=65,
+        softcap=50.0,
+        pack_gqa=True,
+        num_splits=0,
+    )
+    _run_fmha_workload(workload)
