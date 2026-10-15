@@ -10,7 +10,12 @@ import pytest
 import torch
 import torch_musa  # noqa: F401
 
-from mate import flash_attn_combine  # noqa: F401
+from mate import (
+    flash_attn_combine,  # noqa: F401
+    flash_attn_varlen_func,
+    flash_attn_with_kvcache,
+    get_scheduler_metadata,
+)
 from mate.execution_context import is_dry_run_enabled, raise_complete_if_dry_run
 from mate.testing.flash_attn import attention_ref
 from mate.testing.operators import OpMode
@@ -521,6 +526,97 @@ def test_mubin_accepts_large_singleton_batch_strides(
 @torch.inference_mode()
 def test_varlen_func_bshd(workload: FmhaWorkload) -> None:
     _run_fmha_workload(workload)
+
+
+@supported_musa_compute_capability([31])
+@pytest.mark.parametrize("api", ["varlen", "kvcache"])
+@pytest.mark.parametrize("num_splits", [1, 3])
+@pytest.mark.parametrize("return_lse", [False, True])
+@torch.inference_mode()
+def test_max_logits(api: str, num_splits: int, return_lse: bool) -> None:
+    torch.manual_seed(666)
+    q, k, v = [
+        torch.randn(shape, dtype=torch.bfloat16, device="musa")
+        for shape in ((2, 17, 4, 64), (2, 259, 2, 64), (2, 259, 2, 64))
+    ]
+    metadata = None
+    if num_splits > 1:
+        metadata = get_scheduler_metadata(
+            batch_size=2,
+            max_seqlen_q=17,
+            max_seqlen_k=259,
+            num_heads_q=4,
+            num_heads_kv=2,
+            headdim=64,
+            qkv_dtype=q.dtype,
+            causal=True,
+            num_splits=num_splits,
+            pack_gqa=False,
+        )
+        if not is_dry_run_enabled():
+            assert metadata[:2].min().item() > 1
+    kwargs = dict(
+        softmax_scale=0.23,
+        causal=True,
+        num_splits=num_splits,
+        pack_gqa=False,
+        scheduler_metadata=metadata,
+        return_softmax_lse=return_lse,
+        return_max_logits=True,
+    )
+    if api == "varlen":
+        result = flash_attn_varlen_func(q, k, v, backend="mutlass", **kwargs)
+    else:
+        result = flash_attn_with_kvcache(q, k, v, **kwargs)
+    raise_complete_if_dry_run()
+    out_ref, _, scores = attention_ref(
+        q.cpu(), k.cpu(), v.cpu(), softmax_scale=0.23, causal=True
+    )
+    assert len(result) == (3 if return_lse else 2)
+    maximum = result[-1]
+    assert maximum.shape == (4,)
+    assert maximum.dtype == torch.float32
+    assert maximum.device == q.device
+    torch.testing.assert_close(
+        maximum.cpu(), scores.amax(dim=(0, 2, 3)), atol=2e-4, rtol=2e-4
+    )
+    torch.testing.assert_close(result[0].cpu(), out_ref, atol=1.5e-2, rtol=1e-2)
+    if return_lse:
+        torch.testing.assert_close(
+            result[1].cpu(), scores.logsumexp(dim=-1), atol=2e-3, rtol=2e-3
+        )
+
+
+@supported_musa_compute_capability([31])
+@pytest.mark.parametrize("ragged", [False, True])
+@pytest.mark.parametrize("case", ["valid", "empty", "masked"])
+@torch.inference_mode()
+def test_max_logits_ignores_unused_queries(ragged: bool, case: str) -> None:
+    from mate.mha_interface import _reduce_max_logits
+
+    maximum = torch.tensor(
+        [
+            [[1000.0, 1000.0, 1000.0], [1000.0, 1000.0, 1000.0]],
+            [[-8.0, -2.0, 1000.0], [-9.0, -4.0, 1000.0]],
+            [[-5.0, 1000.0, 1000.0], [-3.0, 1000.0, 1000.0]],
+        ],
+        device="musa",
+    )
+    used = torch.tensor([0, 2, 1], dtype=torch.int32, device="musa")
+    cu_seqlens = None
+    if ragged:
+        maximum = maximum[1:].permute(1, 0, 2).reshape(2, 6)
+        cu_seqlens = torch.tensor([0, 0, 3, 6], dtype=torch.int32, device="musa")
+    if case == "empty":
+        maximum = maximum[..., :0]
+    elif case == "masked":
+        used.zero_()
+    actual = _reduce_max_logits(maximum, used, cu_seqlens)
+    raise_complete_if_dry_run()
+    expected = [-2.0, -3.0] if case == "valid" else [-float("inf")] * 2
+    torch.testing.assert_close(
+        actual, torch.tensor(expected, device="musa"), atol=0, rtol=0
+    )
 
 
 @supported_musa_compute_capability([31])

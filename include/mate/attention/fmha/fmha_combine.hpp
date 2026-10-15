@@ -22,7 +22,8 @@ template <class TileShape_MK_,
           bool HasCuseqlensQ,
           bool HasSequsedQ,
           class Element,
-          class ElementPartial>
+          class ElementPartial,
+          bool HasMaxLogits = false>
 struct FmhaFwdCombine {
   template <typename T>
   struct MaxOp {
@@ -170,8 +171,9 @@ struct FmhaFwdCombine {
   using StrideLSE        = Stride<_1, int64_t, int64_t>;      // (seqlen, head, batch)
 
   struct SharedStorage : mute::aligned_struct<128> {
-    mute::array_aligned<float, cosize_v<SmemLayoutLSE>> smem_lse_partial;
-    mute::array_aligned<int, TileM>                     smem_max_valid_split;
+    // LSE and logits share the layout, but occupy separate planes.
+    mute::array_aligned<float, (1 + HasMaxLogits) * cosize_v<SmemLayoutLSE>> smem_lse_partial;
+    mute::array_aligned<int, TileM>                                          smem_max_valid_split;
   };
 
   static constexpr int SharedStorageSize = sizeof(SharedStorage);
@@ -188,6 +190,8 @@ struct FmhaFwdCombine {
     StrideO const               stride_O;
     float* const                ptr_LSE;
     StrideLSE const             stride_LSE;
+    float* const                ptr_max_logits         = nullptr;
+    float const* const          ptr_max_logits_partial = nullptr;
     uint32_t const* const       cu_seqlens             = nullptr;
     uint32_t const* const       seqused                = nullptr;
     int const* const            num_splits_dynamic_ptr = nullptr;
@@ -206,6 +210,8 @@ struct FmhaFwdCombine {
     StrideO const               stride_O;
     float* const                ptr_LSE;
     StrideLSE const             stride_LSE;
+    float* const                ptr_max_logits         = nullptr;
+    float const* const          ptr_max_logits_partial = nullptr;
     mutlass::FastDivmod         seqlen_divmod, head_divmod;
     uint32_t const* const       cu_seqlens             = nullptr;
     uint32_t const* const       seqused                = nullptr;
@@ -227,6 +233,8 @@ struct FmhaFwdCombine {
         args.stride_O,
         args.ptr_LSE,
         args.stride_LSE,
+        args.ptr_max_logits,
+        args.ptr_max_logits_partial,
         mutlass::FastDivmod(get<0>(args.shape_LSE_partial)),
         mutlass::FastDivmod(get<2>(args.shape_LSE_partial)),
         args.cu_seqlens,
@@ -243,6 +251,9 @@ struct FmhaFwdCombine {
 
     Tensor sLSE           = make_tensor(make_smem_ptr(shared_storage.smem_lse_partial.data()), SmemLayoutLSE{});
     Tensor sMaxValidSplit = make_tensor(make_smem_ptr(shared_storage.smem_max_valid_split.data()), Shape<Int<TileM>>{});
+    Tensor sMax =
+        make_tensor(make_smem_ptr(shared_storage.smem_lse_partial.data() + HasMaxLogits * cosize_v<SmemLayoutLSE>),
+                    SmemLayoutLSE{});
 
     int const thread_idx          = threadIdx.x;
     int const m_block             = blockIdx.x;
@@ -280,10 +291,18 @@ struct FmhaFwdCombine {
                     select<1, 0, 2, 3>(params.shape_LSE_partial),  // (num_splits, seqlen, head, batch)
                     select<1, 0, 2, 3>(params.stride_LSE_partial))(_, _, _, !HasCuseqlensQ ? batch : 0);
 
-    Tensor           mLSEpartial_copy = tiled_divide(mLSEpartial, Shape<_1, Int<kGmemElemsPerLoadLSE>>{});
+    Tensor mLSEpartial_copy = tiled_divide(mLSEpartial, Shape<_1, Int<kGmemElemsPerLoadLSE>>{});
+    Tensor mMaxPartial =
+        make_tensor(make_gmem_ptr((HasMaxLogits ? params.ptr_max_logits_partial : params.ptr_LSE_partial) +
+                                  offset * get<0>(params.stride_LSE_partial)),
+                    select<1, 0, 2, 3>(params.shape_LSE_partial),
+                    select<1, 0, 2, 3>(params.stride_LSE_partial))(_, _, _, !HasCuseqlensQ ? batch : 0);
+    Tensor mMaxPartial_copy = tiled_divide(mMaxPartial, Shape<_1, Int<kGmemElemsPerLoadLSE>>{});
+
     GmemTiledCopyLSE gmem_tiled_copy_LSE;
     auto             gmem_thr_copy_LSE = gmem_tiled_copy_LSE.get_thread_slice(thread_idx);
     Tensor           tLSEsLSE          = gmem_thr_copy_LSE.partition_D(sLSE);
+    Tensor           tMaxsMax          = gmem_thr_copy_LSE.partition_D(sMax);
 
     // Construct identity layout for sLSE
     Tensor cLSE =
@@ -316,11 +335,22 @@ struct FmhaFwdCombine {
           // m))), reinterpret_cast<int>(&(tLSEsLSE(_0{}, s, m))) / 4 % 32);}
           if (si < num_splits) {
             copy(gmem_tiled_copy_LSE, mLSEpartial_cur_copy(_, si), tLSEsLSE(_, s, m));
+            if constexpr (HasMaxLogits) {
+              if (k_block == 0) {
+                copy(gmem_tiled_copy_LSE, mMaxPartial_copy(_, si, m_idx, bidh), tMaxsMax(_, s, m));
+              }
+            }
           } else {
             fill(tLSEsLSE(_, s, m), -INFINITY);
+            if constexpr (HasMaxLogits) {
+              if (k_block == 0) fill(tMaxsMax(_, s, m), -INFINITY);
+            }
           }
         }
       } else {
+        if constexpr (HasMaxLogits) {
+          if (k_block == 0) fill(tMaxsMax(_, _, m), -INFINITY);
+        }
         // We don't need to zero out the rest of the LSEs, as we will not write the output to gmem
         // fill(tLSEsLSE(_, _, m), -INFINITY);
       }
@@ -371,10 +401,16 @@ struct FmhaFwdCombine {
     Tensor          ts2rsLSE         = s2r_thr_copy_LSE.partition_S(sLSE);
     Tensor          ts2rrLSE         = make_fragment_like(ts2rsLSE);
     copy(s2r_tiled_copy_LSE, ts2rsLSE, ts2rrLSE);
+    Tensor ts2rsMax = s2r_thr_copy_LSE.partition_S(sMax);
+    Tensor ts2rrMax = make_fragment_like(ts2rsMax);
+    if constexpr (HasMaxLogits) {
+      if (k_block == 0) copy(s2r_tiled_copy_LSE, ts2rsMax, ts2rrMax);
+    }
 
     // Step 4: compute the final LSE along the split dimension
-    Tensor lse_sum  = make_tensor<float>(make_shape(size<2>(ts2rrLSE)));
-    Tensor ts2rcLSE = s2r_thr_copy_LSE.partition_D(cLSE);
+    Tensor lse_sum    = make_tensor<float>(make_shape(size<2>(ts2rrLSE)));
+    Tensor ts2rcLSE   = s2r_thr_copy_LSE.partition_D(cLSE);
+    Tensor logits_max = make_fragment_like(lse_sum);
     // We compute the max valid split for each row to short-circuit the computation later
     Tensor max_valid_split = make_tensor<int>(make_shape(size<2>(ts2rrLSE)));
     static_assert(MUTE_STATIC_V(size<0>(ts2rrLSE)) == 1);
@@ -382,12 +418,22 @@ struct FmhaFwdCombine {
     MUTLASS_PRAGMA_UNROLL
     for (int m = 0; m < size<2>(ts2rrLSE); ++m) {
       float lse_max = ts2rrLSE(_0{}, _0{}, m);
+      float maximum = -INFINITY;
+      if constexpr (HasMaxLogits) {
+        if (k_block == 0) maximum = ts2rrMax(_0{}, _0{}, m);
+      }
       MUTLASS_PRAGMA_UNROLL
       for (int s = 1; s < size<1>(ts2rrLSE); ++s) {
         lse_max = max(lse_max, ts2rrLSE(_0{}, s, m));
+        if constexpr (HasMaxLogits) {
+          if (k_block == 0) maximum = max(maximum, ts2rrMax(_0{}, s, m));
+        }
       }
       MaxOp<float> max_op;
-      lse_max           = Allreduce<kSmemThreadsPerColLSEt>::run(lse_max, max_op);
+      lse_max = Allreduce<kSmemThreadsPerColLSEt>::run(lse_max, max_op);
+      if constexpr (HasMaxLogits) {
+        if (k_block == 0) logits_max(m) = Allreduce<kSmemThreadsPerColLSEt>::run(maximum, max_op);
+      }
       int max_valid_idx = -1;
       MUTLASS_PRAGMA_UNROLL
       for (int s = 0; s < size<1>(ts2rrLSE); ++s) {
@@ -452,6 +498,12 @@ struct FmhaFwdCombine {
             // printf("thread_idx = %d, m = %d, mi = %d, idx = %d, m_idx = %d, bidh = %d, bidb = %d, lse_sum = %f\n",
             // thread_idx, m, mi, idx, m_idx, bidh, bidb, lse_sum(m));
             mLSE(m_idx, bidh) = lse_sum(m);
+            if constexpr (HasMaxLogits) {
+              Tensor mMax       = make_tensor(make_gmem_ptr(params.ptr_max_logits + offset * get<0>(params.stride_LSE)),
+                                        shape_LSE,
+                                        params.stride_LSE)(_, _, !HasCuseqlensQ ? batch : 0);
+              mMax(m_idx, bidh) = logits_max(m);
+            }
           }
         }
       }
