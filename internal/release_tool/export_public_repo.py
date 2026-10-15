@@ -65,6 +65,7 @@ DEFAULT_SOURCE_REF = "HEAD"
 REPORT_SUFFIX = ".export_report.json"
 MANDATORY_DROP_PATHS = (
     "internal",
+    "3rdparty/asm_render",
     ".ci",
     ".ciConfig.yaml",
     "scripts/ci_test_selector.py",
@@ -152,6 +153,10 @@ def _is_at_or_below(path: str, parent: str) -> bool:
     return path == parent or path.startswith(f"{parent}/")
 
 
+def _paths_overlap(left: str, right: str) -> bool:
+    return _is_at_or_below(left, right) or _is_at_or_below(right, left)
+
+
 def _compile_deny_patterns(configured: Sequence[str]) -> list[re.Pattern[str]]:
     pattern_strings = list(dict.fromkeys((*MANDATORY_DENY_PATTERNS, *configured)))
     compiled: list[re.Pattern[str]] = []
@@ -206,7 +211,7 @@ def load_config(config_path: Path) -> ExportConfig:
             raise ExportError(f"Config field '{field}' must be a mapping")
         submodule_path = _normalize_relative_path(item.get("path"), f"{field}.path")
         if any(
-            _is_at_or_below(submodule_path, mandatory)
+            _paths_overlap(submodule_path, mandatory)
             for mandatory in MANDATORY_DROP_PATHS
         ):
             raise ExportError(
@@ -1018,6 +1023,7 @@ def export_public_repo(
         report["drop_policy"] = {
             "mandatory": [
                 "internal/",
+                "3rdparty/asm_render/",
                 ".ci/",
                 ".ciConfig.yaml",
                 "scripts/ci_test_selector.py",

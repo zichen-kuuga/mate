@@ -2,3 +2,6 @@
 	path = 3rdparty/mutlass
 	url = git@sh-code.mthreads.com:sw/mutlass.git
 	branch = develop
+[submodule "3rdparty/asm_render"]
+	path = 3rdparty/asm_render
+	url = git@sh-code.mthreads.com:sw/asm_render.git

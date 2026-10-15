@@ -12,6 +12,8 @@
 #
 # See https://github.com/pre-commit/pre-commit
 
+exclude: \.s$
+
 repos:
   # Standard hooks
   - repo: git@sh-code.mthreads.com:mirror/github.com/pre-commit/pre-commit-hooks.git

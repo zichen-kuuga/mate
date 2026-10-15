@@ -63,9 +63,9 @@ class ArtifactPath:
     """Artifactory paths for MATE MUBIN artifact families."""
 
     GEMM: str = "gemm/fbd1a6df72047350033cb4c524dd8145b8f18698/"
-    FLASH_ATTENTION: str = "flash_attention/fbd1a6df72047350033cb4c524dd8145b8f18698/"
-    FLASH_MLA: str = "flash_mla/fbd1a6df72047350033cb4c524dd8145b8f18698/"
-    SAGE_ATTENTION: str = "sage_attention/fbd1a6df72047350033cb4c524dd8145b8f18698/"
+    FLASH_ATTENTION: str = "flash_attention/c70384e79ef8ba55f3f7ff12830ca1766d5db4c6/"
+    FLASH_MLA: str = "flash_mla/073c926ec93babda7dfca235923e5f06c27f61c0/"
+    SAGE_ATTENTION: str = "sage_attention/107d06a04203907f26b03449c13754032593b7bb/"
 
     @classmethod
     @functools.cache
@@ -95,11 +95,11 @@ class KernelMapHash:
     KERNEL_MAP_FILE: str = "kernel_map.json"
     GEMM: str = "ea051c7e23e3ea57eb77140c632097392ceae938ecd6ff3c41272b921e6c8844"
     FLASH_ATTENTION: str = (
-        "52b8827226245461715112125d2a59c5b6eda41bec3881c2c07500a627ae0307"
+        "b70e72e54411328c6cbd753f511d7763b3cf7b5d85a52c9cefdb1bc4bdbb5340"
     )
-    FLASH_MLA: str = "9d0fdf71fd6cd11dfa04d4ec15c57279d21c3e3f6e670597b4162c6a339c7d06"
+    FLASH_MLA: str = "8ca5ac241c97ceebe17fb7b97615846185f7b9eb25c373bdbe3fd45a17e89ec7"
     SAGE_ATTENTION: str = (
-        "50455bbe5328d5a1462dc87ac2b66dbe0ce5537f9d1a4d0a5e479fa265efbfdb"
+        "9369ecee41db0d483a53c5b668df32433cbf8f1a5d6b6c43a330562961685f20"
     )
 
     @classmethod

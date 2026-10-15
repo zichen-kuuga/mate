@@ -44,6 +44,7 @@ RAGGED_SEQUENCES = (
     ((55, 666), (256, 463), (111, 1328)),
     ((111, 1328), (55, 666), (222, 463)),
 )
+MUBIN_EMPTY_K_SEQUENCE = ((64, 64), (64, 0))
 PAGED_SEQUENCES = (
     ((32, 512), (192, 192), (128, 256)),
     tuple((index, index + 1234) for index in range(11)),
@@ -252,6 +253,31 @@ RAGGED_WORKLOADS = [
         (False, True),
         (-1, 0, 5),
         (1, 2, 4),
+    )
+]
+
+MUBIN_EMPTY_K_WORKLOADS = [
+    FmhaWorkload(
+        api=FmhaApi.VARLEN,
+        q=RAGGED_TENSOR,
+        k=RAGGED_TENSOR,
+        v=RAGGED_TENSOR,
+        num_heads_q=num_heads_q,
+        num_heads_kv=num_heads_kv,
+        head_dim_qk=128,
+        head_dim_v=128,
+        backend="auto",
+        compare_lse=True,
+        pack_gqa=pack_gqa,
+        num_splits=num_splits,
+        **_sequence_options(MUBIN_EMPTY_K_SEQUENCE),
+        **_mask_options(mask),
+    )
+    for (num_heads_q, num_heads_kv), mask, pack_gqa, num_splits in product(
+        HEADS,
+        (None, "causal"),
+        (False, True),
+        (-1, 0, 5),
     )
 ]
 
@@ -573,6 +599,13 @@ def test_fp8_softcap_all_masked_block(workload: FmhaWorkload) -> None:
 @pytest.mark.parametrize("workload", RAGGED_WORKLOADS, ids=str)
 @torch.inference_mode()
 def test_varlen_func_ragged_qkv(workload: FmhaWorkload) -> None:
+    _run_fmha_workload(workload)
+
+
+@supported_musa_compute_capability([31])
+@pytest.mark.parametrize("workload", MUBIN_EMPTY_K_WORKLOADS, ids=str)
+@torch.inference_mode()
+def test_varlen_func_mubin_empty_k(workload: FmhaWorkload) -> None:
     _run_fmha_workload(workload)
 
 

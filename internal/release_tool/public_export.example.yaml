@@ -1,5 +1,6 @@
-# The exporter always drops internal/, .ci/, .ciConfig.yaml, and the private CI
-# selector script. These exclusions cannot be disabled or replaced here.
+# The exporter always drops internal/, the private ASM renderer submodule,
+# .ci/, .ciConfig.yaml, and the private CI selector script. These exclusions
+# cannot be disabled or re-added as submodules. Declare public submodules only.
 public_repo:
   url: git@github.com:MooreThreads/mate.git
   branch: main
