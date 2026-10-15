@@ -105,6 +105,12 @@ For both modes:
   `stride(-1) == 1`.
 - If `use_qk_l2norm_in_kernel=True`, Q and K are modified in place before the
   KKT solve and fused prefill launch.
+- No decay (`g=0` in log space, or `g=1` in alpha space) remains causal:
+  a token cannot attend to future tokens with an equal gate prefix.
+- Inputs with zero tokens return an empty output without launching the
+  normalization, KKT, or fused prefill kernels. When requested, the final
+  state equals `initial_state`, or is zero when no initial state is supplied;
+  a preallocated `output_state` is populated in place.
 
 ### Minimal Dense Prefill Example
 
