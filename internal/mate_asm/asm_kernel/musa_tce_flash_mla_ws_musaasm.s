@@ -518,6 +518,19 @@ def cvt_p(rst):
 
 
 
+def output_offsets(rst):
+  # P0 selects the final tensor; split workspaces use contiguous float rows.
+  rst.append(f'[Nws-D---]    FOP.MOV output_temp, head_stride_out')
+  rst.append(f'[Nsw-D---] !P0 FOP.MOV output_temp, ConstI{nr_hdim_block}')
+  rst.append(f'[Nws-D---]    INT.MADD output_offset[0].s32, output_temp.s32, reg_n_idx_base.s32, output_m.s32')
+  rst.append(f'[Nsw-D---] P0 BIT.ROT.LSL output_offset[0], ConstI{lg_input_dtype_size}, output_offset[0]')
+  rst.append(f'[Nws-D---] !P0 BIT.ROT.LSL output_offset[0], ConstI{lg_compute_dtype_size}, output_offset[0]')
+  rst.append(f'[Nsw-D---] P0 INT.MUL output_temp.s32, ConstI{16 * input_dtype_size}.s32, output_temp.s32')
+  rst.append(f'[Nws-D---] !P0 INT.MUL output_temp.s32, ConstI{16 * compute_dtype_size}.s32, output_temp.s32')
+  for mid in range(1, mma2_reg_m_block):
+    rst.append(f'[Nsw-D---]    INT.MADD output_offset[{mid}].s32, ConstI{mid}.s32, output_offset[0].s32, output_temp.s32')
+
+
 def squad01_block(rst, block_name=None):
   rst.append(f'S01_BLOCK:')
   rst.append(f'[Ns--D---]    BIT.LUT.AND tid_in_s01, ConstI255, threadIdx_x')
@@ -1569,25 +1582,15 @@ def squad01_block(rst, block_name=None):
   # S01 SPLIT STORE O
   # M = seqlen*nheads
   rst.append(f'[Nws-D---]    INT.MADD output_m.s32, ConstI{mma2_squad_m_block}.s32, reg_m_idx_base.s32, squad_idx_in_s01.s32')
-  rst.append(f'[Nws-D---]    INT.ADD output_m.s32, output_m.s32, tile_m.s32')
+  if not is_varlen_q:
+    rst.append(f'[Nws-D---]    INT.ADD output_m.s32, output_m.s32, tile_m.s32')
 
-  if False:
-    rst.append(f'[Nsw-D---]    BIT.AND.LSL temp1, ConstI3, ConstI7, tid_in_warp')
-    rst.append(f'[Nsw-D---]    INT.MADD output_offset_base.s32, head_stride_out.s32, temp1.s32, output_m.s32')
-
-  else:
-    rst.append(f'[Nsw-D---]    INT.MADD output_offset_base.s32, head_stride_out.s32, reg_n_idx_base.s32, output_m.s32')
-
-  rst.append(f'[N--sD---]    FOP.MOV output_temp, head_stride_out')
-
-  # is_no_split = num_splits_ptr[batch_idx + 1] - num_splits_ptr[batch_idx]) == 1
+  # Keep the split count; a count of one selects direct stores.
   rst.append(f'[Nsw-Do--]    LSU.LD.2D o_n0_ptr, num_splits_ptr[0:1], cache_seqlens_offset, 8, 1, _, _, _')
   rst.append(f'[Nws-D---]    INT.ADD is_no_split.s32, o_n0_ptr[0].s32.neg, o_n0_ptr[1].s32')
-  rst.append(f'[Nsw-D---]    INT.BYP.TE p0, ConstI{1}, is_no_split')
-  rst.append(f'[Nws-D---]    FOP.MOV is_no_split, ConstI{0}')
-  rst.append(f'[Nsw-D---] P0 FOP.MOV is_no_split, ConstI{1}')
 
   rst.append(f'[Nws-D---]    INT.BYP.TE p0, is_no_split, ConstI{1}')
+  output_offsets(rst)
 
   rst.append(f'[N-w-D---]    CTRL.BR.ALLP0T S01_STORE')  # If no split, go to direct store.
   if True:  # if split, add offsets to base address.
@@ -1595,18 +1598,12 @@ def squad01_block(rst, block_name=None):
     rst.append(f'[Ns--D---]    FOP.MOV.BST2 output_s_ptr[0:1], oaccum_ptr[0:1]')
     # rst.append(f'[N-s-D---]    FOP.MOV.BST2 softmax_ptr[0:1], lseaccum_ptr[0:1]')
     # Calculate split_idx
-    rst.append(f'[N-s-D---]    INT.MUL tmp1.s32, ConstI{4}.s32, batch_id.s32')
-    #rst.append('[NwwwD---]    CTRL.BR.ALWAYS DEBUG')
-    rst.append(f'[Nsw-Do--]    LSU.LD.1D tmp1, num_splits_ptr, tmp1, 4')
-    rst.append(f'[Nws-D---]    INT.ADD split_idx.s32, n_split_idx.s32, tmp1.s32')
+    rst.append(f'[Nws-D---]    INT.ADD split_idx.s32, n_split_idx.s32, o_n0_ptr[0].s32')
 
-    rst.append(f'[Nws-D---]    BIT.ROT.LSL output_offset_base, ConstI{lg_compute_dtype_size}, output_offset_base')
-    rst.append(f'[Ns-wD---]    INT.MUL output_temp.s32, ConstI{16 * compute_dtype_size}.s32, output_temp.s32')
-    rst.append(f'[Nww-D---]    INT.MADD output_offset[0].s32, ConstI0.s32, output_offset_base.s32, output_temp.s32')
-    rst.append(f'[N---D---]    INT.MADD output_offset[1].s32, ConstI1.s32, output_offset_base.s32, output_temp.s32')
-    rst.append(f'[N---D---]    INT.MADD output_offset[2].s32, ConstI2.s32, output_offset_base.s32, output_temp.s32')
-    rst.append(f'[Ns--D---]    INT.MADD output_offset[3].s32, ConstI3.s32, output_offset_base.s32, output_temp.s32')
-    rst.append(f'[Nsw-D---]    INT.MUL temp_i.s64, batch_stride_out.s32, split_idx.s32')
+    rst.append(f'[Nsw-D---]    INT.MUL temp_i[0].s32, q_seq_per_hk.s32, split_idx.s32')
+    if is_varlen_q:
+      rst.append(f'[Nws-D---]    INT.ADD temp_i[0].s32, temp_i[0].s32, tile_m.s32')
+    rst.append(f'[Nws-D---]    INT.MUL temp_i.s64, ConstI{nr_hdim_block}.s32, temp_i[0].s32')
     # rst.append(f'[Nsw-D---]    FOP.MOV.BST2 temp_i[0:1], ConstI0')
     s64_mul(rst, 'output_s_offset', 'temp_i', f'ConstI{compute_dtype_size}',['[Nws-D---]','[Nsw-D---]','[Nsw-D---]'], src1_64bit=False)
 
@@ -1629,9 +1626,9 @@ def squad01_block(rst, block_name=None):
           # rst.append(f'[N{fence}--D---]    FOP.MOV rst_o_n{n_part_id}[{reg_idx + 1}], ConstF1')
         rst.append(f'[Nw--Ds--]    LSU.ST.2D.L2 rst_o_n{n_part_id}[{lsu_reg_idx}], o_n{n_part_id}_ptr, output_offset{mid}, {compute_dtype_size}, 8, 32')
     rst.append(f'[N-wsD---]    BIT.LUT.AND.TZ p0, ConstI7, tid_in_warp')
-    rst.append(f'[N-wsD---]    INT.MADD temp_i[0].s32, ConstI{mma2_squad_m_block}.s32, reg_m_idx_base.s32, squad_idx_in_s01.s32')
-    rst.append(f'[N-swD---]    INT.MADD temp_i[0].s32, batch_stride_lse.s32, temp_i[0].s32, split_idx.s32')
-    rst.append(f'[N-swD---]    INT.ADD temp_i[0].s32, temp_i[0].s32, tile_m.s32')
+    rst.append(f'[N-swD---]    INT.MADD temp_i[0].s32, q_seq_per_hk.s32, output_m.s32, split_idx.s32')
+    if is_varlen_q:
+      rst.append(f'[N-swD---]    INT.ADD temp_i[0].s32, temp_i[0].s32, tile_m.s32')
     rst.append(f'[N-wsD---]    BIT.ROT.LSL lse_offset0, ConstI{lg_compute_dtype_size}, temp_i[0]')
     rst.append(f'[N-swD---]    INT.ADD lse_offset1.s32, ConstI{1*16*compute_dtype_size}.s32, lse_offset0.s32')
     rst.append(f'[N---D---]    INT.ADD lse_offset2.s32, ConstI{2*16*compute_dtype_size}.s32, lse_offset0.s32')
@@ -1650,15 +1647,10 @@ def squad01_block(rst, block_name=None):
   if not with_softmax:
     rst.append(f'[N--sD---]    FOP.MOV.BST4 lse_i_m_rcp[0:3], ConstF1')
 
-  rst.append(f'[Nws-D---]    BIT.ROT.LSL output_offset_base, ConstI{lg_input_dtype_size}, output_offset_base')
-  rst.append(f'[Ns-wD---]    INT.MUL output_temp.s32, ConstI{16 * input_dtype_size}.s32, output_temp.s32')
-  rst.append(f'[Nww-D---]    INT.MADD output_offset[0].s32, ConstI0.s32, output_offset_base.s32, output_temp.s32')
-  rst.append(f'[N---D---]    INT.MADD output_offset[1].s32, ConstI1.s32, output_offset_base.s32, output_temp.s32')
-  rst.append(f'[N---D---]    INT.MADD output_offset[2].s32, ConstI2.s32, output_offset_base.s32, output_temp.s32')
-  rst.append(f'[Ns--D---]    INT.MADD output_offset[3].s32, ConstI3.s32, output_offset_base.s32, output_temp.s32')
   if is_varlen_q:
     rst.append(f'[Nsw-D---]    INT.MUL actual_seqlen_q[0].s32, ConstI{4}.s32, batch_id.s32')
     rst.append(f'[Nws-Do--]    LSU.LD.1D actual_seqlen_q[0], seqlens_q_ptr, actual_seqlen_q[0], 4')
+    rst.append(f'[Nsw-D---]    INT.ADD actual_seqlen_q[0].s32, actual_seqlen_q[0].s32, blkm_id.s32')
     rst.append(f'[Nsw-D---]    INT.MUL temp_i.s64, seq_stride_out.s32, actual_seqlen_q[0].s32')
   else:
     rst.append(f'[Nsw-D---]    INT.MUL temp_i.s64, batch_stride_out.s32, batch_id.s32')
@@ -1690,20 +1682,14 @@ def squad01_block(rst, block_name=None):
 
     rst.append(f'[N-wsD---]    BIT.LUT.AND.TZ p0, ConstI7, tid_in_warp')
     if is_varlen_q:
-      rst.append(f'[Nsw-D---]    INT.MUL actual_seqlen_q[0].s32, ConstI{4}.s32, batch_id.s32')
-      rst.append(f'[Nws-Do--]    LSU.LD.1D actual_seqlen_q[0], seqlens_q_ptr, actual_seqlen_q[0], 4')
-      rst.append(f'[N-wsD---]    INT.MADD temp_i[0].s32, ConstI{mma2_squad_m_block}.s32, reg_m_idx_base.s32, squad_idx_in_s01.s32')
-      rst.append(f'[N-wsD---]    INT.MADD temp_i[0].s32, total_q.s32, blkm_id.s32, temp_i[0].s32')
-      rst.append(f'[N-swD---]    INT.ADD temp_i[0].s32, temp_i[0].s32, actual_seqlen_q[0].s32')
+      rst.append(f'[N-wsD---]    INT.MADD temp_i[0].s32, head_stride_lse.s32, actual_seqlen_q[0].s32, output_m.s32')
       rst.append(f'[N-wsD---]    BIT.ROT.LSL lse_offset0, ConstI{lg_compute_dtype_size}, temp_i[0]')
-      rst.append(f'[N-swD---]    FOP.MOV temp_i[0], total_q')
+      rst.append(f'[N-swD---]    FOP.MOV temp_i[0], head_stride_lse')
       rst.append(f'[N-swD---]    INT.MADD lse_offset1.s32, ConstI{1*16*compute_dtype_size}.s32, lse_offset0.s32, temp_i[0].s32')
       rst.append(f'[N---D---]    INT.MADD lse_offset2.s32, ConstI{2*16*compute_dtype_size}.s32, lse_offset0.s32, temp_i[0].s32')
       rst.append(f'[N-wsD---]    INT.MADD lse_offset3.s32, ConstI{3*16*compute_dtype_size}.s32, lse_offset0.s32, temp_i[0].s32')
     else:
-      rst.append(f'[N-wsD---]    INT.MADD temp_i[0].s32, ConstI{mma2_squad_m_block}.s32, reg_m_idx_base.s32, squad_idx_in_s01.s32')
-      rst.append(f'[N-swD---]    INT.MADD temp_i[0].s32, batch_stride_lse.s32, temp_i[0].s32, batch_id.s32')
-      rst.append(f'[N-swD---]    INT.ADD temp_i[0].s32, temp_i[0].s32, tile_m.s32')
+      rst.append(f'[N-swD---]    INT.MADD temp_i[0].s32, batch_stride_lse.s32, output_m.s32, batch_id.s32')
       rst.append(f'[N-wsD---]    BIT.ROT.LSL lse_offset0, ConstI{lg_compute_dtype_size}, temp_i[0]')
       rst.append(f'[N-swD---]    INT.ADD lse_offset1.s32, ConstI{1*16*compute_dtype_size}.s32, lse_offset0.s32')
       rst.append(f'[N---D---]    INT.ADD lse_offset2.s32, ConstI{2*16*compute_dtype_size}.s32, lse_offset0.s32')
@@ -1774,9 +1760,6 @@ def squad23_block(rst, block_name=None):
   rst.append(f'[N--sD---]    FOP.MOV sts_q_idx, ConstI{lm_q_base}')
   rst.append(f'[Ns-wDo--]    LSU.LD.2D o_n0_ptr[0:1], num_splits_ptr, cache_seqlens_offset, 8, 1, _, _, _')
   rst.append(f'[Nws-D---]    INT.ADD is_no_split.s32, o_n0_ptr[0].s32.neg, o_n0_ptr[1].s32')
-  rst.append(f'[Nsw-D---]    INT.BYP.TE p0, is_no_split, ConstI{1}')
-  rst.append(f'[Nws-D---]    FOP.MOV is_no_split, ConstI{0}')
-  rst.append(f'[N-w-D---] P0 FOP.MOV is_no_split, ConstI{1}')
 
   # int* block_table_ptr = params.block_table + batch_idx*params.block_table_batch_stride;	// (/) : (1)
   # bt_page_offset = sched_begin_block_idx * sizeof(int)
@@ -3073,12 +3056,12 @@ def squad23_block(rst, block_name=None):
   # S23 SPLIT STORE O
   # M = seqlen*nheads
   rst.append(f'[Nws-D---]    INT.MADD output_m.s32, ConstI{mma2_squad_m_block}.s32, reg_m_idx_base.s32, squad_idx_in_s23.s32')
-  rst.append(f'[Nws-D---]    INT.ADD output_m.s32, output_m.s32, tile_m.s32')
-  rst.append(f'[Nsw-D---]    INT.MADD output_offset_base.s32, head_stride_out.s32, reg_n_idx_base.s32, output_m.s32')
-  rst.append(f'[N--sD---]    FOP.MOV output_temp, head_stride_out')
+  if not is_varlen_q:
+    rst.append(f'[Nws-D---]    INT.ADD output_m.s32, output_m.s32, tile_m.s32')
   # rst.append(f'[N-s-D---] P0 FOP.MOV.BST2 softmax_ptr[0:1], lse_ptr[0:1]')
   # rst.append(f'[N-s-D---]!P0 FOP.MOV.BST2 softmax_ptr[0:1], lseaccum_ptr[0:1]')
   rst.append(f'[Ns--D---]    INT.BYP.TE p0, is_no_split, ConstI1')
+  output_offsets(rst)
 
   rst.append(f'[Nw--D---]    CTRL.BR.ALLP0T S23_STORE')  # If no split, go to direct store.
   if True:  # if split, add offsets to base address.
@@ -3095,13 +3078,10 @@ def squad23_block(rst, block_name=None):
     rst.append(f'[Nsw-Do--]    LSU.LD.1D tmp1, num_splits_ptr, tmp1, 4')
     rst.append(f'[Nws-D---]    INT.ADD split_idx.s32, n_split_idx.s32, tmp1.s32')
 
-    rst.append(f'[Nws-D---]    BIT.ROT.LSL output_offset_base, ConstI{lg_compute_dtype_size}, output_offset_base')
-    rst.append(f'[Ns-wD---]    INT.MUL output_temp.s32, ConstI{16 * compute_dtype_size}.s32, output_temp.s32')
-    rst.append(f'[Nww-D---]    INT.MADD output_offset[0].s32, ConstI0.s32, output_offset_base.s32, output_temp.s32')
-    rst.append(f'[N---D---]    INT.MADD output_offset[1].s32, ConstI1.s32, output_offset_base.s32, output_temp.s32')
-    rst.append(f'[N---D---]    INT.MADD output_offset[2].s32, ConstI2.s32, output_offset_base.s32, output_temp.s32')
-    rst.append(f'[Ns--D---]    INT.MADD output_offset[3].s32, ConstI3.s32, output_offset_base.s32, output_temp.s32')
-    rst.append(f'[Nsw-D---]    INT.MUL temp_i.s64, batch_stride_out.s32, split_idx.s32')
+    rst.append(f'[Nsw-D---]    INT.MUL temp_i[0].s32, q_seq_per_hk.s32, split_idx.s32')
+    if is_varlen_q:
+      rst.append(f'[Nws-D---]    INT.ADD temp_i[0].s32, temp_i[0].s32, tile_m.s32')
+    rst.append(f'[Nws-D---]    INT.MUL temp_i.s64, ConstI{nr_hdim_block}.s32, temp_i[0].s32')
     # rst.append(f'[Nsw-D---]    FOP.MOV.BST2 temp_i[0:1], ConstI0')
     s64_mul(rst, 'output_s_offset', 'temp_i', f'ConstI{compute_dtype_size}',['[Nws-D---]','[Nsw-D---]','[Nsw-D---]'], src1_64bit=False)
 
@@ -3134,15 +3114,10 @@ def squad23_block(rst, block_name=None):
   else:
     rst.append(f'[N--sD---]    FOP.MOV.BST4 lse_i_m_rcp[0:3], lse_m_rcp[0:3]')
 
-  rst.append(f'[Nws-D---]    BIT.ROT.LSL output_offset_base, ConstI{lg_input_dtype_size}, output_offset_base')
-  rst.append(f'[Ns-wD---]    INT.MUL output_temp.s32, ConstI{16 * input_dtype_size}.s32, output_temp.s32')
-  rst.append(f'[Nww-D---]    INT.MADD output_offset[0].s32, ConstI0.s32, output_offset_base.s32, output_temp.s32')
-  rst.append(f'[N---D---]    INT.MADD output_offset[1].s32, ConstI1.s32, output_offset_base.s32, output_temp.s32')
-  rst.append(f'[N---D---]    INT.MADD output_offset[2].s32, ConstI2.s32, output_offset_base.s32, output_temp.s32')
-  rst.append(f'[Ns--D---]    INT.MADD output_offset[3].s32, ConstI3.s32, output_offset_base.s32, output_temp.s32')
   if is_varlen_q:
     rst.append(f'[Nsw-D---]    INT.MUL actual_seqlen_q[0].s32, ConstI{4}.s32, batch_id.s32')
     rst.append(f'[Nws-Do--]    LSU.LD.1D actual_seqlen_q[0], seqlens_q_ptr, actual_seqlen_q[0], 4')
+    rst.append(f'[Nsw-D---]    INT.ADD actual_seqlen_q[0].s32, actual_seqlen_q[0].s32, blkm_id.s32')
     rst.append(f'[Nsw-D---]    INT.MUL temp_i.s64, seq_stride_out.s32, actual_seqlen_q[0].s32')
   else:
     rst.append(f'[Nsw-D---]    INT.MUL temp_i.s64, batch_stride_out.s32, batch_id.s32')
@@ -3153,8 +3128,6 @@ def squad23_block(rst, block_name=None):
   rst.append(f'[N---D---]    INT.ADD o_n5_ptr.s64, ConstI{(256 + 1 * mma2_squad_n_block) * input_dtype_size}.s32, output_s_ptr.s64')
   rst.append(f'[N---D---]    INT.ADD o_n6_ptr.s64, ConstI{(256 + 2 * mma2_squad_n_block) * input_dtype_size}.s32, output_s_ptr.s64')
   rst.append(f'[Ns--D---]    INT.ADD o_n7_ptr.s64, ConstI{(256 + 3 * mma2_squad_n_block) * input_dtype_size}.s32, output_s_ptr.s64')
-  rst.append(f'[Ns--D---]    INT.BYP.TE p0, is_no_split, ConstI{1}')
-
   if True:
     for n_part_id in range(4, 8):
       for mid in range(mma2_reg_m_block):
