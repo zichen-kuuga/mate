@@ -60,9 +60,9 @@ struct Mp31MsaFwdCollectiveTmeWarpSpecialized {
   static constexpr int NumThreads            = NumProducerThreads + NumConsumerThreads;
   static_assert(NumThreads % mutlass::NumThreadsPerWarpSquad == 0,
                 "SQMMA CTA dimensions must contain complete warp-squads");
-  static constexpr int QLoadWarpInProducer   = 0;
-  static constexpr int KVLoadWarpInProducer  = 1;
-  static constexpr int SmemAlignmentBytes    = 256;
+  static constexpr int QLoadWarpInProducer  = 0;
+  static constexpr int KVLoadWarpInProducer = 1;
+  static constexpr int SmemAlignmentBytes   = 256;
   static_assert(QLoadWarpInProducer < NumProducerWarps && KVLoadWarpInProducer < NumProducerWarps);
   // The key-load permutation must cover the full 128-row sparse block in one
   // TME block. FP16/BF16 therefore need a 256-bit fragment where FP8 needs
