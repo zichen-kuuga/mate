@@ -74,6 +74,7 @@ TEST_CATALOG.register(
     tests=(
         "tests/test_kda.py",
         "tests/test_kda_decode.py",
+        "tests/test_kda_chunk_states.py",
     ),
 )
 
