@@ -22,7 +22,7 @@ from mate.jit.mega_moe_prefill import (
     get_prefill_stage2_module,
     get_prefill_stage3_module,
 )
-from mate.mate_runtime import get_compute_capability, resolve_num_mps
+from mate.mate_runtime import resolve_num_mps
 
 
 def _get_prefill_worst_case_pool_tokens(
@@ -339,6 +339,7 @@ def _validate_activation_options(
 def _kernel_config_kwargs(
     sym_buffer: MegaMoESymmBuffer, fast_math: bool, num_mps: int
 ) -> dict:
+    major, minor = torch.musa.get_device_capability(sym_buffer.buffer.device)
     return dict(
         num_ranks=sym_buffer.group.size(),
         num_experts=sym_buffer.num_experts,
@@ -348,7 +349,7 @@ def _kernel_config_kwargs(
         intermediate_hidden=sym_buffer.intermediate_hidden,
         num_mps=num_mps,
         fast_math=fast_math,
-        cc=cast(int, get_compute_capability(as_int=True)),
+        cc=int(major) * 10 + int(minor),
     )
 
 
