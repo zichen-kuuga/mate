@@ -142,6 +142,7 @@ void launch_chunk_kda_mutlass(Element const* v,
   MATE_MUSA_RUNTIME_CHECK(musaFuncSetAttribute(
       kernel, musaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(Kernel::SharedStorageSize)));
   kernel<<<grid, Kernel::MaxThreadsPerBlock, Kernel::SharedStorageSize, stream>>>(params);
+  MATE_CHECK_MUSA_KERNEL_LAUNCH();
 }
 
 inline StrideV stride_v(ffi::TensorView x) {
@@ -431,8 +432,6 @@ void {{ func_name }}(ffi::TensorView                v,
                            N,
                            chunk_states_rows,
                            stream);
-
-  MATE_MUSA_RUNTIME_CHECK(musaGetLastError());
 }
 
 TVM_FFI_DLL_EXPORT_TYPED_FUNC({{ func_name }}, {{ func_name }});

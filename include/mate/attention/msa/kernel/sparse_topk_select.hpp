@@ -782,6 +782,7 @@ inline musaError_t launch_sparse_topk_select_typed(float const*   max_score,
                                                                                                output_width,
                                                                                                force_begin,
                                                                                                force_end);
+      return musaGetLastError();
     } else if (max_k_tiles <= 128) {
       sparse_topk_small_k_kernel<TopK, 128, ForceBlocksCountInTopK><<<grid, block, 0, stream>>>(max_score,
                                                                                                 output_indices,
@@ -793,6 +794,7 @@ inline musaError_t launch_sparse_topk_select_typed(float const*   max_score,
                                                                                                 output_width,
                                                                                                 force_begin,
                                                                                                 force_end);
+      return musaGetLastError();
     } else {
       sparse_topk_small_k_kernel<TopK, 256, ForceBlocksCountInTopK><<<grid, block, 0, stream>>>(max_score,
                                                                                                 output_indices,
@@ -804,8 +806,8 @@ inline musaError_t launch_sparse_topk_select_typed(float const*   max_score,
                                                                                                 output_width,
                                                                                                 force_begin,
                                                                                                 force_end);
+      return musaGetLastError();
     }
-    return musaGetLastError();
   }
   if (max_k_tiles >= 12288) {
     return musaErrorNotSupported;

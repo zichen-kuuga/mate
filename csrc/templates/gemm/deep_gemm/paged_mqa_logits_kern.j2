@@ -62,6 +62,7 @@ void clean_paged_mqa_logits(
             reinterpret_cast<uint32_t const*>(optional_int32_data_ptr(cu_seq_len_k_start)),
             static_cast<uint32_t*>(cu_seq_len_k_end.data_ptr()),
             static_cast<{{ out_element_literal }}*>(logits.data_ptr()));
+    MATE_CHECK_MUSA_KERNEL_LAUNCH();
   };
 
   if (next_n == 1) {
@@ -71,8 +72,6 @@ void clean_paged_mqa_logits(
   } else {
     launch(mute::_4{});
   }
-
-  MATE_MUSA_RUNTIME_CHECK(musaGetLastError());
 }
 
 }  // namespace
@@ -223,7 +222,7 @@ ffi::Tensor {{ func_name }}(
   auto         params = Kernel::to_underlying_arguments(arguments);
   mutlass::device_kernel<Kernel>
       <<<num_mps, Kernel::MaxThreadsPerBlock, Kernel::SharedStorageSize, stream>>>(params);
-  MATE_MUSA_RUNTIME_CHECK(musaGetLastError());
+  MATE_CHECK_MUSA_KERNEL_LAUNCH();
 
   if (clean_logits) {
     if constexpr (kIsContextLens2D) {

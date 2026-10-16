@@ -2,6 +2,7 @@
 
 #include "attention_combine.hpp"
 #include "mate/attention/flash_mla/mpxx_mla_combine.hpp"
+#include "mate_utils.hpp"
 #include "tvm/ffi/error.h"
 
 #define MLA_NUM_SPLITS_SWITCH(NUM_SPLITS, NAME, ...)                     \
@@ -51,6 +52,7 @@ void run_mla_combine_kernel(const mate::flash_mla::MlaCombineParams& params, mus
       mate::flash_mla::
           mpxx_mla_combine_kernel<T, HEAD_DIM_V, BLOCK_SIZE_M, D_PARTS, NUM_SPLITS, NUM_THREADS, VarlenQ, HeadRatio>
           <<<grid, NUM_THREADS, 0, stream>>>(params);
+      MATE_CHECK_MUSA_KERNEL_LAUNCH();
     };
     if (d_parts == 1) return launch(mute::Int<1>{});
     if (d_parts == 2) return launch(mute::Int<2>{});

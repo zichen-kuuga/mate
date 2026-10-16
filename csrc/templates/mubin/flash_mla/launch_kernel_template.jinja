@@ -549,6 +549,7 @@ void run_{{ func_name }}(const std::string&                 object_path,
                            &params.tile_v_dim3,
                            &params.tile_v_dim4};
   MATE_MUSA_DRIVER_CHECK(muLaunchKernelEx(&launch_config, asm_func, kernel_params, nullptr));
+  MATE_CHECK_MUSA_KERNEL_LAUNCH();
 
   mate::flash_mla::MlaCombineParams combine_params{};
   combine_params.is_varlen_q          = {{ "true" if spec.is_varlen_q else "false" }};
@@ -590,7 +591,6 @@ void run_{{ func_name }}(const std::string&                 object_path,
 {% else %}
   run_mla_combine_kernel<mutlass::bfloat16_t, {{ "true" if spec.is_varlen_q else "false" }}, 128>(combine_params, get_stream(q_nope.device()));
 {% endif %}
-  MATE_MUSA_RUNTIME_CHECK(musaGetLastError());
 }
 
 TVM_FFI_DLL_EXPORT_TYPED_FUNC(run_{{ func_name }}, run_{{ func_name }});
