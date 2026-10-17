@@ -1,7 +1,7 @@
 """TileLang backend for the active GDN unified decode path.
 
 This module intentionally stays backend-oriented: it builds and runs the active
-VK-layout, FP32-state decode kernel and assumes API-level validation is handled
+VK-layout, FP32-accumulation decode kernel and assumes API-level validation is handled
 by ``mate.gdn_decode``.
 """
 
@@ -85,6 +85,7 @@ def _build_decode_fp32_vk_kernel_factory(
     gate_batch_dtype: str,
     dt_bias_dtype: str,
     output_dtype: str,
+    state_dtype: str,
     use_qk_l2norm: bool,
     v_tile: int,
     num_blocks_per_state: int,
@@ -115,6 +116,8 @@ def _build_decode_fp32_vk_kernel_factory(
         raise ValueError(f"Unsupported dt_bias_dtype={dt_bias_dtype}")
     if output_dtype not in ("float16", "bfloat16", "float32"):
         raise ValueError(f"Unsupported output_dtype={output_dtype}")
+    if state_dtype not in ("float32", "bfloat16"):
+        raise ValueError(f"Unsupported state_dtype={state_dtype}")
 
     head_group_size = head // qk_head
     num_v_tiles = dim_v // v_tile
@@ -225,7 +228,7 @@ def _build_decode_fp32_vk_kernel_factory(
             state_indices: T.StridedTensor(
                 state_indices_shape, state_indices_strides, "int32"
             ),
-            state: T.Tensor([pool_size, head, dim_v, dim_k], "float32"),
+            state: T.Tensor([pool_size, head, dim_v, dim_k], state_dtype),
             o: T.StridedTensor(o_shape, o_strides, output_dtype),
         ):
             with T.Kernel(
@@ -235,12 +238,14 @@ def _build_decode_fp32_vk_kernel_factory(
                 block_inner = bx % num_blocks_per_state
                 start_v_tile = block_inner * num_v_tiles_per_block
 
-                state_load_stage = T.alloc_shared([stage, v_tile, dim_k], "float32")
+                # Match MTP's BF16 state-storage contract while keeping all recurrent
+                # math in FP32 registers; this only changes state I/O.
+                state_load_stage = T.alloc_shared([stage, v_tile, dim_k], state_dtype)
                 output_tile = T.alloc_shared(
                     [num_v_tiles_per_block * v_tile], output_dtype
                 )
                 value_tile = T.alloc_shared([dim_v], "float32")
-                state_store_stage = T.alloc_shared([2, v_tile, dim_k], "float32")
+                state_store_stage = T.alloc_shared([2, v_tile, dim_k], state_dtype)
 
                 q_reg = T.alloc_local([vec_size], "float32")
                 k_reg = T.alloc_local([vec_size], "float32")
@@ -455,11 +460,11 @@ def _build_decode_fp32_vk_kernel_factory(
                             for i in T.vectorized(vec_size):
                                 state_store_stage[
                                     local_v_tile % 2, row0, k_start + i
-                                ] = h_reg[i]
+                                ] = T.cast(h_reg[i], state_dtype)
                             for i in T.vectorized(vec_size):
                                 state_store_stage[
                                     local_v_tile % 2, row1, k_start + i
-                                ] = h_reg1[i]
+                                ] = T.cast(h_reg1[i], state_dtype)
 
                             o_idx0 = local_v_tile * v_tile + row0
                             o_idx1 = local_v_tile * v_tile + row1
@@ -507,7 +512,7 @@ def _build_decode_fp32_vk_kernel_factory(
                                 for i in T.vectorized(vec_size):
                                     state_store_stage[
                                         local_v_tile % 2, row_idx, k_start + i
-                                    ] = h_reg[i]
+                                    ] = T.cast(h_reg[i], state_dtype)
 
                                 o_idx = local_v_tile * v_tile + row_idx
                                 if lane == 0 and o_idx < num_v_tiles_per_block * v_tile:
@@ -573,6 +578,7 @@ def _get_decode_fp32_vk_kernel(
     gate_batch_dtype: str,
     dt_bias_dtype: str,
     output_dtype: str,
+    state_dtype: str,
     use_qk_l2norm: bool,
     v_tile: int,
     num_blocks_per_state: int,
@@ -588,6 +594,7 @@ def _get_decode_fp32_vk_kernel(
         gate_batch_dtype=gate_batch_dtype,
         dt_bias_dtype=dt_bias_dtype,
         output_dtype=output_dtype,
+        state_dtype=state_dtype,
         use_qk_l2norm=use_qk_l2norm,
         v_tile=v_tile,
         num_blocks_per_state=num_blocks_per_state,
@@ -611,7 +618,7 @@ def run_gated_delta_rule_decode_vk_fp32(
     scale: float,
     use_qk_l2norm: bool,
 ):
-    """Run the active VK-layout FP32-state decode backend.
+    """Run the active VK-layout FP32-accumulation decode backend.
 
     Inputs are expected to be validated by ``mate.gdn_decode.gated_delta_rule_decode``.
     Writes final output dtype in-kernel while updating ``state`` in-place.
@@ -631,6 +638,7 @@ def run_gated_delta_rule_decode_vk_fp32(
     gate_batch_dtype = str(a.dtype).split(".")[-1]
     dt_bias_dtype = str(dt_bias.dtype).split(".")[-1]
     output_dtype = str(output_arg.dtype).split(".")[-1]
+    state_dtype = str(state.dtype).split(".")[-1]
     state_indices_arg = (
         torch.empty((B,), dtype=torch.int32, device=q.device)
         if use_identity_state_indices
@@ -646,6 +654,7 @@ def run_gated_delta_rule_decode_vk_fp32(
         gate_batch_dtype=gate_batch_dtype,
         dt_bias_dtype=dt_bias_dtype,
         output_dtype=output_dtype,
+        state_dtype=state_dtype,
         use_qk_l2norm=bool(use_qk_l2norm),
         v_tile=kernel_config["v_tile"],
         num_blocks_per_state=kernel_config["num_blocks_per_state"],

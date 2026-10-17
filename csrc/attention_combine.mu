@@ -26,7 +26,7 @@
     }                                                                    \
   }()
 
-template <typename T, bool VarlenQ>
+template <typename T, bool VarlenQ, int HeadRatio>
 void run_mla_combine_kernel(const mate::flash_mla::MlaCombineParams& params, musaStream_t stream) {
   static constexpr int HEAD_DIM_V = 512;  // Since only this head dimension is supported by Flash MLA
   MLA_NUM_SPLITS_SWITCH(params.num_mp_parts, NUM_SPLITS, [&] {
@@ -48,7 +48,8 @@ void run_mla_combine_kernel(const mate::flash_mla::MlaCombineParams& params, mus
     auto launch = [&](auto d_parts_c) {
       constexpr int D_PARTS = decltype(d_parts_c)::value;
       grid.y *= D_PARTS;
-      mate::flash_mla::mpxx_mla_combine_kernel<T, HEAD_DIM_V, BLOCK_SIZE_M, D_PARTS, NUM_SPLITS, NUM_THREADS, VarlenQ>
+      mate::flash_mla::
+          mpxx_mla_combine_kernel<T, HEAD_DIM_V, BLOCK_SIZE_M, D_PARTS, NUM_SPLITS, NUM_THREADS, VarlenQ, HeadRatio>
           <<<grid, NUM_THREADS, 0, stream>>>(params);
     };
     if (d_parts == 1) return launch(mute::Int<1>{});
@@ -70,5 +71,14 @@ template void run_mla_combine_kernel<mutlass::bfloat16_t, false>(const mate::fla
 
 template void run_mla_combine_kernel<mutlass::bfloat16_t, true>(const mate::flash_mla::MlaCombineParams& params,
                                                                 musaStream_t                             stream);
+
+template void run_mla_combine_kernel<mutlass::half_t, false, 128>(const mate::flash_mla::MlaCombineParams& params,
+                                                                  musaStream_t                             stream);
+template void run_mla_combine_kernel<mutlass::half_t, true, 128>(const mate::flash_mla::MlaCombineParams& params,
+                                                                 musaStream_t                             stream);
+template void run_mla_combine_kernel<mutlass::bfloat16_t, false, 128>(const mate::flash_mla::MlaCombineParams& params,
+                                                                      musaStream_t                             stream);
+template void run_mla_combine_kernel<mutlass::bfloat16_t, true, 128>(const mate::flash_mla::MlaCombineParams& params,
+                                                                     musaStream_t                             stream);
 
 #undef MLA_NUM_SPLITS_SWITCH
