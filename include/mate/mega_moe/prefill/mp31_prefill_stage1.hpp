@@ -13,8 +13,8 @@
 #include <mute/tensor.hpp>
 #include <mutlass/arch/barrier.hpp>
 #include <mutlass/gemm/collective/collective_builder.hpp>
-#include <mutlass/pipeline/mp31_pipeline.hpp>
 
+#include "mate/attention/fmha/pipeline_ws.hpp"
 #include "mate/common/mma_mp31_sqmma.hpp"
 #include "mate/gemm/deep_gemm/scaling_accumulation.hpp"
 #include "mate/mega_moe/mega_barrier.hpp"
@@ -34,7 +34,7 @@ template <uint32_t kNumStages>
 class PrefillStage1TmePipeline {
  public:
   static constexpr uint32_t Stages           = kNumStages;
-  using Pipeline                             = mutlass::Mp31PipelineTmeAsync<kNumStages>;
+  using Pipeline                             = mutlass::Mp31PipelineTmeAsyncWarpSpecialized<kNumStages, 2>;
   static constexpr uint32_t BarPerStageRatio = Pipeline::BarPerStageRatio;
   using PipelineState                        = typename Pipeline::PipelineState;
 
@@ -199,7 +199,7 @@ __global__ __launch_bounds__(kNumThreads,
 
   using PipelineAB        = PrefillStage1TmePipeline<kNumStages>;
   using PipelineABState   = typename PipelineAB::PipelineState;
-  using PipelineSeq       = mutlass::Mp31OrderedSequenceBarrier<1, kNumMmaWarpSquads>;
+  using PipelineSeq       = mutlass::OrderedSequenceBarrier<1, kNumMmaWarpSquads>;
   using PipelineSeqParams = typename PipelineSeq::Params;
   using ConsumerBarrier   = mutlass::arch::AsyncBarrier;
 
@@ -267,7 +267,7 @@ __global__ __launch_bounds__(kNumThreads,
   Tensor sA = make_tensor(make_smem_ptr(shared.smem_a.data()), SmemLayoutA{});
   Tensor sB = make_tensor(make_smem_ptr(shared.smem_b.data()), SmemLayoutB{});
 
-  PipelineABState pipe_write = mutlass::make_producer_start_state<PipelineAB>();
+  PipelineABState pipe_write = mutlass::make_producer_start_state_warpspecialized<PipelineAB>();
   PipelineABState pipe_read;
 
   PipelineSeqParams seq_params{};

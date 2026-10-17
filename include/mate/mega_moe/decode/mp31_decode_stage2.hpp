@@ -15,8 +15,8 @@
 #include <mute/tensor.hpp>
 #include <mutlass/arch/barrier.hpp>
 #include <mutlass/gemm/collective/collective_builder.hpp>
-#include <mutlass/pipeline/mp31_pipeline.hpp>
 
+#include "mate/attention/fmha/pipeline_ws.hpp"
 #include "mate/gemm/deep_gemm/scaling_accumulation.hpp"
 #include "mate/mega_moe/mega_barrier.hpp"
 #include "mate/mega_moe/mega_moe_layout.hpp"
@@ -158,10 +158,10 @@ __global__ __launch_bounds__(kNumThreads,
   constexpr int WarpsPerWarpSquad      = NumThreadsPerWarpSquad / NumThreadsPerWarp;
   constexpr int TotalWarpSquads        = NumLoadWarpSquads + NumMmaWarpSquads + NumStoreWarpSquads;
 
-  using PipelineAB        = mutlass::Mp31PipelineTmeAsync<kNumStages>;
+  using PipelineAB        = mutlass::Mp31PipelineTmeAsyncWarpSpecialized<kNumStages, 2>;
   using PipelineABParams  = typename PipelineAB::Params;
   using PipelineABState   = typename PipelineAB::PipelineState;
-  using PipelineSeq       = mutlass::Mp31OrderedSequenceBarrier<1, NumMmaWarpSquads>;
+  using PipelineSeq       = mutlass::OrderedSequenceBarrier<1, NumMmaWarpSquads>;
   using PipelineSeqParams = typename PipelineSeq::Params;
 
   constexpr int TmeTransactionBytesA =
@@ -188,7 +188,7 @@ __global__ __launch_bounds__(kNumThreads,
   extern __shared__ __align__(256) uint8_t smem_buffer[];
   auto&                                    shared = *reinterpret_cast<SharedStorage*>(smem_buffer);
 
-  using PipelineCD       = mutlass::Mp31PipelineAsync<kNumCDStages>;
+  using PipelineCD       = mutlass::Mp31PipelineAsyncWarpSpecialized<kNumCDStages, 2>;
   using PipelineCDParams = typename PipelineCD::Params;
   using PipelineCDState  = typename PipelineCD::PipelineState;
 
@@ -221,7 +221,7 @@ __global__ __launch_bounds__(kNumThreads,
   Tensor sA = make_tensor(make_smem_ptr(shared.smem_a.data()), SmemLayoutA{});
   Tensor sB = make_tensor(make_smem_ptr(shared.smem_b.data()), SmemLayoutB{});
 
-  PipelineABState pipe_write = mutlass::make_producer_start_state<PipelineAB>();
+  PipelineABState pipe_write = mutlass::make_producer_start_state_warpspecialized<PipelineAB>();
   PipelineABState pipe_read;
 
   PipelineSeqParams seq_params{};
@@ -233,7 +233,7 @@ __global__ __launch_bounds__(kNumThreads,
   cd_pipe_params.producer_arv_count = NumMmaWarps;
   cd_pipe_params.consumer_arv_count = NumStoreWarps;
   PipelineCD      cd_pipeline(cd_pipe_params, reinterpret_cast<uint64_t>(&barrier_storage->PipelineCD));
-  PipelineCDState cd_pipe_write = mutlass::make_producer_start_state<PipelineCD>();
+  PipelineCDState cd_pipe_write = mutlass::make_producer_start_state_warpspecialized<PipelineCD>();
   PipelineCDState cd_pipe_read;
 
   __syncthreads();
@@ -319,9 +319,10 @@ __global__ __launch_bounds__(kNumThreads,
       work = scheduler.get_work_tile_info();
     }
   } else if (is_consumer_squad) {
-    Scheduler scheduler;
-    auto      work                = scheduler.initial_work_tile_info(workspace);
-    const int consumer_thread_idx = int(threadIdx.x) - int(NumLoadWarpSquads * NumThreadsPerWarpSquad);
+    Scheduler  scheduler;
+    auto       work                = scheduler.initial_work_tile_info(workspace);
+    const bool has_work            = work.valid;
+    const int  consumer_thread_idx = int(threadIdx.x) - int(NumLoadWarpSquads * NumThreadsPerWarpSquad);
 
     MUTLASS_PRAGMA_NO_UNROLL
     for (; work.valid;) {
@@ -455,7 +456,7 @@ __global__ __launch_bounds__(kNumThreads,
       work = next_work;
     }
 
-    if (cd_pipe_write.count() == 0) {
+    if (!has_work) {
       cd_pipeline.producer_acquire(cd_pipe_write);
       const uint32_t slot = uint32_t(cd_pipe_write.index());
       if (consumer_thread_idx == 0) {
