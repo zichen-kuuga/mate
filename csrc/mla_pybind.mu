@@ -159,6 +159,7 @@ void dispatch_mla_kernel(ffi::TensorView q_nope,
                 static_cast<uint32_t>(get<5>(problem_shape))};
   mutlass::device_kernel<MlaKernel>
       <<<grid_dim, MlaKernel::MaxThreadsPerBlock, MlaKernel::SharedStorageSize, stream>>>(params);
+  MATE_CHECK_MUSA_KERNEL_LAUNCH();
 }
 
 void mla(ffi::TensorView q_nope,
@@ -287,8 +288,6 @@ void mla(ffi::TensorView q_nope,
   } else {
     TVM_FFI_ICHECK(false) << "Unsupported MLA input dtype";
   }
-
-  MATE_MUSA_RUNTIME_CHECK(musaGetLastError());
 }
 
 void mla_with_kvcache(ffi::TensorView                q_latent,
@@ -573,6 +572,7 @@ void mla_with_kvcache(ffi::TensorView                q_latent,
 
     mutlass::device_kernel<MlaKernel>
         <<<grid_dim, MlaKernel::MaxThreadsPerBlock, MlaKernel::SharedStorageSize, stream>>>(params);
+    MATE_CHECK_MUSA_KERNEL_LAUNCH();
 
     if constexpr (!UseTrivalScheduler) {
       mate::flash_mla::MlaCombineParams combine_params{};
@@ -677,8 +677,6 @@ void mla_with_kvcache(ffi::TensorView                q_latent,
       }
     }
   }
-
-  MATE_MUSA_RUNTIME_CHECK(musaGetLastError());
 }
 
 MetadataResult get_mla_decoding_metadata_impl(ffi::Optional<ffi::TensorView> seqlens_k,

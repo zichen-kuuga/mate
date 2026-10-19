@@ -603,6 +603,7 @@ __global__ void moe_fused_gate_kernel_static(void*    input,
                                                dynamic_index_map_valid_ptr,               \
                                                random_index_ptr,                          \
                                                num_physical_experts);                     \
+    MATE_CHECK_MUSA_KERNEL_LAUNCH();                                                      \
     dispatched = true;                                                                    \
   } while (0);
 
@@ -725,6 +726,7 @@ void dispatch_moe_fuse_gate_dynamic(ffi::TensorView output,
                                                random_index_ptr,
                                                num_physical_experts,
                                                map_policy);
+    MATE_CHECK_MUSA_KERNEL_LAUNCH();
   } else if (input_dtype == float16_code) {
     moe_fused_gate_kernel_dynamic<float16_t>
         <<<num_blocks, block_dim, 0, stream>>>(input.data_ptr(),
@@ -747,6 +749,7 @@ void dispatch_moe_fuse_gate_dynamic(ffi::TensorView output,
                                                random_index_ptr,
                                                num_physical_experts,
                                                map_policy);
+    MATE_CHECK_MUSA_KERNEL_LAUNCH();
   } else if (input_dtype == float32_code) {
     moe_fused_gate_kernel_dynamic<float32_t>
         <<<num_blocks, block_dim, 0, stream>>>(input.data_ptr(),
@@ -769,10 +772,10 @@ void dispatch_moe_fuse_gate_dynamic(ffi::TensorView output,
                                                random_index_ptr,
                                                num_physical_experts,
                                                map_policy);
+    MATE_CHECK_MUSA_KERNEL_LAUNCH();
   } else {
     TVM_FFI_ICHECK(false) << "Unsupported data type for moe_fused_gate";
   }
-  MATE_CHECK_MUSA_KERNEL_LAUNCH();
 }
 
 bool dispatch_moe_fuse_gate_static(ffi::TensorView output,
@@ -921,9 +924,6 @@ bool dispatch_moe_fuse_gate_static(ffi::TensorView output,
   }
 #undef DISPATCH_FOR_MAP_POLICY
 
-  if (dispatched) {
-    MATE_CHECK_MUSA_KERNEL_LAUNCH();
-  }
   return dispatched;
 }
 
