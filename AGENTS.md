@@ -112,6 +112,10 @@ paths, credentials, or service details into public artifacts.
 
 ## Behavior Rules
 
+- For TileLang MUSA LDLMS copies, use `T.async_copy_commit_group(id)` and
+  `T.async_copy_wait_group(id)` with explicit compile-time IDs. Follow
+  `docs/tilelang_async_copy.md`; legacy FIFO wait counts are not group IDs.
+
 - Always read relevant files before modifying code
 - For non-trivial tasks, create a plan first
 - Validate changes by running tests

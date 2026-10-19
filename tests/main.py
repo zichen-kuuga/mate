@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+import stat
+import subprocess
 import sys
+from typing import Mapping, Sequence
 
 
 # Put repo into sys.path
@@ -123,8 +126,15 @@ TEST_CATALOG.register(
 
 TEST_CATALOG.register(
     "mate.ops.moe.mega_moe",
-    interfaces=("mate/mega_moe.py",),
-    tests=("tests/test_mega_moe.py",),
+    interfaces=(
+        "mate/mega_moe.py",
+        "mate/jit/mega_moe.py",
+        "mate/jit/mega_moe_prefill.py",
+    ),
+    tests=(
+        "tests/test_mega_moe_decode.py",
+        "tests/test_mega_moe_prefill.py",
+    ),
 )
 
 TEST_CATALOG.register(
@@ -140,6 +150,37 @@ TEST_CATALOG.register(
 )
 
 
+def _mudmp_files(directory: Path) -> dict[Path, tuple[int, int, int]]:
+    files = {}
+    for path in directory.glob("*.mudmp"):
+        try:
+            info = path.lstat()
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            files[path] = (info.st_ino, info.st_mtime_ns, info.st_size)
+    return files
+
+
+def _run_with_mudmp_output(
+    request: TestRunRequest,
+    command: Sequence[str],
+    *,
+    environment: Mapping[str, str | None],
+) -> int:
+    before = _mudmp_files(request.repository)
+    status = request.run(command, environment=environment)
+    if status:
+        after = _mudmp_files(request.repository)
+        for path in sorted(after):
+            if after[path] == before.get(path):
+                continue
+            print(f"\n=== mudmp: {path.name} ===", flush=True)
+            subprocess.run(("cat", "--", str(path)), check=False)
+            print(f"\n=== end mudmp: {path.name} ===", flush=True)
+    return status
+
+
 def run_selected_tests(request: TestRunRequest) -> int:
     """Preflight marked selected tests, then run all selections for correctness."""
     tests = request.selection.selected_tests
@@ -147,7 +188,8 @@ def run_selected_tests(request: TestRunRequest) -> int:
         "MATE_PYTEST_SHARD_TOTAL": "1",
         "MATE_PYTEST_SHARD_INDEX": "0",
     }
-    status = request.run(
+    status = _run_with_mudmp_output(
+        request,
         (
             sys.executable,
             "-m",
@@ -165,7 +207,8 @@ def run_selected_tests(request: TestRunRequest) -> int:
     if status:
         return status
 
-    return request.run(
+    return _run_with_mudmp_output(
+        request,
         (
             sys.executable,
             "-m",
