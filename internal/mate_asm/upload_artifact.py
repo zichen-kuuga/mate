@@ -19,7 +19,13 @@ MATE_MUBIN_USERNAME_ENV = "MATE_MUBIN_USERNAME"
 MATE_MUBIN_PASSWORD_ENV = "MATE_MUBIN_PASSWORD"
 ARTIFACT_DIR = "artifact"
 UPLOAD_ARTIFACT_DIR = "upload"
-KERNEL_MODULES = ("gemm", "flash_attention", "flash_mla", "sage_attention")
+KERNEL_MODULES = (
+    "gemm",
+    "flash_attention",
+    "flash_attention_bwd",
+    "flash_mla",
+    "sage_attention",
+)
 VALID_MODULES = KERNEL_MODULES
 
 
@@ -291,12 +297,17 @@ def iter_upload_files(
     )
 
 
-def expand_upload_files(uploads, commit, dev, repository=None):
+def expand_upload_files(uploads, commit, dev, repository=None, arch=None):
     files = []
     for module, target_subdir, payload_path, _file_count in uploads:
         files.extend(
             iter_upload_files(
-                module, target_subdir, payload_path, commit, dev, repository
+                f"{module}/{arch}" if arch else module,
+                target_subdir,
+                payload_path,
+                commit,
+                dev,
+                repository,
             )
         )
     return files
@@ -377,12 +388,17 @@ def main(argv=None):
         action="append",
         required=True,
         help=(
-            "Module to upload: all, gemm, flash_attention, flash_mla, or "
+            "Module to upload: all, gemm, flash_attention, flash_attention_bwd, flash_mla, or "
             "sage_attention. May be comma-separated or repeated."
         ),
     )
     parser.add_argument(
         "--dev", action="store_true", help="Upload under the dev path prefix."
+    )
+    parser.add_argument(
+        "--arch",
+        choices=("mp31",),
+        help="Publish MP31 payloads under <family>/mp31/<commit> instead of legacy paths.",
     )
     parser.add_argument(
         "--dry-run",
@@ -414,7 +430,9 @@ def main(argv=None):
         artifact_dir = source_root / ARTIFACT_DIR
         repository = ArtifactRepository.from_env()
         uploads = prepare_upload_payloads(repo_root, artifact_dir, modules)
-        upload_files = expand_upload_files(uploads, commit, args.dev, repository)
+        upload_files = expand_upload_files(
+            uploads, commit, args.dev, repository, arch=args.arch
+        )
         curl_config = None if args.dry_run else build_curl_config()
     except (FileNotFoundError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)

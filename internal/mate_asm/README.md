@@ -48,6 +48,7 @@ Generate one family while preserving other family outputs:
 ```bash
 python3 internal/mate_asm/gen.py --module gemm --verbose
 python3 internal/mate_asm/gen.py --module flash_attention --verbose
+python3 internal/mate_asm/gen.py --module flash_attention_bwd --verbose
 python3 internal/mate_asm/gen.py --module flash_mla --verbose
 python3 internal/mate_asm/gen.py --module sage_attention --verbose
 ```
@@ -69,10 +70,50 @@ Each map row contains exactly `kernel_name`, `dispatch_hash`, and `file_hash`.
 The generator parses the actual symbol from rendered ASM, requires a one-to-one
 object/map name set, rejects duplicate dispatch hashes, and hashes every object.
 
-Supported families are `gemm`, `flash_attention`, `flash_mla`, and
-`sage_attention`. The release 0.2.8 generator accepts MP31 only. The shared GEMM
-source also rejects other targets before rendering, so its MP32/PH1S branches
-remain disabled when the renderer is invoked directly.
+Supported families are `gemm`, `flash_attention`, `flash_attention_bwd`,
+`flash_mla`, and `sage_attention`. The release 0.2.8 generator accepts MP31 only.
+The shared GEMM source also rejects other targets before rendering, so its
+MP32/PH1S branches remain disabled when the renderer is invoked directly.
+
+`flash_attention` has 16 ordinary variants and 16 max-logits variants. Both
+use the same parameter ABI, with `outmax_ptr` before the tile dimension
+constants. Ordinary variants receive a null pointer and do not compute or store
+max logits; max-logits variants write natural-domain row maxima. Dispatch IDs
+are unchanged. The unified ABI requires regenerated ordinary objects and a
+matching runtime launcher; old ordinary objects are not compatible.
+
+`flash_attention_bwd` has 16 active packed variants: QK/V dimensions 128/128 or 192/128,
+FP16/BF16, causal/noncausal, and MHA/GQA. All use packed THD inputs with compact
+head-major LSE/delta. Dense BSHD batches are flattened by the runtime. The kernel
+writes padded FP32 dQ and token-major expanded FP32 dK/dV for GQA; MHA dK/dV use
+the input dtype. Delta, dQ packing, and GQA reduction reuse MATE TileLang helpers.
+Deterministic, local-window, softcap, seqused, noncontiguous, and non-MP31 inputs
+remain on TileLang. MUBIN execution does not call the muDNN attention interface.
+
+The producer also emits 16 non-varlen persistent variants: D128 and D192,
+causal/noncausal, each FP16/BF16 and MHA/GQA. Their dispatch IDs include
+`is_persistence=true`; the original 16 packed hashes are preserved by omitting
+that field when false. Persistent objects have a different device ABI and use a
+separate dense launcher branch in the unified backward template, with padded
+BHS LSE/delta and BHSD FP32 dQ accumulation.
+Dense and complete-segment single-batch packed inputs select persistent for
+strict QK128/V128 and QK192/V128, both causal and noncausal; multi-batch packed
+and other head sizes stay on the original launcher branch. Do not launch
+persistent objects through the packed ABI. Dense causal uses lower-right
+alignment, including unequal Q/K lengths. This route requires matching artifacts;
+a pin without the D128 noncausal persistent variants cannot serve that route.
+Local validation does not replace artifact publication and pin qualification.
+
+Backward sources were snapshotted from muDNN commit
+`e3695020f817f5a0e556a589a850bf2d2ab915bd`, ComputeAsmKern revision
+`73aa26feecb9949de0161e7d6f5fc92b133b65ee`. MATE changes compact LSE/delta indexing
+and causal alignment to the lower-right corners (including the third mask
+block for unaligned diagonals), skips empty-query batches, and uses token-major GQA
+workspace strides. Existing MATE ASM helpers are retained.
+The final dV store is inlined in the 128/128 kernel; both templates retain the
+unused device subroutine definitions as comments. All backward variants have
+no device calls or relocations and use assembler objects directly, without an
+`lld` step.
 
 ## Coordinate runtime changes
 
@@ -102,6 +143,17 @@ Always inspect a dry run first:
 python3 internal/mate_asm/upload_artifact.py --module <family> --dry-run
 python3 internal/mate_asm/upload_artifact.py --module <family> --dev --dry-run
 ```
+
+Release 0.2.8 publications use `<family>/<commit>` paths, without an
+architecture subdirectory:
+
+```bash
+python3 internal/mate_asm/upload_artifact.py --module flash_attention,flash_attention_bwd --dry-run
+```
+
+Do not pass `--arch mp31` for release publications. That optional flag creates
+`<family>/mp31/<commit>` paths and is not the release layout. The MP31 generator
+layout remains unchanged; the current uploader does not stage MP32 outputs.
 
 Real upload commands require explicit approval and runtime credentials:
 

@@ -10,10 +10,9 @@ from .jit.mubin.flash_mla import flash_mla_asm_mubin
 from .jit.mla_ops import get_mla_ops_module
 from .jit.attention.fmha import (
     _fmha_get_metadata as jit_fmha_get_metadata,
+    _fmha_fwd as jit_fmha_fwd,
 )  # noqa: F401
-from .jit.attention.fmha import _fmha_fwd as jit_fmha_fwd  # noqa: F401
 from .jit.attention.fmha.fmha_combine import _flash_attn_combine
-from .execution_context import skip_kernel_launch_if_dry_run
 
 
 @functools.cache
@@ -384,6 +383,7 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
         cp_tot_seqused_k: Optional[torch.Tensor] = None,
         out: Optional[torch.Tensor] = None,
         return_max_logits: bool = False,
+        bwd_backend: str = "auto",
     ):
         if window_size is None:
             window_size = (-1, -1)
@@ -391,12 +391,12 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
             attention_chunk = 0
         select_backend = backend
         if return_max_logits:
-            if select_backend in ("mubin", "tilelang"):
-                raise ValueError("max logits are only supported by the mutlass backend")
+            if select_backend == "tilelang":
+                raise ValueError(
+                    "max logits are supported by the mubin and mutlass backends"
+                )
             if isinstance(scheduler_metadata, tuple):
                 raise ValueError("max logits do not support MLA scheduler metadata")
-            if select_backend == "auto":
-                select_backend = "mutlass"
         if select_backend == "auto":
             enable_mubin = _check_valid_asm_input(
                 q=q,
@@ -428,6 +428,8 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
             softmax_scale = (q.shape[-1] + (qv.shape[-1] if qv is not None else 0)) ** (
                 -0.5
             )
+        if return_max_logits and softmax_scale < 0 and softcap <= 0:
+            raise ValueError("return_max_logits requires nonnegative softmax_scale")
 
         if select_backend == "mutlass":
             out, softmax_lse, *rest = _flash_attn_forward(
@@ -534,20 +536,24 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
                     (batch, nr_heads, seq_q), dtype=torch.float32, device=q.device
                 )
 
-            if not skip_kernel_launch_if_dry_run():
-                flash_atten_varlen_asm_mubin(
-                    q,
-                    k,
-                    v,
-                    softmax_scale,
-                    out,
-                    softmax_lse,
-                    causal,
-                    cu_seqlens_q,
-                    cu_seqlens_k,
-                    max_seqlen_q,
-                    max_seqlen_k,
-                )
+            max_logits_rows = (
+                torch.empty_like(softmax_lse) if return_max_logits else None
+            )
+            rest = (max_logits_rows,)
+            flash_atten_varlen_asm_mubin(
+                q,
+                k,
+                v,
+                softmax_scale,
+                out,
+                softmax_lse,
+                causal,
+                cu_seqlens_q,
+                cu_seqlens_k,
+                max_seqlen_q,
+                max_seqlen_k,
+                max_logits=max_logits_rows,
+            )
 
         else:
             raise ValueError(
@@ -567,6 +573,14 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
                 seqused_q,
                 seqused_k,
             )
+            ctx.has_qv = qv is not None
+            ctx.has_page_table = page_table is not None
+            ctx.has_learnable_sink = learnable_sink is not None
+            ctx.has_q_descale = q_descale is not None
+            ctx.has_k_descale = k_descale is not None
+            ctx.has_v_descale = v_descale is not None
+            ctx.attention_chunk = attention_chunk
+            ctx.cp_world_size = cp_world_size
             ctx.max_seqlen_q = max_seqlen_q
             ctx.max_seqlen_k = max_seqlen_k
             ctx.softmax_scale = softmax_scale
@@ -574,6 +588,7 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
             ctx.window_size = window_size
             ctx.softcap = softcap
             ctx.deterministic = deterministic
+            ctx.bwd_backend = bwd_backend
 
         should_return_lse = return_softmax_lse
 
@@ -601,7 +616,30 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
             seqused_q,
             seqused_k,
         ) = ctx.saved_tensors
-        from .flash_attention.tilelang.flash_attention_varlen_bwd import (
+        bwd_backend = ctx.bwd_backend
+        if bwd_backend not in ("auto", "mubin", "tilelang"):
+            raise ValueError(f"Unknown FlashAttention backward backend: {bwd_backend}")
+        # These forward contracts are absent from the ASM backward ABI. Keep
+        # auto on the existing TileLang path rather than ignoring their inputs.
+        extra_bwd_features = (
+            ctx.has_qv
+            or ctx.has_page_table
+            or ctx.has_learnable_sink
+            or bool(ctx.attention_chunk)
+            or ctx.cp_world_size != 1
+            or ctx.has_q_descale
+            or ctx.has_k_descale
+            or ctx.has_v_descale
+        )
+        if extra_bwd_features:
+            if bwd_backend == "mubin":
+                raise ValueError(
+                    "MUBIN backward does not support qv, paged KV, sinks, "
+                    "chunked attention, context parallelism, or descales"
+                )
+            if bwd_backend == "auto":
+                bwd_backend = "tilelang"
+        from .flash_attention.backward import (
             flashattn_varlen_bwd_interface,
         )
 
@@ -625,44 +663,9 @@ class FlashAttnVarlenFunc(torch.autograd.Function):
             dtype=None,
             is_bhsd=False,
             deterministic=ctx.deterministic,
+            backend=bwd_backend,
         )
-        # dq = dq[..., : dout.shape[-1]]
-        # dk = dk[..., : dout.shape[-1]]
-        # dv = dv[..., : dout.shape[-1]]
-        return (
-            dq,
-            dk,
-            dv,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
+        return (dq, dk, dv) + (None,) * (len(ctx.needs_input_grad) - 3)
 
 
 @mate_api
@@ -699,6 +702,7 @@ def flash_attn_varlen_func(
     cp_tot_seqused_k: Optional[torch.Tensor] = None,
     out: Optional[torch.Tensor] = None,
     return_max_logits: bool = False,
+    bwd_backend: str = "auto",
 ):
     r"""
     FlashAttention3 compaitible API: forward with varlen or non-varlen inputs
@@ -748,7 +752,8 @@ def flash_attn_varlen_func(
         Whether to return the logsumexp of the attention scores.
 
     backend: str
-        The backend to use. It's recommend to use the default ``auto``.
+        The backend to use: ``auto``, ``mutlass``, or ``mubin``.
+        ``auto`` preserves the existing MUBIN-then-MUTLASS selection.
     cp_world_size: int
         Total number of ranks in the Context Parallelism (CP) group. Default 1 (CP disabled).
         When > 1, the global sequence is assumed to be distributed across ranks using an
@@ -766,8 +771,13 @@ def flash_attn_varlen_func(
         reduced over valid batch/query/key positions after scale/softcap/mask,
         excluding sinks. Heads with no valid attention scores are ``-inf``.
         Return ``(out, max_logits)`` or ``(out, lse, max_logits)`` when LSE is requested.
-        ``auto`` selects MUTLASS. CP maxima are rank-local. FP8 Q/K descales
+        ``auto`` selects ASM where supported, otherwise MUTLASS. CP maxima are rank-local. FP8 Q/K descales
         and, without softcap, softmax scale must be non-negative.
+
+    bwd_backend: str
+        Backward backend: ``auto`` prefers MUBIN on supported MP31 inputs and
+        otherwise uses TileLang. ``mubin`` requires ASM support; ``tilelang``
+        explicitly selects TileLang. Independent of the forward backend.
 
     Returns
     -------
@@ -813,6 +823,7 @@ def flash_attn_varlen_func(
         cp_tot_seqused_k,
         out,
         return_max_logits,
+        bwd_backend,
     )
 
 

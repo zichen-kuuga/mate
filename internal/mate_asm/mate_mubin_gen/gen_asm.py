@@ -22,6 +22,11 @@ from .flash_mla import (
     get_flash_mla_asm_kernel_config,
     get_mubin_flash_mla_kernel_map,
 )
+from .flash_attention_bwd import (
+    get_flash_attention_bwd_asm_specs,
+    get_flash_attention_bwd_asm_kernel_config,
+    get_mubin_flash_attention_bwd_kernel_map,
+)
 from .sage_attention import (
     get_sage_attention_asm_specs,
     get_sage_attention_asm_kernel_config,
@@ -39,6 +44,10 @@ from .utils import (
 )
 
 MODULE_BUILDERS = {
+    "flash_attention_bwd": (
+        get_flash_attention_bwd_asm_specs,
+        get_flash_attention_bwd_asm_kernel_config,
+    ),
     "gemm": (
         get_gemm_asm_specs,
         get_gemm_asm_kernel_config,
@@ -116,6 +125,8 @@ def gen_extra(module_name, specs=None, mubin_dir=None):
         kernel_map = get_mubin_gemm_kernel_map(module_specs)
     elif module_name == "flash_attention":
         kernel_map = get_mubin_flash_attention_kernel_map(module_specs)
+    elif module_name == "flash_attention_bwd":
+        kernel_map = get_mubin_flash_attention_bwd_kernel_map(module_specs)
     elif module_name == "flash_mla":
         kernel_map = get_mubin_flash_mla_kernel_map(module_specs)
     else:
@@ -241,12 +252,14 @@ def gen_asm(module_name, arch_name=None, verbose=False):
         if mcc_path is None:
             raise FileNotFoundError("mcc not found on PATH")
         mcc_dir = os.path.dirname(mcc_path)
+        # Backward's final dV store is inlined, so all families can publish
+        # assembler objects directly without a device-link step.
         cmd = (
             f"{mcc_dir}/musaasm --mcpu={compile_arch} {asm_ret} "
             f"-binShrink=1 --filetype=obj -o {asm_obj}"
         ).split()
-
-        cmd_list.append([render_cmd, cmd])
+        commands = [render_cmd, cmd]
+        cmd_list.append(commands)
 
         if verbose:
             print(f"Generated commands for {kernel_name}")
@@ -273,7 +286,7 @@ def gen_asm(module_name, arch_name=None, verbose=False):
         for r in result_list:
             if r[0] == 0:
                 render_kern += 1
-            if r[1] == 0:
+            if all(result == 0 for result in r[1:]):
                 compile_kern += 1
             all_kern += 1
 
