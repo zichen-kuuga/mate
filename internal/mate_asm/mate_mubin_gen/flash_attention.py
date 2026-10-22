@@ -1,4 +1,4 @@
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
 from typing import List
@@ -15,10 +15,13 @@ class FlashAttentionMubinId:
     is_causal: bool
     is_varlen: bool
     headdim_qk: int
+    has_max_logits: bool = False
 
 
 def get_flash_attention_mubin_id_hash(asm_id: FlashAttentionMubinId) -> str:
     payload = asdict(asm_id)
+    if not payload["has_max_logits"]:
+        del payload["has_max_logits"]
     payload["dtype"] = get_asm_dtype_from_torch_dtype(asm_id.dtype)
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -39,6 +42,7 @@ class AsmFlashAttentionSpec:
     dtype: str
 
     headdim_qk: int
+    has_max_logits: bool = False
 
 
 def _get_torch_dtype(dtype_name: str):
@@ -79,7 +83,11 @@ def get_flash_attention_asm_specs():
 
                     specs.append(spec)
 
-    return specs
+    max_specs = [
+        replace(spec, kernel_name=f"{spec.kernel_name}_max_logits", has_max_logits=True)
+        for spec in specs
+    ]
+    return specs + max_specs
 
 
 def get_flash_attention_asm_kernel_config(specs: List[AsmFlashAttentionSpec]):
@@ -94,6 +102,8 @@ def get_flash_attention_asm_kernel_config(specs: List[AsmFlashAttentionSpec]):
             "is_varlen": spec.is_varlen,
             "is_persistence": spec.is_persistence,
         }
+        if spec.has_max_logits:
+            render_config["has_max_logits"] = True
         if spec.headdim_qk == 192:
             render_config.update(
                 {
@@ -128,6 +138,7 @@ def get_mubin_flash_attention_kernel_map(specs: List[AsmFlashAttentionSpec]):
             is_causal=spec.is_causal,
             is_varlen=spec.is_varlen,
             headdim_qk=spec.headdim_qk,
+            has_max_logits=spec.has_max_logits,
         )
         kernel_map.append(
             {

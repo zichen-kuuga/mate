@@ -34,9 +34,6 @@ from mate.testing.operators.fmha import (
 from mate.testing import supported_musa_compute_capability
 
 
-pytestmark = pytest.mark.mate_dry_run
-
-
 HEADS = ((40, 8), (96, 8), (32, 8), (64, 4), (8, 1))
 HEAD_DIMS = ((128, 128), (256, 256))
 NORMAL_TENSOR = FmhaTensorSpec()
@@ -496,6 +493,7 @@ def _run_fmha_workload(workload: FmhaWorkload) -> None:
         torch.musa.empty_cache()
 
 
+@pytest.mark.mate_dry_run
 @supported_musa_compute_capability([31])
 @pytest.mark.parametrize("workload", METADATA_WORKLOADS, ids=str)
 @torch.inference_mode()
@@ -503,6 +501,7 @@ def test_metadata(workload: FmhaWorkload) -> None:
     _run_fmha_workload(workload)
 
 
+@pytest.mark.mate_dry_run
 @supported_musa_compute_capability([31])
 @pytest.mark.parametrize("workload", STRIDE_WORKLOADS[:2], ids=str)
 @torch.inference_mode()
@@ -512,6 +511,7 @@ def test_varlen_mubin_preserves_noncontiguous_k_stride(
     _run_fmha_workload(workload)
 
 
+@pytest.mark.mate_dry_run
 @supported_musa_compute_capability([31])
 @pytest.mark.parametrize("workload", STRIDE_WORKLOADS[2:], ids=str)
 @torch.inference_mode()
@@ -521,6 +521,7 @@ def test_mubin_accepts_large_singleton_batch_strides(
     _run_fmha_workload(workload)
 
 
+@pytest.mark.mate_dry_run
 @supported_musa_compute_capability([31])
 @pytest.mark.parametrize("workload", DENSE_WORKLOADS, ids=str)
 @torch.inference_mode()
@@ -528,12 +529,16 @@ def test_varlen_func_bshd(workload: FmhaWorkload) -> None:
     _run_fmha_workload(workload)
 
 
+@pytest.mark.mate_dry_run
 @supported_musa_compute_capability([31])
-@pytest.mark.parametrize("api", ["varlen", "kvcache"])
-@pytest.mark.parametrize("num_splits", [1, 3])
+@pytest.mark.parametrize(
+    "api,backend,num_splits",
+    [(api, "mutlass", splits) for api in ("varlen", "kvcache") for splits in (1, 3)]
+    + [("varlen", "mubin", 1)],
+)
 @pytest.mark.parametrize("return_lse", [False, True])
 @torch.inference_mode()
-def test_max_logits(api: str, num_splits: int, return_lse: bool) -> None:
+def test_max_logits(api: str, backend: str, num_splits: int, return_lse: bool) -> None:
     torch.manual_seed(666)
     q, k, v = [
         torch.randn(shape, dtype=torch.bfloat16, device="musa")
@@ -565,7 +570,7 @@ def test_max_logits(api: str, num_splits: int, return_lse: bool) -> None:
         return_max_logits=True,
     )
     if api == "varlen":
-        result = flash_attn_varlen_func(q, k, v, backend="mutlass", **kwargs)
+        result = flash_attn_varlen_func(q, k, v, backend=backend, **kwargs)
     else:
         result = flash_attn_with_kvcache(q, k, v, **kwargs)
     raise_complete_if_dry_run()
@@ -587,6 +592,7 @@ def test_max_logits(api: str, num_splits: int, return_lse: bool) -> None:
         )
 
 
+@pytest.mark.mate_dry_run
 @supported_musa_compute_capability([31])
 @pytest.mark.parametrize("ragged", [False, True])
 @pytest.mark.parametrize("case", ["valid", "empty", "masked"])
@@ -619,6 +625,7 @@ def test_max_logits_ignores_unused_queries(ragged: bool, case: str) -> None:
     )
 
 
+@pytest.mark.mate_dry_run
 @supported_musa_compute_capability([31])
 @pytest.mark.parametrize("workload", FP8_SOFTCAP_ALL_MASKED_WORKLOADS, ids=str)
 @torch.inference_mode()
@@ -691,6 +698,7 @@ def test_fp8_softcap_all_masked_block(workload: FmhaWorkload) -> None:
             operator.verify(inputs, outputs, reference)
 
 
+@pytest.mark.mate_dry_run
 @supported_musa_compute_capability([31])
 @pytest.mark.parametrize("workload", RAGGED_WORKLOADS, ids=str)
 @torch.inference_mode()
@@ -698,6 +706,7 @@ def test_varlen_func_ragged_qkv(workload: FmhaWorkload) -> None:
     _run_fmha_workload(workload)
 
 
+@pytest.mark.mate_dry_run
 @supported_musa_compute_capability([31])
 @pytest.mark.parametrize("workload", MUBIN_EMPTY_K_WORKLOADS, ids=str)
 @torch.inference_mode()
@@ -705,6 +714,7 @@ def test_varlen_func_mubin_empty_k(workload: FmhaWorkload) -> None:
     _run_fmha_workload(workload)
 
 
+@pytest.mark.mate_dry_run
 @supported_musa_compute_capability([31])
 @pytest.mark.parametrize("workload", RAGGED_FEATURE_WORKLOADS, ids=str)
 @torch.inference_mode()
@@ -712,6 +722,7 @@ def test_varlen_func_ragged_qkv_features(workload: FmhaWorkload) -> None:
     _run_fmha_workload(workload)
 
 
+@pytest.mark.mate_dry_run
 @supported_musa_compute_capability([31])
 @pytest.mark.parametrize("workload", PAGED_WORKLOADS, ids=str)
 @torch.inference_mode()
@@ -719,6 +730,7 @@ def test_paged_attn(workload: FmhaWorkload) -> None:
     _run_fmha_workload(workload)
 
 
+@pytest.mark.mate_dry_run
 @supported_musa_compute_capability([31])
 @pytest.mark.parametrize("workload", PAGED_FEATURE_WORKLOADS, ids=str)
 @torch.inference_mode()
@@ -726,6 +738,7 @@ def test_paged_attn_features(workload: FmhaWorkload) -> None:
     _run_fmha_workload(workload)
 
 
+@pytest.mark.mate_dry_run
 @supported_musa_compute_capability([31])
 @pytest.mark.parametrize("workload", COMBINE_WORKLOADS[:-4], ids=str)
 @torch.inference_mode()
@@ -733,6 +746,7 @@ def test_combine(workload: FmhaWorkload) -> None:
     _run_fmha_workload(workload)
 
 
+@pytest.mark.mate_dry_run
 @supported_musa_compute_capability([31])
 @pytest.mark.parametrize("workload", COMBINE_WORKLOADS[-4:], ids=str)
 @torch.inference_mode()
@@ -740,6 +754,7 @@ def test_combine_high_splits(workload: FmhaWorkload) -> None:
     _run_fmha_workload(workload)
 
 
+@pytest.mark.mate_dry_run
 @supported_musa_compute_capability([31])
 @pytest.mark.parametrize("workload", KVCACHE_FEATURE_WORKLOADS, ids=str)
 @torch.inference_mode()
@@ -747,6 +762,7 @@ def test_kvcache_features(workload: FmhaWorkload) -> None:
     _run_fmha_workload(workload)
 
 
+@pytest.mark.mate_dry_run
 @supported_musa_compute_capability([31])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float8_e4m3fn])
 @pytest.mark.parametrize("head_dim_v", [256, 512])

@@ -34,6 +34,7 @@ if True:
   is_varlen=init_val('is_varlen', False)
   mask_size=init_val('mask_size', 0)
   with_softmax=init_val('with_softmax', False)
+  has_max_logits=init_val('has_max_logits', False)
   rowsum_src_16bit = True
   if is_persistence:
     assert(not is_varlen),  'enable is_varlen must close is_persistence'
@@ -124,7 +125,7 @@ if True:
 
 
 <KERNEL_NAME>
-`io_dtype.prefix`tce_flash_atten_`thread_per_block`_`nr_m_block`x`nr_n_block`_`nr_qk_hdim_block`_`nr_v_hdim_block``varlen_name``causal_name``'_persistence' if is_persistence else ''`
+`io_dtype.prefix`tce_flash_atten_`thread_per_block`_`nr_m_block`x`nr_n_block`_`nr_qk_hdim_block`_`nr_v_hdim_block``varlen_name``causal_name``'_persistence' if is_persistence else ''``'_max_logits' if has_max_logits else ''`
 </KERNEL_NAME>
 
 
@@ -163,6 +164,7 @@ if is_varlen:
     tile_size_q, int
     tile_size_key, int
     tile_size_v, int
+    outmax_ptr, void*
     tile_q_dims, many_int3x
     tile_key_dims, many_int3x
     tile_v_dims, many_int3x
@@ -212,6 +214,7 @@ else:
     seqq_div, int
     seqq_mul, uint
     seqq_sft, uint
+    outmax_ptr, void*
     tile_q_dims, many_int4x
     tile_key_dims, many_int4x
     tile_v_dims, many_int4x
@@ -256,6 +259,8 @@ if True:
   # rst.append('19-19: n_idx_temp0')
 
   rst.append('21-28: max_m<0-7>')
+  if has_max_logits:
+    rst.append('21-24: out_max_m<0-3>')
   rst.append('25-28: max_temp<0-3>')
   rst.append('21-28: sum_m<0-7>')
   rst.append('25-28: sum_temp<0-3>')
@@ -440,6 +445,8 @@ def output_logsumexp(rst, is_tme_store = False):
     rst.append(f'[Nws-D---]    INT.ADD sl_out_temp0.s32, sl_out_idx0.neg.s32, sl_out_temp0.s32')
     rst.append(f'[N-wsD---]    INT.BYP.TL p0, ConstI{0}.s32, sl_out_temp0.s32')
     rst.append(f'[N--wD---] P0 FOP.MOV lse_m0, ConstX{neginf_float}')
+    if has_max_logits:
+      rst.append(f'[N---D---] P0 FOP.MOV old_max_m0, ConstX{neginf_float}')
     rst.append(f'[N---D---] P0 FOP.MOV lse_m_rcp0, ConstI{0}')
     rst.append(f'[N---D---] P0 FOP.MOV.BST4 rst_acc[0:3], ConstI{0}')
     rst.append(f'[N---D---] P0 FOP.MOV.BST4 rst_acc[4:7], ConstI{0}')
@@ -447,6 +454,8 @@ def output_logsumexp(rst, is_tme_store = False):
     rst.append(f'[Ns--D---] P0 FOP.MOV.BST4 rst_acc[12:15], ConstI{0}')
     rst.append(f'[Nws-D---]    INT.BYP.TL p0, ConstI{16}.s32, sl_out_temp0.s32')
     rst.append(f'[N-w-D---] P0 FOP.MOV lse_m1, ConstX{neginf_float}')
+    if has_max_logits:
+      rst.append(f'[N---D---] P0 FOP.MOV old_max_m1, ConstX{neginf_float}')
     rst.append(f'[N---D---] P0 FOP.MOV lse_m_rcp1, ConstI{0}')
     rst.append(f'[N---D---] P0 FOP.MOV.BST4 rst_acc[16:19], ConstI{0}')
     rst.append(f'[N---D---] P0 FOP.MOV.BST4 rst_acc[20:23], ConstI{0}')
@@ -454,6 +463,8 @@ def output_logsumexp(rst, is_tme_store = False):
     rst.append(f'[Ns--D---] P0 FOP.MOV.BST4 rst_acc[28:31], ConstI{0}')
     rst.append(f'[Nws-D---]    INT.BYP.TL p0, ConstI{32}.s32, sl_out_temp0.s32')
     rst.append(f'[N-w-D---] P0 FOP.MOV lse_m2, ConstX{neginf_float}')
+    if has_max_logits:
+      rst.append(f'[N---D---] P0 FOP.MOV old_max_m2, ConstX{neginf_float}')
     rst.append(f'[N---D---] P0 FOP.MOV lse_m_rcp2, ConstI{0}')
     rst.append(f'[N---D---] P0 FOP.MOV.BST4 rst_acc[32:35], ConstI{0}')
     rst.append(f'[N---D---] P0 FOP.MOV.BST4 rst_acc[36:39], ConstI{0}')
@@ -461,6 +472,8 @@ def output_logsumexp(rst, is_tme_store = False):
     rst.append(f'[Ns--D---] P0 FOP.MOV.BST4 rst_acc[44:47], ConstI{0}')
     rst.append(f'[Nws-D---]    INT.BYP.TL p0, ConstI{48}.s32, sl_out_temp0.s32')
     rst.append(f'[N-w-D---] P0 FOP.MOV lse_m3, ConstX{neginf_float}')
+    if has_max_logits:
+      rst.append(f'[N---D---] P0 FOP.MOV old_max_m3, ConstX{neginf_float}')
     rst.append(f'[N---D---] P0 FOP.MOV lse_m_rcp3, ConstI{0}')
     rst.append(f'[N---D---] P0 FOP.MOV.BST4 rst_acc[48:51], ConstI{0}')
     rst.append(f'[N---D---] P0 FOP.MOV.BST4 rst_acc[52:55], ConstI{0}')
@@ -481,17 +494,28 @@ def output_logsumexp(rst, is_tme_store = False):
   rst.append(f'[N-{fc()}D---]    INT.ADD sl_out_idx3.s32, ConstI{16 * compute_dtype_size}.s32, sl_out_idx2.s32')
 
   # sl_out_idx0
+  if has_max_logits:
+    # old_max is in the log2 domain; return the scaled natural-domain logit.
+    rst.append(f'[N-{fc()}D---]    FOP.MUL.BST4 out_max_m[0:3], old_max_m[0:3], nr_ln2')
   rst.append(f'[N-{fc()}D---]    BIT.LUT.AND.TZ p0, ConstI7, tid_in_warp')
   rst.append(f'[N-{fc()}D---]    INT.BYP.TG.AP p0, remain_m.s32, ConstI{0}.s32')
   # 4, 1, 1 x y z
   #
   rst.append(f'[N-{fc()}D---] P0 LSU.ST.1D lse_m0, outsl_ptr[0:1], sl_out_idx0, 4 <.L2>')
+  if has_max_logits:
+    rst.append(f'[N-{fc()}D---] P0 LSU.ST.1D out_max_m0, outmax_ptr[0:1], sl_out_idx0, 4 <.L2>')
   rst.append(f'[N-{fc()}D---]    INT.BYP.TG.AP p0, remain_m.s32, ConstI{16}.s32')
   rst.append(f'[N-{fc()}D---] P0 LSU.ST.1D lse_m1, outsl_ptr[0:1], sl_out_idx1, 4 <.L2>')
+  if has_max_logits:
+    rst.append(f'[N-{fc()}D---] P0 LSU.ST.1D out_max_m1, outmax_ptr[0:1], sl_out_idx1, 4 <.L2>')
   rst.append(f'[N-{fc()}D---]    INT.BYP.TG.AP p0, remain_m.s32, ConstI{32}.s32')
   rst.append(f'[N-{fc()}D---] P0 LSU.ST.1D lse_m2, outsl_ptr[0:1], sl_out_idx2, 4 <.L2>')
+  if has_max_logits:
+    rst.append(f'[N-{fc()}D---] P0 LSU.ST.1D out_max_m2, outmax_ptr[0:1], sl_out_idx2, 4 <.L2>')
   rst.append(f'[N-{fc()}D---]    INT.BYP.TG.AP p0, remain_m.s32, ConstI{48}.s32')
   rst.append(f'[N-{fc()}D---] P0 LSU.ST.1D lse_m3, outsl_ptr[0:1], sl_out_idx3, 4 <.L2>')
+  if has_max_logits:
+    rst.append(f'[N-{fc()}D---] P0 LSU.ST.1D out_max_m3, outmax_ptr[0:1], sl_out_idx3, 4 <.L2>')
   # rst.append(f'[N-wwD---]    CTRL.NOP')
   rst.append(f'[Nw--D--w]    CTRL.NOP')
   rst.append(f'OUTSL_END:')

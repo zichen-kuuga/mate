@@ -2,7 +2,13 @@ import shutil
 import argparse
 import os
 
-ALL_MODULES = ["gemm", "flash_attention", "flash_mla", "sage_attention"]
+ALL_MODULES = [
+    "gemm",
+    "flash_attention",
+    "flash_attention_bwd",
+    "flash_mla",
+    "sage_attention",
+]
 
 
 def clean_directories():
@@ -29,7 +35,7 @@ if __name__ == "__main__":
         required=False,
         default="all",
         help="Specify module(s) to build. Available options: gemm, flash_attention, "
-        "flash_mla, sage_attention. "
+        "flash_attention_bwd, flash_mla, sage_attention. "
         "Use 'all' to build all modules (default). For multiple modules, separate with commas. "
         "Example: --module gemm,flash_attention,flash_mla",
     )

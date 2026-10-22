@@ -54,7 +54,13 @@ def get_asm_render_dir():
 
 ARTIFACT_DIR_NAME = "artifact"
 FAMILY_SUBDIRS = ("asm", "mubin")
-ALL_MODULES = {"gemm", "flash_attention", "flash_mla", "sage_attention"}
+ALL_MODULES = {
+    "gemm",
+    "flash_attention",
+    "flash_attention_bwd",
+    "flash_mla",
+    "sage_attention",
+}
 
 SYMBOL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
