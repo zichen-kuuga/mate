@@ -51,6 +51,18 @@ quantization, reusable decode scheduler metadata, and FP8 sparse decode.
 - ``mate.sparse_mla_interface.sparse_mla_fp8_decode``
 - ``mate.sparse_mla_nope_decode``
 
+QSA
+---
+
+Native :doc:`Qwen sparse attention <api/qsa>` score and sparse Core
+operators. Projection, RoPE and serving-framework integration remain external.
+
+- ``mate.qsa_indexer_mqa_score``
+- ``mate.qsa_mqa``
+- ``mate.qsa_mqa_decode``
+- ``mate.qsa_mqa_prefill``
+- ``mate.qsa_sparse_attention``
+
 SageAttention
 -------------
 
