@@ -69,12 +69,12 @@ class ArtifactPath:
     """Artifactory paths for MATE MUBIN artifact families."""
 
     GEMM: str = "gemm/fbd1a6df72047350033cb4c524dd8145b8f18698/"
-    FLASH_ATTENTION: str = "flash_attention/cb447fa716b8f92ccf61902c65f481fcc6596375/"
+    FLASH_ATTENTION: str = "flash_attention/537c521e874ecd495a613931060f242e38b0261d/"
     FLASH_ATTENTION_BWD: str = (
-        "flash_attention_bwd/cb447fa716b8f92ccf61902c65f481fcc6596375/"
+        "flash_attention_bwd/537c521e874ecd495a613931060f242e38b0261d/"
     )
-    FLASH_MLA: str = "flash_mla/615267cf8e31889221722e80055be37e2b4c2b90/"
-    SAGE_ATTENTION: str = "sage_attention/107d06a04203907f26b03449c13754032593b7bb/"
+    FLASH_MLA: str = "flash_mla/537c521e874ecd495a613931060f242e38b0261d/"
+    SAGE_ATTENTION: str = "sage_attention/537c521e874ecd495a613931060f242e38b0261d/"
 
     @classmethod
     @functools.cache

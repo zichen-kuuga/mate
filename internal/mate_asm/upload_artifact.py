@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -83,6 +84,15 @@ def parse_modules(values):
             modules.append(module)
 
     return list(dict.fromkeys(modules))
+
+
+def validate_upload_id(value):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", value):
+        raise argparse.ArgumentTypeError(
+            "upload ID must start with a letter or digit and contain only "
+            "letters, digits, '.', '_', or '-'"
+        )
+    return value
 
 
 def current_commit(repo_root):
@@ -393,12 +403,18 @@ def main(argv=None):
         ),
     )
     parser.add_argument(
+        "--upload-id",
+        type=validate_upload_id,
+        help="Artifact path ID (default: current MATE Git commit ID). "
+        "An explicit ID skips the clean-worktree check.",
+    )
+    parser.add_argument(
         "--dev", action="store_true", help="Upload under the dev path prefix."
     )
     parser.add_argument(
         "--arch",
         choices=("mp31",),
-        help="Publish MP31 payloads under <family>/mp31/<commit> instead of legacy paths.",
+        help="Publish MP31 payloads under <family>/mp31/<upload-id> instead of legacy paths.",
     )
     parser.add_argument(
         "--dry-run",
@@ -426,12 +442,14 @@ def main(argv=None):
         commit = current_commit(repo_root)
         if not commit:
             raise ValueError("Current commit id is empty")
-        ensure_clean_worktree(repo_root)
+        upload_id = commit if args.upload_id is None else args.upload_id
+        if args.upload_id is None:
+            ensure_clean_worktree(repo_root)
         artifact_dir = source_root / ARTIFACT_DIR
         repository = ArtifactRepository.from_env()
         uploads = prepare_upload_payloads(repo_root, artifact_dir, modules)
         upload_files = expand_upload_files(
-            uploads, commit, args.dev, repository, arch=args.arch
+            uploads, upload_id, args.dev, repository, arch=args.arch
         )
         curl_config = None if args.dry_run else build_curl_config()
     except (FileNotFoundError, RuntimeError, ValueError) as exc:
@@ -442,6 +460,7 @@ def main(argv=None):
     print(f"Mode: {mode_text}")
     print(f"Repository: {repository.repository}")
     print(f"Commit: {commit}")
+    print(f"Upload ID: {upload_id}")
     print(f"Modules: {', '.join(modules)}")
     print(f"Files included: {sum(file_count for *_, file_count in uploads)}")
     print(f"File uploads: {len(upload_files)}")

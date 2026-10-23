@@ -134,8 +134,12 @@ or changing current runtime pins.
 
 ## Publish
 
-The uploader derives its namespace from the clean MATE `HEAD`, while generated
-payloads remain under `internal/mate_asm/artifact`.
+The uploader defaults its namespace to the clean MATE `HEAD`, while generated
+payloads remain under `internal/mate_asm/artifact`. Use `--upload-id <id>` to
+override the namespace. IDs must start with an ASCII letter or digit and contain
+only ASCII letters, digits, `.`, `_`, or `-`. The uploader prints both the source
+commit and upload ID. An explicit `--upload-id` skips the clean-worktree check;
+omitting it requires a clean worktree before using `HEAD` as the namespace.
 
 Always inspect a dry run first:
 
@@ -144,15 +148,16 @@ python3 internal/mate_asm/upload_artifact.py --module <family> --dry-run
 python3 internal/mate_asm/upload_artifact.py --module <family> --dev --dry-run
 ```
 
-Release 0.2.8 publications use `<family>/<commit>` paths, without an
-architecture subdirectory:
+Release 0.2.8 publications use `<family>/<upload-id>` paths, without an
+architecture subdirectory. The upload ID defaults to the MATE source commit:
 
 ```bash
 python3 internal/mate_asm/upload_artifact.py --module flash_attention,flash_attention_bwd --dry-run
+python3 internal/mate_asm/upload_artifact.py --module flash_attention,flash_attention_bwd --upload-id <id> --dry-run
 ```
 
 Do not pass `--arch mp31` for release publications. That optional flag creates
-`<family>/mp31/<commit>` paths and is not the release layout. The MP31 generator
+`<family>/mp31/<upload-id>` paths and is not the release layout. The MP31 generator
 layout remains unchanged; the current uploader does not stage MP32 outputs.
 
 Real upload commands require explicit approval and runtime credentials:
