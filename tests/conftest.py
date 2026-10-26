@@ -48,6 +48,14 @@ class _PytestGuardConfig:
 
 
 @pytest.fixture
+def musa():
+    pytest.importorskip("torch_musa")
+    if not torch.musa.is_available():
+        pytest.skip("MUSA required")
+    return torch.device("musa")
+
+
+@pytest.fixture
 def disable_mudnn_tf32():
     mudnn = getattr(torch.backends, "mudnn", None)
     if mudnn is None:

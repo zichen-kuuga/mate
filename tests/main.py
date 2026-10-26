@@ -66,6 +66,12 @@ TEST_CATALOG.register(
 )
 
 TEST_CATALOG.register(
+    "mate.qsa_kernels",
+    interfaces=("mate/qsa_interface.py",),
+    tests=("tests/test_qsa.py",),
+)
+
+TEST_CATALOG.register(
     "mate.ops.attention.sage",
     interfaces=("mate/sage_attention_interface.py",),
     tests=("tests/test_sage_attention_interface.py",),
