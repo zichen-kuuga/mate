@@ -1,11 +1,25 @@
-Qwen Sparse Attention
-=====================
+QSA (Qwen Sparse Attention)
+===========================
 
-MATE provides MQA score and sparse Core Attention for prepared inputs.
-Projection, RMSNorm, RoPE, cache updates, Top-K selection and index expansion
-belong to the caller.
-Native execution supports MP31 (S5000) with TileLang-MUSA 0.1.12+musa.4;
-other architectures are rejected before compilation.
+QSA is the sparse attention layer used by Qwen's hybrid attention stack. It has
+two stages. A lightweight MQA indexer scores compressed micro-blocks, the caller
+keeps the top-scoring blocks, and core attention then runs on the original
+tokens inside those selected blocks.
+
+MQA names the indexer's structure, not a second attention mechanism: several
+query heads share one compressed key head, which keeps block scoring cheap.
+Core attention is the main attention over the selected tokens.
+
+MATE implements the two compute stages for prepared inputs:
+
+- ``qsa_indexer_mqa_score``, ``qsa_mqa_prefill`` (also exported as ``qsa_mqa``)
+  and ``qsa_mqa_decode`` produce indexer scores.
+- ``qsa_sparse_attention`` runs sparse core attention over the selected tokens.
+
+Projection, RMSNorm, RoPE, cache updates, top-k selection and index expansion
+belong to the caller. Native execution supports MP31 (S5000) with
+TileLang-MUSA 0.1.12+musa.4; other architectures are rejected before
+compilation.
 
 MQA score
 ---------
@@ -25,59 +39,59 @@ Core Attention
 --------------
 
 ``qsa_sparse_attention`` consumes framework-prepared request-local indices
-shared by all Q heads. TileLang requires int32 indices, positions, lengths
-and page tables. ``-1`` pads the indices; kernels mask invalid or future tokens.
-Selection widths may include padding beyond the canonical 2051 slots; generic
-paths use the actual runtime width. The caller controls the selected-token budget.
-The wrapper uses supplied metadata without dtype conversion. Batch/query
-dimensions of query, indices, gate and output must form zero-copy row views;
-otherwise pass framework-prepared flattened tensors.
+shared by all Q heads. TileLang requires int32 indices, positions, lengths and
+page tables; ``-1`` pads, and kernels mask invalid or future tokens. Selection
+widths may include padding beyond the canonical 2051 slots, while generic paths
+use the actual runtime width, so the caller owns the selected-token budget.
+Supplied metadata is used without dtype conversion. Batch/query dimensions of
+query, indices, gate and output must form zero-copy row views; otherwise pass
+framework-prepared flattened tensors.
 
-The canonical geometry is 24 Q heads, two KV heads and D256. Contiguous,
-direct-paged and SplitKV kernels also accept positive divisible Hq/Hkv with
-group size up to 16. Global Q/O use logical heads; dummy compute-tile rows
-are zero-filled in shared memory. Structured prefill and warp specialization
-currently require canonical geometry. Generic paged prefill also supports
-local 3/1 heads.
+- Canonical geometry is 24 Q heads, 2 KV heads and D256. Contiguous,
+  direct-paged and SplitKV kernels also accept positive divisible Hq/Hkv with
+  group size up to 16. Global Q/O use logical heads, and dummy compute-tile rows
+  are zero-filled in shared memory. Structured prefill and warp specialization
+  require canonical geometry; generic paged prefill also supports local 3/1
+  heads.
+- Paged K/V use ``[pages, page_size, Hkv, 256]``; reference execution also
+  accepts flattened varlen K/V. Native kernels mask missing or out-of-range
+  pages. ``seq_lens_q`` counts query rows per request independently of cached
+  causal positions, and padded rows produce zero output. Optional int32
+  ``block_indices`` must describe the four-token blocks that produced
+  ``token_indices``.
+- ``num_splits=None`` selects the prefill/decode schedule, and a positive
+  integer sets the split count explicitly; ``1`` disables SplitKV. Warp
+  specialization is opt-in. ``gate`` applies sigmoid gating, while output
+  projection remains external. ``return_lse=True`` exports native softmax
+  statistics; paged execution combines SplitKV statistics without repeating QK
+  or PV.
+- Q/K/V, indices, metadata and optional ``out`` accept sliced views and storage
+  offsets, with concrete strides passed as runtime int64. K/V require aligned
+  unit feature strides, and the regular prefill path also requires contiguous
+  K/V. MQA score/prefill requires positive outer strides on active Q/K axes;
+  MQA decode accepts broadcast Q through its LSU load path. Native paths bind
+  ``out`` directly and reject input/output overlap.
 
-Paged K/V use ``[pages,page_size,Hkv,256]``. Reference execution also accepts
-flattened varlen KV. Native kernels mask missing or out-of-range pages. ``seq_lens_q`` counts
-query rows per request, independently of cached causal positions. Padded rows
-produce zero output. Optional int32 ``block_indices`` must describe the
-four-token blocks that produced ``token_indices``.
-
-``num_splits=None`` selects the prefill/decode schedule; a positive integer
-sets the split count explicitly. ``1`` disables SplitKV. Warp specialization
-is opt-in. ``gate`` applies sigmoid gating; output projection remains external.
-``return_lse=True`` exports native softmax statistics; paged execution combines
-SplitKV statistics without repeating QK or PV.
-
-Q/K/V, indices, metadata and optional ``out`` support sliced views and storage
-offsets. Concrete strides are runtime int64 parameters. K/V require aligned
-unit feature strides; the regular prefill path requires contiguous K/V.
-MQA score/prefill requires positive outer strides on active Q/K axes. MQA
-decode accepts broadcast Q through its LSU load path.
-The native paths bind ``out`` directly and reject input/output overlap.
 The caller prepares valid request IDs, monotonic cumulative lengths ending at
 the tensor row count, and sequence lengths within KV capacity. Native wrappers
-check shape, dtype, device and layout without reading device contents. Warmed-up
-native MQA and logical/physical Core APIs support MUSA Graph capture/replay;
-replay consumes current metadata. Explicit reference execution is outside this guarantee.
+check shape, dtype, device and layout without reading device contents.
+Warmed-up native MQA and logical/physical Core APIs support MUSA Graph
+capture/replay; replay consumes current metadata, and explicit reference
+execution is outside this guarantee.
 
-Alternatively, pass ``selected_kv_indices=`` instead of ``token_indices`` to
-consume flattened BF16 Q/K/V and framework-prepared physical token indices.
-This mode does not translate pages or add causal filtering. Its metadata-only
+``selected_kv_indices=`` accepts flattened BF16 Q/K/V with physical token
+indices instead of page translation or causal filtering. Its metadata-only
 validation supports public MUSA Graph capture/replay after warmup. Optional
-``out`` and natural-log ``lse`` buffers are bound directly to the kernels;
-providing ``lse`` writes it regardless of ``return_lse``. Empty selections return
-zero output and ``-inf`` LSE. FP8 KV and FP8 compute remain unsupported.
-``softmax_scale`` aliases ``scale``; supplying both is an error. Physical indices
-cannot be combined with logical request/page metadata or gating.
+``out`` and natural-log ``lse`` buffers bind directly, and providing ``lse``
+writes it regardless of ``return_lse``. Empty selections return zero output and
+``-inf`` LSE. FP8 KV and FP8 compute remain unsupported. ``softmax_scale``
+aliases ``scale``, and supplying both is an error. Physical indices cannot be
+combined with logical request/page metadata or gating.
 
-The default ``backend='tilelang'`` directly uses native kernels for supported
-MUSA layouts and head geometry. Unsupported combinations raise an error; there
-is no automatic reference fallback. ``backend='reference'`` explicitly selects
-the PyTorch oracle. The ``auto`` backend is not supported.
+``backend='tilelang'`` (the default) uses native kernels for supported MUSA
+layouts and head geometry and raises otherwise, with no automatic reference
+fallback; ``reference`` selects the PyTorch oracle, and ``auto`` is not
+supported.
 
 Entrypoints
 -----------

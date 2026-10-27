@@ -178,3 +178,6 @@ native router path instead of a wrapper-level integration.
 
 - ``mate.hash_topk``
 - ``mate.moe_fused_gate``
+
+The fused gate path is validated for GLM-5.3-Flash-style routing with ``288``
+experts.
