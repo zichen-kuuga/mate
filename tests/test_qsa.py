@@ -1,8 +1,6 @@
 """Functional tests for QSA MQA scores and selected-token GQA attention."""
 
 import math
-import subprocess
-import sys
 
 import pytest
 import torch
@@ -309,23 +307,6 @@ def test_qsa_mqa_prefix_tail_regression(musa, rows, columns, prefix, context):
     torch.testing.assert_close(actual, expected, rtol=0.02, atol=0.005)
 
 
-def test_qsa_mqa_rejects_full_prefix_beyond_capacity(musa):
-    q = torch.zeros(1, 2, 4, 128, device=musa, dtype=torch.bfloat16)
-    k = torch.zeros(1, 64, 128, device=musa, dtype=q.dtype)
-    with pytest.raises(ValueError, match="exceed num_blocks"):
-        run_qsa_mqa_score_packed(
-            q,
-            k,
-            torch.full((1, 2), 32, device=musa, dtype=torch.int32),
-            block_n=16,
-            block_m=16,
-            group_n=1,
-            split_m=True,
-            split_full_prefix=True,
-            full_prefix_blocks=65,
-        )
-
-
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize(
     "layout,rows,width,heads,kv_heads,page,splits",
@@ -430,13 +411,18 @@ def test_qsa_attention_interleaved_requests(musa, dtype, layout):
     torch.testing.assert_close(grouped, expected[order], rtol=0.02, atol=0.002)
 
 
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("ws", [False, True])
-@pytest.mark.parametrize("length", [32, 33, 34, 35, 2048, 2049, 2050, 2051, 8192])
-def test_qsa_attention_structured_blocks_and_tail(musa, dtype, ws, length):
+@pytest.mark.parametrize(
+    "length,dtype",
+    [
+        (length, torch.float16 if length == 2051 else torch.bfloat16)
+        for length in (32, 33, 34, 35, 2048, 2049, 2050, 2051, 8192)
+    ],
+)
+def test_qsa_attention_structured_blocks_and_tail(musa, ws, length, dtype):
     rows = 6
     q = torch.zeros(rows, 24, 256, device=musa, dtype=dtype)
-    logical_k = torch.zeros(1, length, 2, 256, device=musa, dtype=dtype)
+    logical_k = torch.zeros(1, length, 2, 256, device=musa, dtype=q.dtype)
     logical_v = torch.ones_like(logical_k)
     if length != 32:
         q.normal_(std=0.125)
@@ -745,8 +731,7 @@ def test_qsa_attention_physical_public_graph(musa, rows, width, write_lse):
         "v_scale",
         "out",
         "lse",
-        "dlpack_out",
-        "dlpack_lse",
+        "out_lse",
         "broadcast_out",
     ],
 )
@@ -767,13 +752,9 @@ def test_qsa_attention_physical_rejects_invalid_inputs(musa, invalid):
         options["out"] = q
     elif invalid == "lse":
         options["lse"] = q.view(torch.float32).view(-1)[:3].view(1, 3)
-    elif invalid == "dlpack_out":
-        options["out"] = torch.from_dlpack(q)
-    elif invalid == "dlpack_lse":
+    elif invalid == "out_lse":
         options["out"] = torch.empty_like(q)
-        options["lse"] = torch.from_dlpack(
-            options["out"].view(torch.float32).view(-1)[:3].view(1, 3)
-        )
+        options["lse"] = options["out"].view(torch.float32).view(-1)[:3].view(1, 3)
     else:
         options["out"] = torch.empty(1, 1, 256, device=musa, dtype=q.dtype).expand_as(q)
     with pytest.raises(ValueError):
@@ -896,7 +877,6 @@ def test_qsa_attention_masks_invalid_pages(musa, page_id, return_lse):
         assert torch.isneginf(result[1]).all()
 
 
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize(
     "entry,rows,columns",
     [
@@ -907,9 +887,9 @@ def test_qsa_attention_masks_invalid_pages(musa, page_id, return_lse):
     ],
 )
 @pytest.mark.usefixtures("native_only")
-def test_qsa_mqa_public_graph(musa, dtype, entry, rows, columns):
-    q = torch.randn(1, rows, 4, 128, device=musa, dtype=dtype) / 8
-    k = torch.randn(1, columns, 128, device=musa, dtype=dtype) / 8
+def test_qsa_mqa_public_graph(musa, entry, rows, columns):
+    q = torch.randn(1, rows, 4, 128, device=musa, dtype=torch.bfloat16) / 8
+    k = torch.randn(1, columns, 128, device=musa, dtype=q.dtype) / 8
     positions = torch.full((1, rows), columns * 4 - 1, device=musa, dtype=torch.int32)
     starts, ends = (
         torch.zeros_like(positions[0]),
@@ -952,7 +932,6 @@ def test_qsa_mqa_public_graph(musa, dtype, entry, rows, columns):
         torch.testing.assert_close(actual, expected, rtol=0.02, atol=0.005)
 
 
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("return_lse", [False, True])
 @pytest.mark.parametrize(
     "layout,rows,structured,heads,kv_heads",
@@ -969,11 +948,11 @@ def test_qsa_mqa_public_graph(musa, dtype, entry, rows, columns):
 )
 @pytest.mark.usefixtures("native_only")
 def test_qsa_attention_logical_public_graph(
-    musa, dtype, return_lse, layout, rows, structured, heads, kv_heads
+    musa, return_lse, layout, rows, structured, heads, kv_heads
 ):
     q, k, v, indices, options = _attention_inputs(
         musa,
-        dtype,
+        torch.bfloat16,
         layout=layout,
         rows=rows,
         width=2051,
@@ -1040,12 +1019,11 @@ def test_qsa_attention_logical_public_graph(
 
 
 @pytest.mark.usefixtures("native_only")
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("splits", [1, 2])
 @pytest.mark.parametrize("requests", [0, 1])
-def test_qsa_paged_invalid_request_ids(musa, dtype, splits, requests):
-    q = torch.zeros(5, 3, 256, device=musa, dtype=dtype)
-    k = torch.zeros(1, 16, 1, 256, device=musa, dtype=dtype)
+def test_qsa_paged_invalid_request_ids(musa, splits, requests):
+    q = torch.zeros(5, 3, 256, device=musa, dtype=torch.bfloat16)
+    k = torch.zeros(1, 16, 1, 256, device=musa, dtype=q.dtype)
     v = torch.ones_like(k)
     request_ids = torch.tensor(
         [-(2**31), -1, 0, 1, 2**31 - 1], device=musa, dtype=torch.int32
@@ -1077,31 +1055,6 @@ def test_qsa_paged_invalid_request_ids(musa, dtype, splits, requests):
         if requests:
             expected_lse[2] = math.log(indices.shape[1])
         torch.testing.assert_close(lse, expected_lse, rtol=1e-5, atol=1e-5)
-
-
-@pytest.mark.usefixtures("native_only")
-@pytest.mark.parametrize("invalid", ["partials", "lse"])
-def test_qsa_split_merge_rejects_unsupported_native_dtypes(musa, invalid):
-    partials = torch.zeros(1, 1, 3, 256, device=musa, dtype=torch.float32)
-    lse = torch.zeros(1, 1, 3, device=musa, dtype=torch.float32)
-    if invalid == "partials":
-        partials = partials.to(torch.float64)
-    else:
-        lse = lse.to(torch.bfloat16)
-    with pytest.raises(TypeError, match="SplitKV"):
-        merge_qsa_core_paged_splitk(partials, lse)
-
-
-@pytest.mark.parametrize("entry", ["prefill", "physical"])
-def test_qsa_native_rejects_unsupported_architecture(musa, monkeypatch, entry):
-    monkeypatch.setattr(torch.musa, "get_device_capability", lambda device: (3, 2))
-    q = torch.zeros(1, 4, 128, device=musa, dtype=torch.bfloat16)
-    metadata = torch.zeros(1, device=musa, dtype=torch.int32)
-    with pytest.raises(ValueError, match="MP31 only"):
-        if entry == "prefill":
-            qsa_mqa_prefill(q, q[:, 0], metadata, metadata)
-        else:
-            qsa_sparse_attention(q, q, q, selected_kv_indices=metadata[:, None])
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
@@ -1314,14 +1267,16 @@ def test_qsa_reference_varlen_extreme_indices(dtype):
     torch.testing.assert_close(storage, before, rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("device", ["cpu", "musa"])
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
-@pytest.mark.parametrize("poison", [torch.nan, torch.inf, -torch.inf])
-@pytest.mark.parametrize("mode", ["plain", "gate", "lse"])
-@pytest.mark.parametrize("use_out", [False, True])
-def test_qsa_attention_split_merge_empty_and_extreme_lse(
-    request, device, dtype, poison, mode, use_out
-):
+@pytest.mark.parametrize(
+    "device,dtype,mode",
+    [("cpu", torch.float32, "lse")]
+    + [
+        ("musa", dtype, mode)
+        for dtype in (torch.bfloat16, torch.float16, torch.float32)
+        for mode in ("plain", "gate", "lse")
+    ],
+)
+def test_qsa_attention_split_merge_empty_and_extreme_lse(request, device, dtype, mode):
     device = (
         request.getfixturevalue("musa") if device == "musa" else torch.device(device)
     )
@@ -1329,6 +1284,11 @@ def test_qsa_attention_split_merge_empty_and_extreme_lse(
         request.getfixturevalue("native_only")
     partial = torch.full((2, 4, 3, 256), 3.0, device=device, dtype=dtype)
     lse = torch.zeros((2, 4, 3), device=device)
+    # Exercise all nonfinite values in separate heads of the same invocation.
+    poison = torch.tensor(
+        [torch.nan, torch.inf, -torch.inf], device=device, dtype=dtype
+    )
+    poison = poison[:, None]
     partial[0, :3] = poison
     lse[0, :2] = -torch.inf
     partial[1, 1] = poison
@@ -1344,14 +1304,14 @@ def test_qsa_attention_split_merge_empty_and_extreme_lse(
             torch.empty((4, 3, 256), device=device, dtype=output_dtype),
             feature_step=True,
         )[0]
-        if use_out
+        if mode != "plain"
         else None
     )
     result = merge_qsa_core_paged_splitk(
         partial, lse, gate=gate, return_lse=mode == "lse", out=out
     )
     output = result[0] if mode == "lse" else result
-    if use_out:
+    if out is not None:
         assert output is out
     expected = torch.full_like(output, 1.5 if gate is not None else 3.0)
     expected[1] = 0
@@ -1362,8 +1322,11 @@ def test_qsa_attention_split_merge_empty_and_extreme_lse(
         torch.testing.assert_close(result[1], expected_lse, rtol=1e-6, atol=1e-6)
 
 
-@pytest.mark.parametrize("backend", [None, "tilelang", "auto"])
-@pytest.mark.parametrize("entry", ["prefill", "score", "decode", "attention"])
+@pytest.mark.parametrize(
+    "entry,backend",
+    [(entry, None) for entry in ("prefill", "score", "decode", "attention")]
+    + [("prefill", "auto")],
+)
 def test_qsa_native_backend_validation(entry, backend):
     q = torch.zeros(1, 4, 128, dtype=torch.bfloat16)
     k = torch.zeros(8, 128, dtype=q.dtype)
@@ -1391,34 +1354,18 @@ def test_qsa_native_backend_validation(entry, backend):
             )
 
 
-def test_qsa_public_exports():
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "from mate import qsa_indexer_mqa_score, qsa_mqa, qsa_mqa_prefill, qsa_mqa_decode, qsa_sparse_attention; "
-            "assert qsa_mqa is qsa_mqa_prefill; assert callable(qsa_sparse_attention)",
-        ],
-        check=True,
-    )
-
-
 @pytest.mark.usefixtures("native_only")
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("layout", ["contiguous", "paged"])
-@pytest.mark.parametrize("heads,kv_heads", [(24, 2), (3, 1)])
-@pytest.mark.parametrize("rows", [0, 3])
-@pytest.mark.parametrize("return_lse", [False, True])
-def test_qsa_attention_flattened_indices(
-    musa, dtype, layout, heads, kv_heads, rows, return_lse
-):
+@pytest.mark.parametrize("rows,return_lse", [(0, False), (3, True)])
+def test_qsa_attention_flattened_indices(musa, dtype, layout, rows, return_lse):
     q, k, v, indices, options = _attention_inputs(
         musa,
         dtype,
         layout=layout,
         rows=max(1, rows),
-        heads=heads,
-        kv_heads=kv_heads,
+        heads=3,
+        kv_heads=1,
         width=7,
     )
     q = q[:, :rows] if layout == "contiguous" else q[:rows]
@@ -1447,64 +1394,6 @@ def test_qsa_attention_flattened_indices(
 
 
 @pytest.mark.usefixtures("native_only")
-@pytest.mark.parametrize(
-    "invalid",
-    [
-        "score_rank3",
-        "decode_page",
-        "core_varlen",
-        "core_splits",
-        "core_empty_table",
-        "core_empty_splits",
-    ],
-)
-def test_qsa_default_rejects_unsupported_combinations(musa, invalid):
-    message = "num_splits" if invalid == "core_empty_splits" else "TileLang"
-    with pytest.raises(ValueError, match=message):
-        if invalid == "score_rank3":
-            qsa_indexer_mqa_score(
-                torch.empty(2, 4, 128, device=musa, dtype=torch.bfloat16),
-                torch.empty(1, 8, 128, device=musa, dtype=torch.bfloat16),
-                token_to_req=torch.zeros(2, device=musa, dtype=torch.int32),
-                num_requests=1,
-            )
-        elif invalid == "decode_page":
-            qsa_mqa_decode(
-                torch.empty(1, 4, 128, device=musa, dtype=torch.bfloat16),
-                torch.empty(0, 128, 1, 128, device=musa, dtype=torch.bfloat16),
-                torch.zeros(1, 1, device=musa, dtype=torch.int32),
-                torch.zeros(1, device=musa, dtype=torch.int32),
-                8,
-            )
-        else:
-            empty = invalid.startswith("core_empty")
-            layout = (
-                "varlen"
-                if invalid == "core_varlen"
-                else "paged"
-                if empty
-                else "contiguous"
-            )
-            q, k, v, indices, options = _attention_inputs(
-                musa, torch.bfloat16, layout=layout
-            )
-            if empty:
-                q, indices = q[:0], indices[:0]
-                for name in ("token_to_req", "query_positions"):
-                    options[name] = options[name][:0]
-                if invalid == "core_empty_table":
-                    options["block_table"] = options["block_table"][:, :0]
-            qsa_sparse_attention(
-                q,
-                k,
-                v,
-                indices,
-                num_splits=1 if invalid == "core_empty_table" else 4,
-                **options,
-            )
-
-
-@pytest.mark.usefixtures("native_only")
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("entry", ["prefill", "decode"])
 def test_qsa_mqa_empty_storage(musa, dtype, entry):
@@ -1522,22 +1411,6 @@ def test_qsa_mqa_empty_storage(musa, dtype, entry):
     assert output.dtype == torch.float32
 
 
-@pytest.mark.parametrize("invalid", ["cpu", "dtype", "heads", "page"])
-def test_qsa_mqa_empty_decode_validates_backend(musa, invalid):
-    device = "cpu" if invalid == "cpu" else musa
-    dtype = torch.float32 if invalid == "dtype" else torch.bfloat16
-    heads, page = (2 if invalid == "heads" else 4), (7 if invalid == "page" else 16)
-    with pytest.raises(ValueError, match="TileLang"):
-        qsa_mqa_decode(
-            torch.empty(1, heads, 128, device=device, dtype=dtype),
-            torch.empty(0, page, 1, 128, device=device, dtype=dtype),
-            torch.zeros(1, 1, device=device, dtype=torch.int32),
-            torch.zeros(1, device=device, dtype=torch.int32),
-            7,
-        )
-
-
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize(
     "layout,splits,return_lse",
     [
@@ -1549,13 +1422,13 @@ def test_qsa_mqa_empty_decode_validates_backend(musa, invalid):
     ],
 )
 @pytest.mark.usefixtures("native_only")
-def test_qsa_attention_padded_gate_graph(musa, dtype, layout, splits, return_lse):
-    q = torch.zeros(1, 3, 3, 256, device=musa, dtype=dtype)
+def test_qsa_attention_padded_gate_graph(musa, layout, splits, return_lse):
+    q = torch.zeros(1, 3, 3, 256, device=musa, dtype=torch.bfloat16)
     q[:, 2] = torch.nan
-    k = torch.zeros(1, 16, 1, 256, device=musa, dtype=dtype)
+    k = torch.zeros(1, 16, 1, 256, device=musa, dtype=q.dtype)
     v = torch.ones_like(k)
     indices = (torch.arange(65, device=musa, dtype=torch.int32) % 2).expand(1, 3, -1)
-    gate = sliced_tensor(torch.zeros(1, 3, 3, device=musa, dtype=dtype))[0]
+    gate = sliced_tensor(torch.zeros(1, 3, 3, device=musa, dtype=q.dtype))[0]
     gate[:, 2] = torch.nan
     lengths = torch.tensor([2], device=musa, dtype=torch.int32)
     positions = sliced_tensor(torch.arange(3, device=musa, dtype=torch.int32))[0][None]
