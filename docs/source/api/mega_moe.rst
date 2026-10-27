@@ -40,14 +40,59 @@ metadata, arrival masks, and intermediate activations for the serial split
    ``transform_weights_for_mega_moe``.
 3. Launch the kernel with ``fp8_fp8_mega_moe``.
 
+Decode workloads of up to 128 tokens use the decode kernel. Larger token
+counts use the split prefill pipeline, which runs three stages. Prefill
+specializations are compiled per configuration; the token count is a runtime
+dimension.
+
+Activations
+-----------
+
+``activation="swiglu"`` is the default. ``activation="situ"`` is also
+supported and takes two additional positive, finite coefficients:
+
+- ``activation_beta`` — required for SiTU.
+- ``activation_linear_beta`` — optional SiTU linear coefficient.
+
+``activation_clamp`` applies to SwiGLU only and is rejected for SiTU. Pass the
+same ``activation`` value to ``get_symm_buffer_for_mega_moe`` and
+``fp8_fp8_mega_moe`` so the workspace layout matches the kernel.
+
+Prefill memory options
+----------------------
+
+``get_symm_buffer_for_mega_moe`` accepts two optional prefill memory-saving
+modes. Enable at most one at a time:
+
+- ``prefill_pool_capacity_ratio`` (default ``1.0``) scales the L1/L2 activation
+  pools; see the warning below before lowering it.
+- ``prefill_l1_ring`` (default ``False``) recycles the routed L1 activation pool
+  through an automatically sized ring while routing metadata stays at
+  worst-case size.
+
+.. warning::
+   A ``prefill_pool_capacity_ratio`` below ``1.0`` is an unsafe capacity hint.
+   If the actual sum of 256-row-aligned local expert counts exceeds the reduced
+   capacity, kernels may access outside the allocation. Keep the default
+   ``1.0`` unless you have verified the routing distribution.
+
+Configuring a pool ratio below ``1.0`` together with ``prefill_l1_ring=True``
+raises ``ValueError``.
+
+Token alignment
+---------------
+
+``get_token_alignment_for_mega_moe()`` returns ``256``. Round token counts up
+to this alignment before sizing caller-side buffers.
+
 Current Limits
 --------------
 
 - Intranode process groups only, with up to ``8`` ranks.
 - ``num_experts`` must be divisible by the process-group size.
-- ``activation="swiglu"`` only.
+- ``activation`` must be ``"swiglu"`` or ``"situ"``.
 - ``use_fp8_dispatch=True`` only.
-- ``hidden`` must be divisible by ``256``.
+- ``hidden`` must be divisible by ``128``.
 - ``intermediate_hidden`` must be divisible by ``128`` and no greater than
   ``8192``.
 - The symmetric-buffer token capacity is rounded up to a multiple of ``256``.
@@ -58,7 +103,7 @@ Current Limits
 API
 ---
 
-.. py:function:: mate.deep_gemm.get_symm_buffer_for_mega_moe(group, num_experts, num_max_tokens_per_rank, num_topk, hidden, intermediate_hidden, use_fp8_dispatch=True, activation="swiglu", prefill_pool_capacity_ratio=1.0, prefill_l1_ring=True)
+.. py:function:: mate.deep_gemm.get_symm_buffer_for_mega_moe(group, num_experts, num_max_tokens_per_rank, num_topk, hidden, intermediate_hidden, use_fp8_dispatch=True, activation="swiglu", prefill_pool_capacity_ratio=1.0, prefill_l1_ring=False)
 
    Allocate the shared runtime workspace used by Mega MoE execution.
 
@@ -68,10 +113,10 @@ API
    are an unsafe capacity hint: if the actual sum of per-expert padded rows
    exceeds the configured pool, device memory may be overwritten.
 
-   ``prefill_l1_ring`` is on by default and recycles the routed Prefill L1
-   activation pool through an automatically sized ring. Routing metadata stays
-   at the worst-case size and results are unchanged; pass ``False`` to fall back
-   to the worst-case L1 pool.
+   ``prefill_l1_ring`` recycles the routed Prefill L1 activation pool through
+   an automatically sized ring. Routing metadata stays at the worst-case size
+   and results are unchanged. It is off by default because it cannot be
+   combined with a ``prefill_pool_capacity_ratio`` below ``1.0``.
 
 .. py:function:: mate.deep_gemm.get_token_alignment_for_mega_moe()
 
@@ -82,7 +127,8 @@ API
    Transform grouped FP8 expert weights into the layout expected by the Mega
    MoE runtime.
 
-.. py:function:: mate.deep_gemm.fp8_fp8_mega_moe(y, l1_weights, l2_weights, sym_buffer, cumulative_local_expert_recv_stats=None, recipe=(1, 1, 32), activation="swiglu", activation_clamp=None, fast_math=True)
+.. py:function:: mate.deep_gemm.fp8_fp8_mega_moe(y, l1_weights, l2_weights, sym_buffer, cumulative_local_expert_recv_stats=None, recipe=(1, 1, 32), activation="swiglu", activation_clamp=None, fast_math=True, activation_beta=None, activation_linear_beta=None)
 
-   Run serial split-prefill Stage 1, Stage 2, and Stage 3 and write the result directly to
-   ``y``.
+   Run the FP8 Mega MoE expert compute path and write the result to ``y``.
+   Workloads of up to ``128`` tokens use the decode kernel; larger workloads
+   run serial split-prefill Stage 1, Stage 2, and Stage 3.
