@@ -336,28 +336,30 @@ ffi::Array<ffi::Any> {{ func_name }} (
   }
   // std::cout << "Fwd final sets num_splits=" << params.num_splits << std::endl;
 
-  // SplitKV Tensors
-  ffi::Tensor o_accum = ffi::Tensor::FromEnvAlloc(
-    TVMFFIEnvTensorAlloc,
-    tvm::ffi::Shape({
-        HasCuseqlensQ ? 1 : batch_size,
-        num_head,
-        params.num_splits,
-        HasCuseqlensQ ? total_q : seqlen_q,
-        headdim_v
-    }), DLDataType{kDLFloat, 32, 1}, q.device());
-  ffi::Tensor lse_accum = ffi::Tensor::FromEnvAlloc(
-    TVMFFIEnvTensorAlloc,
-    tvm::ffi::Shape({
-        HasCuseqlensQ ? 1 : batch_size,
-        num_head,
-        params.num_splits,
-        HasCuseqlensQ ? total_q : seqlen_q
-    }), DLDataType{kDLFloat, 32, 1}, q.device());
-  {% if has_max_logits %}
-  ffi::Tensor max_logits_accum = ffi::Tensor::FromEnvAlloc(
-    TVMFFIEnvTensorAlloc, lse_accum.shape(), DLDataType{kDLFloat, 32, 1}, q.device());
-  {% endif %}
+  if constexpr (IsSplit) {
+    // SplitKV Tensors
+    ffi::Tensor o_accum = ffi::Tensor::FromEnvAlloc(
+      TVMFFIEnvTensorAlloc,
+      tvm::ffi::Shape({
+          HasCuseqlensQ ? 1 : batch_size,
+          num_head,
+          params.num_splits,
+          HasCuseqlensQ ? total_q : seqlen_q,
+          headdim_v
+      }), DLDataType{kDLFloat, 32, 1}, q.device());
+    ffi::Tensor lse_accum = ffi::Tensor::FromEnvAlloc(
+      TVMFFIEnvTensorAlloc,
+      tvm::ffi::Shape({
+          HasCuseqlensQ ? 1 : batch_size,
+          num_head,
+          params.num_splits,
+          HasCuseqlensQ ? total_q : seqlen_q
+      }), DLDataType{kDLFloat, 32, 1}, q.device());
+    {% if has_max_logits %}
+    ffi::Tensor max_logits_accum = ffi::Tensor::FromEnvAlloc(
+      TVMFFIEnvTensorAlloc, lse_accum.shape(), DLDataType{kDLFloat, 32, 1}, q.device());
+    {% endif %}
+  }
 
   if (dry_run) {
     return ffi::Array<ffi::Any>{ffi::Array<ffi::Tensor>{o_accum, lse_accum{% if has_max_logits %}, max_logits_accum{% endif %}}, params.num_splits};
