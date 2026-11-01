@@ -68,6 +68,8 @@ MANDATORY_DROP_PATHS = (
     "3rdparty/asm_render",
     ".ci",
     ".ciConfig.yaml",
+    ".mthreads-ci.yml",
+    ".mthreads-ci-setup.yml",
     "scripts/ci_test_selector.py",
 )
 INTERNAL_AGENT_BLOCK_PATH = "AGENTS.md"
@@ -1026,6 +1028,8 @@ def export_public_repo(
                 "3rdparty/asm_render/",
                 ".ci/",
                 ".ciConfig.yaml",
+                ".mthreads-ci.yml",
+                ".mthreads-ci-setup.yml",
                 "scripts/ci_test_selector.py",
             ],
             "configured": config.drop_paths,
