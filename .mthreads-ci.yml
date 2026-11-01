@@ -1,0 +1,207 @@
+include:
+  - group: "sw"
+    project: "mthreads-ci-templates"
+    ref: "51dbf629147c2bc64b0937c671891b4c18f0395e"
+    files: ".base.yml"
+  - ".mthreads-ci-setup.yml"
+
+stages:
+  - "build"
+  - "test"
+
+variables:
+  MATE_CI_IMAGE: "sh-harbor.mthreads.com/qa/ubuntu-22-04-mudnn-test-image:v2"
+  SETUP_MUSA_CONDA_ENV: "mudnn_py310"
+  # MUBIN Factory
+  MATE_MUBIN_REPOSITORY_BASE_URL: "https://sh-repo.mthreads.com/repo/repository"
+  MATE_MUBIN_REPOSITORY: "sw-compute-mate-mubin-generic-local"
+
+# Shared dependency anchors; each job lists its dependencies below.
+.mate-dependencies:
+  - &mate-conda
+    url: "${MATE_CONDA_URL}"
+    alias: "mate-ci-packages/conda"
+  - &mate-toolkit
+    url: "${MATE_TOOLKIT_URL}"
+    alias: "mate-ci-packages/toolkit"
+  - &mate-mtcc
+    url: "${MATE_MTCC_URL}"
+    alias: "mate-ci-packages/mtcc"
+  - &mate-mudnn
+    url: "${MATE_MUDNN_URL}"
+    alias: "mate-ci-packages/mudnn"
+  - &mate-mccl
+    url: "${MATE_MCCL_URL}"
+    alias: "mate-ci-packages/mccl"
+  - &mate-mualg
+    url: "${MATE_MUALG_URL}"
+    alias: "mate-ci-packages/mualg"
+  - &mate-muthrust
+    url: "${MATE_MUTHRUST_URL}"
+    alias: "mate-ci-packages/muthrust"
+  - &mate-torch
+    url: "${MATE_TORCH_URL}"
+    alias: "mate-ci-packages/torch"
+  - &mate-torch-musa
+    url: "${MATE_TORCH_MUSA_URL}"
+    alias: "mate-ci-packages/torch-musa"
+  - &mate-tvm
+    url: "${MATE_TVM_URL}"
+    alias: "mate-ci-packages/tvm"
+  - &mate-tilelang
+    url: "${MATE_TILELANG_URL}"
+    alias: "mate-ci-packages/tilelang"
+  - &mate-triton
+    url: "${MATE_TRITON_URL}"
+    alias: "mate-ci-packages/triton"
+
+build.mate:
+  extends: ".k8s-base"
+  stage: "build"
+  timeout: "1h"
+  needsSourceCode:
+    shallow: false
+    submoduleShallow: false
+  execution:
+    nodeSelector:
+      mt: "buildserver"
+      mtswqa: "computebuild"
+  rules:
+    - if: '$EVENT_TYPE == "mr"'
+    - if: '$EVENT_TYPE == "push" && $gitlabSourceBranch == "master"'
+  dependencies:
+    - *mate-conda
+    - *mate-toolkit
+    - *mate-mudnn
+    - *mate-mccl
+    - *mate-mualg
+    - *mate-muthrust
+    - *mate-torch
+    - *mate-torch-musa
+    - *mate-tvm
+    - *mate-tilelang
+    - *mate-triton
+  withCredentials:
+    - type: git
+      id: sh-code
+  variables:
+    K8S_CLUSTER: "shfarm"
+    K8S_IMAGE: "${MATE_CI_IMAGE}"
+    K8S_CPU_REQUEST: "10"
+    K8S_CPU_LIMIT: "10"
+    K8S_MEMORY_REQUEST: "10Gi"
+    K8S_MEMORY_LIMIT: "10Gi"
+    MAX_JOBS: "16"
+  script:
+    - "rm -rf dist"
+    - "*.setup-musa"
+    - "python -m pip install pre-commit"
+    - "python -m pre_commit run --all-files --show-diff-on-failure"
+    - "python -m build --wheel --no-isolation"
+  artifacts:
+    - type: "oss"
+      paths: ["dist/*.whl"]
+      required: true
+
+test.mate-ph1:
+  extends: ".k8s-gpu-base"
+  stage: "test"
+  timeout: "12h"
+  needsSourceCode:
+    shallow: false
+    submoduleShallow: false
+  execution:
+    nodeSelector:
+      DDK_VERSION: "master-revert"
+  rules:
+    - if: '$EVENT_TYPE == "mr"'
+  needs: ["build.mate"]
+  dependencies:
+    - *mate-conda
+    - *mate-toolkit
+    - *mate-mtcc
+    - *mate-mudnn
+    - *mate-mccl
+    - *mate-mualg
+    - *mate-muthrust
+    - *mate-torch
+    - *mate-torch-musa
+    - *mate-tvm
+    - *mate-tilelang
+    - *mate-triton
+    - from: "build.mate"
+      paths: ["*.whl"]
+      alias: "mate-build"
+  variables:
+    K8S_CLUSTER: "cdfarm"
+    K8S_IMAGE: "${MATE_CI_IMAGE}"
+    K8S_CPU_REQUEST: "32"
+    K8S_CPU_LIMIT: "32"
+    K8S_MEMORY_REQUEST: "128Gi"
+    K8S_MEMORY_LIMIT: "128Gi"
+    K8S_STORAGE_REQUEST: "50Gi"
+    K8S_STORAGE_LIMIT: "50Gi"
+    GPU_NUM: "1"
+    MUSA_EXECUTION_TIMEOUT: "100"
+    TORCH_ALLOW_TF32_MUBLAS_OVERRIDE: "1"
+    MUSA_ENABLE_CPU_COREDUMP_ON_EXCEPTION: "1"
+    PYTEST_XDIST_AUTO_NUM_WORKERS: "32"
+    MATE_MUSA_ARCH_LIST: "3.1"
+    MATE_MTCC_URL: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/2026-09-21/mtcc-x86_64-linux-gnu-ubuntu.tar.gz"
+  script:
+    - "*.setup-musa"
+    - 'python -m pip install --no-deps --force-reinstall "$WORKSPACE"/mate-build/*.whl'
+    - "python tests/main.py run --target origin/release_0.2.8 --head HEAD --verbose"
+  after_script:
+    - "dmesg -T"
+
+test.mate-ph1-520:
+  extends: "test.mate-ph1"
+  needs: ["build.mate"]
+  dependencies:
+    - *mate-conda
+    - *mate-toolkit
+    - *mate-mudnn
+    - *mate-mccl
+    - *mate-mualg
+    - *mate-muthrust
+    - *mate-torch
+    - *mate-torch-musa
+    - *mate-tvm
+    - *mate-tilelang
+    - *mate-triton
+    - from: "build.mate"
+      paths: ["*.whl"]
+      alias: "mate-build"
+  variables:
+    MATE_TOOLKIT_URL: "${MATE_TOOLKIT_520_URL}"
+    MATE_MCCL_URL: "${MATE_MCCL_520_URL}"
+    MATE_MTCC_URL: ""
+
+test.mate-ph1-430:
+  extends: "test.mate-ph1"
+  needs: ["build.mate"]
+  dependencies:
+    - *mate-conda
+    - *mate-toolkit
+    - *mate-mtcc
+    - *mate-mudnn
+    - *mate-mccl
+    - *mate-mualg
+    - *mate-muthrust
+    - *mate-torch
+    - *mate-torch-musa
+    - *mate-tvm
+    - *mate-tilelang
+    - *mate-triton
+    - from: "build.mate"
+      paths: ["*.whl"]
+      alias: "mate-build"
+  variables:
+    MATE_MTCC_URL: "${MATE_MTCC_430_URL}"
+
+notification:
+  dingtalk:
+    enabled: true
+    webhook_url: "https://oapi.dingtalk.com/robot/send?access_token=6a2f80a9ae800b8d16f7ebbc6209ab308f686c44cd76622a0192fa33fd49d814"
+    "on": failure

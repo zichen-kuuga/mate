@@ -1,0 +1,111 @@
+# Download URLs referenced by the job dependencies in .mthreads-ci.yml.
+variables:
+  MATE_CONDA_URL: "https://sh-moss.mthreads.com/dependency/musa/miniforge/mudnn_py310.tar.gz"
+  MATE_TOOLKIT_URL: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/musa_toolkits_install_full.tar.gz"
+  MATE_TOOLKIT_520_URL: "https://sh-moss.mthreads.com/sw-release/musa/external/5.2.0/deb/musa_toolkits_5.2.0.tar.gz"
+  MATE_MTCC_URL: ""
+  MATE_MTCC_430_URL: "https://sh-moss.mthreads.com/sw-release/musa/external/4.3.8/others/mtcc-5.1.0.tar.gz"
+  MATE_MUDNN_URL: "https://sh-moss.mthreads.com/sw-daily/musa/master/2026-09-10/mudnn.PH1.tar.gz"
+  MATE_MCCL_URL: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/mccl.PH1.tar.gz"
+  MATE_MCCL_520_URL: "https://sh-moss.mthreads.com/sw-release/musa/external/5.2.0/deb/mccl.2.4.0.PH1.tar.gz"
+  MATE_MUALG_URL: "https://sh-moss.mthreads.com/dependency/musa/tools/muAlg.tar"
+  MATE_MUTHRUST_URL: "https://sh-moss.mthreads.com/dependency/musa/tools/muThrust.tar"
+  MATE_TORCH_URL: "https://sh-moss.mthreads.com/ai-daily/ai-product/torch_musa/2.9.1.post1-py310/ubuntu-s5000/20260709/torch-2.9.1.post1%2Bmusa5.2.0-cp310-cp310-linux_x86_64.whl"
+  MATE_TORCH_MUSA_URL: "https://sh-moss.mthreads.com/ai-daily/ai-product/torch_musa/2.9.1.post1-py310/ubuntu-s5000/20260709/torch_musa-2.9.1.post1%2Bmusa5.2.0-cp310-cp310-linux_x86_64.whl"
+  MATE_TVM_URL: "https://sh-moss.mthreads.com/sw-daily/musa/release_musa_4.3.0/2026-07-26/tvm.tar.gz"
+  MATE_TILELANG_URL: "https://sh-moss.mthreads.com/sw-daily/musa/release_musa_5.3.0/2026-10-15/tilelang_musa_0.1.12.tar.gz"
+  MATE_TRITON_URL: "https://sh-moss.mthreads.com/sw-release/musa/internal/stable/master/triton_py310.tar.gz"
+
+# Run in script so Conda activation and exports reach subsequent commands.
+.setup-musa:
+  - |
+      set -euo pipefail
+
+      # Read URLs in the job's shell so each job's version overrides apply.
+      setup_musa_package() {
+          local name=$1 filename=${2##*/}
+          local downloaded="${WORKSPACE:?}/mate-ci-packages/$name/$filename"
+          test -f "$downloaded"
+          PACKAGE_DIR="${WORKSPACE:?}/setup-musa/$name"
+          rm -rf -- "$PACKAGE_DIR"
+          mkdir -p -- "$PACKAGE_DIR"
+          # The HTTP downloader preserves %2B; pip wheel filenames require a literal +.
+          PACKAGE_FILE="$PACKAGE_DIR/${filename//%2B/+}"
+          ln -s -- "$downloaded" "$PACKAGE_FILE"
+      }
+  - |
+      setup_musa_package conda "${MATE_CONDA_URL:?}"
+      mkdir -p /home/user
+      tar -xf "$PACKAGE_FILE" -C /home/user
+      set +u
+      # shellcheck source=/dev/null
+      source /home/user/miniforge/etc/profile.d/conda.sh
+      conda activate "$SETUP_MUSA_CONDA_ENV"
+      set -u
+      python --version
+  - |
+      setup_musa_package toolkit "${MATE_TOOLKIT_URL:?}"
+      tar -xf "$PACKAGE_FILE" -C "$PACKAGE_DIR"
+      if [[ -f "$PACKAGE_DIR/musa_toolkits_install/install.sh" ]]; then
+          (cd "$PACKAGE_DIR/musa_toolkits_install" && bash ./install.sh)
+      else
+          shopt -s nullglob
+          installers=("$PACKAGE_DIR"/musa_toolkits_*/install.sh)
+          (( ${#installers[@]} == 1 ))
+          (cd "$(dirname "${installers[0]}")" && bash ./install.sh)
+      fi
+  - |
+      # Apply an optional compiler overlay after the toolkit installation.
+      if [[ -n "${MATE_MTCC_URL:-}" ]]; then
+          setup_musa_package mtcc "${MATE_MTCC_URL:?}"
+          tar -xf "$PACKAGE_FILE" -C "$PACKAGE_DIR"
+          (cd "$PACKAGE_DIR" && bash ./install.sh)
+      fi
+  - |
+      export PATH="/usr/local/musa/bin:${PATH:-}"
+      # GPU jobs use the userspace driver supplied by the node's GPU runtime.
+      export LD_LIBRARY_PATH="/usr/lib/x86_64-linux-gnu:/usr/local/musa/lib:${CONDA_PREFIX:?}/lib:/usr/local/musa/lib/stubs:${LD_LIBRARY_PATH:-}"
+  - |
+      setup_musa_package mudnn "${MATE_MUDNN_URL:?}"
+      tar -xf "$PACKAGE_FILE" -C "$PACKAGE_DIR"
+      (cd "$PACKAGE_DIR/mudnn" && bash ./install_mudnn.sh)
+  - |
+      setup_musa_package mccl "${MATE_MCCL_URL:?}"
+      tar -xf "$PACKAGE_FILE" -C "$PACKAGE_DIR"
+      (cd "$PACKAGE_DIR/mccl" && bash ./install.sh)
+  - |
+      setup_musa_package mualg "${MATE_MUALG_URL:?}"
+      tar -xf "$PACKAGE_FILE" -C "$PACKAGE_DIR"
+      dpkg -i "$PACKAGE_DIR/package/muAlg.deb"
+  - |
+      setup_musa_package muthrust "${MATE_MUTHRUST_URL:?}"
+      tar -xf "$PACKAGE_FILE" -C "$PACKAGE_DIR"
+      dpkg -i "$PACKAGE_DIR/package/muThrust.deb"
+  - |
+      python -m pip install \
+        build click einops jinja2 ninja 'numpy<2' 'packaging>=24' \
+        pytest pytest-repeat pytest-xdist requests safetensors 'setuptools>=77' wheel
+  - |
+      setup_musa_package torch "${MATE_TORCH_URL:?}"
+      python -m pip install --no-deps --force-reinstall "$PACKAGE_FILE"
+  - |
+      setup_musa_package torch-musa "${MATE_TORCH_MUSA_URL:?}"
+      python -m pip install --no-deps --force-reinstall "$PACKAGE_FILE"
+  - |
+      setup_musa_package tvm "${MATE_TVM_URL:?}"
+      tar -xf "$PACKAGE_FILE" -C "$PACKAGE_DIR"
+      mapfile -t wheels < <(find "$PACKAGE_DIR" -type f -name '*.whl' | sort)
+      (( ${#wheels[@]} > 0 ))
+      python -m pip install --no-deps --force-reinstall "${wheels[@]}"
+  - |
+      setup_musa_package tilelang "${MATE_TILELANG_URL:?}"
+      tar -xf "$PACKAGE_FILE" -C "$PACKAGE_DIR"
+      mapfile -t wheels < <(find "$PACKAGE_DIR" -type f -name '*.whl' | sort)
+      (( ${#wheels[@]} > 0 ))
+      python -m pip install --no-deps --force-reinstall "${wheels[@]}"
+  - |
+      setup_musa_package triton "${MATE_TRITON_URL:?}"
+      tar -xf "$PACKAGE_FILE" -C "$PACKAGE_DIR"
+      mapfile -t wheels < <(find "$PACKAGE_DIR" -type f -name '*.whl' | sort)
+      (( ${#wheels[@]} > 0 ))
+      python -m pip install --no-deps --force-reinstall "${wheels[@]}"

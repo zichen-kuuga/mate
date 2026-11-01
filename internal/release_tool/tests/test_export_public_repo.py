@@ -138,6 +138,10 @@ def test_mandatory_drops_remove_source_and_public_sentinels(
 ) -> None:
     source = export_case.source
     (source / ".ciConfig.yaml").write_text("private CI\n", encoding="utf-8")
+    (source / ".mthreads-ci.yml").write_text("private YAML CI\n", encoding="utf-8")
+    (source / ".mthreads-ci-setup.yml").write_text(
+        "private CI setup\n", encoding="utf-8"
+    )
     (source / ".ci").mkdir()
     (source / ".ci" / "test_sets.json").write_text(
         '{"private": true}\n', encoding="utf-8"
@@ -167,6 +171,8 @@ def test_mandatory_drops_remove_source_and_public_sentinels(
 
     public = export_case.public
     (public / ".ciConfig.yaml").write_text("stale private CI\n", encoding="utf-8")
+    (public / ".mthreads-ci.yml").write_text("stale YAML CI\n", encoding="utf-8")
+    (public / ".mthreads-ci-setup.yml").write_text("stale CI setup\n", encoding="utf-8")
     (public / ".ci").mkdir()
     (public / ".ci" / "stale.json").write_text('{"stale": true}\n', encoding="utf-8")
     (public / "scripts").mkdir()
@@ -194,6 +200,8 @@ def test_mandatory_drops_remove_source_and_public_sentinels(
     assert not (export_case.output / "3rdparty" / "asm_render").exists()
     assert not (export_case.output / ".ci").exists()
     assert not (export_case.output / ".ciConfig.yaml").exists()
+    assert not (export_case.output / ".mthreads-ci.yml").exists()
+    assert not (export_case.output / ".mthreads-ci-setup.yml").exists()
     assert not (export_case.output / "scripts/ci_test_selector.py").exists()
     tracked = set(_git(export_case.output, "ls-files").stdout.splitlines())
     assert not any(
@@ -205,12 +213,16 @@ def test_mandatory_drops_remove_source_and_public_sentinels(
     )
     assert not any(path == ".ci" or path.startswith(".ci/") for path in tracked)
     assert ".ciConfig.yaml" not in tracked
+    assert ".mthreads-ci.yml" not in tracked
+    assert ".mthreads-ci-setup.yml" not in tracked
     assert "scripts/ci_test_selector.py" not in tracked
     assert result["drop_policy"]["mandatory"] == [
         "internal/",
         "3rdparty/asm_render/",
         ".ci/",
         ".ciConfig.yaml",
+        ".mthreads-ci.yml",
+        ".mthreads-ci-setup.yml",
         "scripts/ci_test_selector.py",
     ]
     assert set(result["dropped_paths"]["mandatory"]) == {
@@ -218,6 +230,8 @@ def test_mandatory_drops_remove_source_and_public_sentinels(
         "3rdparty/asm_render",
         ".ci",
         ".ciConfig.yaml",
+        ".mthreads-ci.yml",
+        ".mthreads-ci-setup.yml",
         "scripts/ci_test_selector.py",
     }
     report = _report(export_case)
