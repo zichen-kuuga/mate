@@ -18,7 +18,7 @@ MATE implements the two compute stages for prepared inputs:
 
 Projection, RMSNorm, RoPE, cache updates, top-k selection and index expansion
 belong to the caller. Native execution supports MP31 (S5000) with
-TileLang-MUSA 0.1.12+musa.4; other architectures are rejected before
+TileLang-MUSA 0.1.12+musa.5; other architectures are rejected before
 compilation.
 
 MQA score

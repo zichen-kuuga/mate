@@ -311,7 +311,9 @@ MUBIN artifact availability
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 MATE uses external MUBIN artifacts for selected ``gemm``,
-``flash_attention``, ``flash_mla``, and ``sage_attention`` execution paths.
+``flash_attention``, ``flash_attention_bwd``, ``flash_mla``, and
+``sage_attention`` execution paths. ``flash_attention_bwd`` backs the
+standalone attention backward path.
 The public Python APIs remain in ``mate``, but those paths require one of the
 following artifact sources at runtime:
 
