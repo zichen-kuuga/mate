@@ -348,6 +348,8 @@ if common:
   if is_persistence:
     rst.append('14-14 : load_persistent_loop')
     rst.append('15-21 : load_tile_idx, load_batch_id, load_head_id, load_blk_id, load_tile_n, load_head_kv_id, load_head_group_id')
+    # Producer task decoding precedes rebuilding the K/V address scratch.
+    rst.append('i:0-0 : load_head_block_idx')
   # reg_m_idx_base = (tid_in_warp // 8 + warp_idx % 4 * 4)
   # reg_n_idx_base = (tid_in_warp % 8)
   rst.append('22-23 : reg_m_idx_base, reg_n_idx_base')
@@ -417,7 +419,7 @@ if producer:
     rst.append(f'75: atomic_ConstI1')
     rst.append(f'76-77: flag_id, flag_offset')
     rst.append(f'78-79: flag_ptr<0-1>')
-    rst.append(f'80-80: p_bar8_phase_id')
+    rst.append(f'80-80: p_bar8_9_phase_id')
 
   rst.append('90-91 : sts_key_b_row_idx0, sts_key_b_row_idx1')
 
@@ -556,25 +558,6 @@ def init_bn_mask(rst):
   else:
     rst.append(f'[Nws-D---]    INT.ADD bn_mask.s32, seqlen_kv.s32, n_idx_temp0.neg.s32')
   rst.append(f'[Nsw-D---]    CVT.RTE bn_mask.F32, bn_mask.S32, 1')
-
-def mov_rst_c_bn_mask_before_exp(rst):
-  if True:
-    # if >= bn_mask rst_c = -inf
-    for i in range(4): 
-      wait_fence = 'w' if i == 0 else '-'
-      rst.append(f'[N--{wait_fence}D---]    FOP.CMP.GE_GEZ p0, ConstF{i}, bn_mask')
-      rst.append(f'[N---D---] P0 FOP.MOV.BST1 rst_c_qk[{0+i}], ConstX{neginf_float}')
-      rst.append(f'[N---D---] P0 FOP.MOV.BST1 rst_c_qk[{8+i}], ConstX{neginf_float}')
-      rst.append(f'[N---D---] P0 FOP.MOV.BST1 rst_c_qk[{16+i}], ConstX{neginf_float}')
-      rst.append(f'[N---D---] P0 FOP.MOV.BST1 rst_c_qk[{24+i}], ConstX{neginf_float}')
-
-    for i in range(4): 
-      s_fence = 's' if i == 3 else '-'
-      rst.append(f'[N--{s_fence}D---]    FOP.CMP.GE_GEZ p0, ConstF{4+i}, bn_mask')
-      rst.append(f'[N---D---] P0 FOP.MOV.BST1 rst_c_qk[{4+i}], ConstX{neginf_float}')
-      rst.append(f'[N---D---] P0 FOP.MOV.BST1 rst_c_qk[{12+i}], ConstX{neginf_float}')
-      rst.append(f'[N---D---] P0 FOP.MOV.BST1 rst_c_qk[{20+i}], ConstX{neginf_float}')
-      rst.append(f'[N-{s_fence}-D---] P0 FOP.MOV.BST1 rst_c_qk[{28+i}], ConstX{neginf_float}')
 
 def mov_rst_c_bn_mask_after_exp(rst):
   pass
@@ -950,120 +933,90 @@ def output_dv_align_mainloop(rst):
 
 def output_dkdv_by_reg(rst):
   output_pack_elem = 1
-  need_cvt = dkdv_dtype_size <= 2
-  need_cvt2float = False
   dma_suffix = ''
-  dma_pack_suffix = dtype_suffix(dkdv_dtype_size * output_pack_elem)
-
   nid_offset_stride = 16 * output_pack_elem
   dma_offset_stride = nid_offset_stride // 2
   nid_offset_list = [(i * nid_offset_stride) % mma3_squad_n_block + (i * nid_offset_stride) // mma3_squad_n_block for i in range(mma3_reg_n_block)]
-  real_mma3_reg_n_block = mma3_reg_n_block // output_pack_elem
-
   fc = AutoNFence('sw')
 
-  # output_m = (squad_idx * mma3_squad_m_block + tid_in_warp / 8 + warp_id % 4 * 4)
   rst.append(f'[N{fc()}-D---]    INT.MADD output_m.s32, ConstI{mma3_squad_m_block}.s32, reg_m_idx_base.s32, squad_idx.s32')
-
-  rst.append(f'[N{fc()}-D---]    INT.ADD  remain_m.s32, seqlen_kv.s32, output_m.neg.s32')
+  if is_varlen:
+    rst.append(f'[N{fc()}-D---]    INT.ADD  remain_m.s32, actual_seqlen_k.s32, output_m.neg.s32')
+  else:
+    rst.append(f'[N{fc()}-D---]    INT.ADD  remain_m.s32, seqlen_kv.s32, output_m.neg.s32')
   rst.append(f'[N{fc()}-D---]    INT.ADD  remain_m.s32, remain_m.s32, tile_n.neg.s32')
   rst.append(f'[N{fc()}-D---]    BIT.LUT.AND output_n, ConstI7, tid_in_warp')
-  rst.append(f'[N{fc()}-D---]    INT.ADD  remain_n.s32, headdim_qk.s32, output_n.neg.s32')
-  # base
-  rst.append(f'[N{fc()}-D---]    INT.MADD output_dk_offset_base.s32, seq_stride_dk.s32, output_n.s32, output_m.s32')
-  rst.append(f'[N{fc()}-D---]    INT.MADD output_dv_offset_base.s32, seq_stride_dv.s32, output_n.s32, output_m.s32')
   rst.append(f'[N{fc()}-D---]    FOP.MOV.BST2 output_dk_ptr[0:1], dk_ptr[0:1]')
   rst.append(f'[N---D---]    FOP.MOV.BST2 output_dv_ptr[0:1], dv_ptr[0:1]')
-  rst.append(f'[N---D---]    FOP.MOV output_dk_temp, seq_stride_dk')
-  rst.append(f'[N{fc()}-D---]    FOP.MOV output_dv_temp, seq_stride_dv')
+  if is_varlen:
+    rst.append(f'[N{fc()}-D---]    INT.MADD output_dk_offset_base.s32, total_seqlen_stride_dk.s32, output_n.s32, output_m.s32')
+    rst.append(f'[N{fc()}-D---]    FOP.MOV output_dk_temp, total_seqlen_stride_dk')
+    rst.append(f'[N{fc()}-D---]    INT.MADD output_dk_i0_ptr.s64, head_stride_dk.s32, output_dk_offset_base.s32, head_kv_id.s32')
+    rst.append(f'[N{fc()}-D---]    INT.MADD output_dk_i0_ptr.s64, total_seqlen_stride_dk.s32, output_dk_i0_ptr.s64, tile_n.s32')
+    rst.append(f'[N{fc()}-D---]    INT.MADD output_dk_i0_ptr.s64, total_seqlen_stride_dk.s32, output_dk_i0_ptr.s64, cu_seqlens_k_reg[0].s32')
+  else:
+    rst.append(f'[N{fc()}-D---]    INT.MADD output_dk_offset_base.s32, seq_stride_dk.s32, output_n.s32, output_m.s32')
+    rst.append(f'[N{fc()}-D---]    FOP.MOV output_dk_temp, seq_stride_dk')
+    rst.append(f'[N{fc()}-D---]    INT.MADD output_dk_i0_ptr.s64, batch_stride_dk.s32, output_dk_offset_base.s32, batch_id.s32')
+    rst.append(f'[N{fc()}-D---]    INT.MADD output_dk_i0_ptr.s64, head_stride_dk.s32, output_dk_i0_ptr.s64, head_kv_id.s32')
+    rst.append(f'[N{fc()}-D---]    INT.MADD output_dk_i0_ptr.s64, seq_stride_dk.s32, output_dk_i0_ptr.s64, tile_n.s32')
   rst.append(f'[N{fc()}-D---]    INT.MUL output_dk_temp.s32, ConstI{16 * dkdv_dtype_size}.s32, output_dk_temp.s32')
-  rst.append(f'[N{fc()}-D---]    INT.MUL output_dv_temp.s32, ConstI{16 * dkdv_dtype_size}.s32, output_dv_temp.s32')
-
-  rst.append(f'[N{fc()}-D---]    INT.MADD output_dk_i0_ptr.s64, batch_stride_dk.s32, output_dk_offset_base.s32, batch_id.s32')
-  rst.append(f'[N{fc()}-D---]    INT.MADD output_dk_i0_ptr.s64, head_stride_dk.s32, output_dk_i0_ptr.s64, head_kv_id.s32')
-  rst.append(f'[N{fc()}-D---]    INT.MADD output_dk_i0_ptr.s64, seq_stride_dk.s32, output_dk_i0_ptr.s64, tile_n.s32')
   rst.append(f'[N{fc()}-D---]    INT.MADD output_dk_i0_ptr.s64, head_group_stride_dk.s32, output_dk_i0_ptr.s64, head_group_id.s32')
   s64_mul(rst, 'output_dk_i1_ptr', 'output_dk_i0_ptr', f'ConstI{dkdv_dtype_size}',['[Nws-D---]','[Nsw-D---]','[Nsw-D---]'], src1_64bit=False)
   rst.append(f'[N{fc()}-D---]    INT.ADD  output_dk_ptr.s64, output_dk_ptr.s64, output_dk_i1_ptr.s64')
-
-  rst.append(f'[N{fc()}-D---]    INT.MADD output_dv_i0_ptr.s64, batch_stride_dv.s32, output_dv_offset_base, batch_id.s32')
-  rst.append(f'[N{fc()}-D---]    INT.MADD output_dv_i0_ptr.s64, head_stride_dv.s32, output_dv_i0_ptr.s64, head_kv_id.s32')
-  rst.append(f'[N{fc()}-D---]    INT.MADD output_dv_i0_ptr.s64, seq_stride_dv.s32, output_dv_i0_ptr.s64, tile_n.s32')
+  if is_varlen:
+    rst.append(f'[N{fc()}-D---]    INT.MADD output_dv_offset_base.s32, total_seqlen_stride_dv.s32, output_n.s32, output_m.s32')
+    rst.append(f'[N{fc()}-D---]    FOP.MOV output_dv_temp, total_seqlen_stride_dv')
+    rst.append(f'[N{fc()}-D---]    INT.MADD output_dv_i0_ptr.s64, head_stride_dv.s32, output_dv_offset_base.s32, head_kv_id.s32')
+    rst.append(f'[N{fc()}-D---]    INT.MADD output_dv_i0_ptr.s64, total_seqlen_stride_dv.s32, output_dv_i0_ptr.s64, tile_n.s32')
+    rst.append(f'[N{fc()}-D---]    INT.MADD output_dv_i0_ptr.s64, total_seqlen_stride_dv.s32, output_dv_i0_ptr.s64, cu_seqlens_k_reg[0].s32')
+  else:
+    rst.append(f'[N{fc()}-D---]    INT.MADD output_dv_offset_base.s32, seq_stride_dv.s32, output_n.s32, output_m.s32')
+    rst.append(f'[N{fc()}-D---]    FOP.MOV output_dv_temp, seq_stride_dv')
+    rst.append(f'[N{fc()}-D---]    INT.MADD output_dv_i0_ptr.s64, batch_stride_dv.s32, output_dv_offset_base.s32, batch_id.s32')
+    rst.append(f'[N{fc()}-D---]    INT.MADD output_dv_i0_ptr.s64, head_stride_dv.s32, output_dv_i0_ptr.s64, head_kv_id.s32')
+    rst.append(f'[N{fc()}-D---]    INT.MADD output_dv_i0_ptr.s64, seq_stride_dv.s32, output_dv_i0_ptr.s64, tile_n.s32')
+  rst.append(f'[N{fc()}-D---]    INT.MUL output_dv_temp.s32, ConstI{16 * dkdv_dtype_size}.s32, output_dv_temp.s32')
   rst.append(f'[N{fc()}-D---]    INT.MADD output_dv_i0_ptr.s64, head_group_stride_dv.s32, output_dv_i0_ptr.s64, head_group_id.s32')
   s64_mul(rst, 'output_dv_i1_ptr', 'output_dv_i0_ptr', f'ConstI{dkdv_dtype_size}',['[Nws-D---]','[Nsw-D---]','[Nsw-D---]'], src1_64bit=False)
   rst.append(f'[N{fc()}-D---]    INT.ADD  output_dv_ptr.s64, output_dv_ptr.s64, output_dv_i1_ptr.s64')
-
-  rst.append(f'[N{fc()}-D---]    INT.BYP.TLE p0, remain_m.s32, ConstI{(mma3_reg_m_block-1) * 16}.s32')
-  rst.append(f'[N{fc()}-Dwww]    INT.BYP.TLE.OP p0, remain_n.s32, ConstI{nid_offset_list[-1] + dma_offset_stride}.s32')
-  rst.append(f'[Nww-D---]    CTRL.BR.ANYP0T STORE_MASK')
-  # rst.append(f'[Nww-D---]    CTRL.BR.ALWAYS STORE_MASK')
-
-  for mid in range(mma3_reg_m_block):
-    rst.append(f'[N-s-D---]    INT.MUL output_dk_offset[{mid}].s32, ConstI{mid}.s32,  output_dk_temp.s32')
-    for nid in range(mma3_reg_n_block):
-      wait_fence = 'ww' if mid == 0 and nid == 0 else '--'
-      fence = 's' if nid == mma3_reg_n_block-1 else '-'
-      reg_idx = mid * mma3_reg_n_block * 2 + nid * 2
-      if dkdv_dtype_size == 2:
-        rst.append(f'[N{wait_fence}-D---]    FOP.MOV rst_c_dk[{reg_idx}]{fma_suffix_lo}, rst_c_dk[{reg_idx}]')
-        rst.append(f'[N{fence}--D---]    FOP.MOV rst_c_dk[{reg_idx + 1}]{fma_suffix_lo}, rst_c_dk[{reg_idx + 1}]')
-    reg_idx = mid * mma3_reg_n_block * 2
-    rst.append(f'[Nww-Ds--]    LSU.ST.2D.L2 rst_c_dk[{reg_idx}]{dma_suffix}, output_dk_ptr, output_dk_offset{mid}, {dkdv_dtype_size}, 16, {8*dkdv_dtype_size}')
-
-  for mid in range(mma3_reg_m_block):
-    rst.append(f'[N-s-D---]    INT.MUL output_dv_offset[{mid}].s32, ConstI{mid}.s32, output_dv_temp.s32')
-    for nid in range(mma3_reg_n_block):
-      wait_fence = 'ww' if mid == 0 and nid == 0 else '--'
-      fence = 's' if nid == mma3_reg_n_block-1 else '-'
-      reg_idx = mid * mma3_reg_n_block * 2 + nid * 2
-      if dkdv_dtype_size == 2:
-        rst.append(f'[N{wait_fence}-D---]    FOP.MOV rst_c_dv[{reg_idx}]{fma_suffix_lo}, rst_c_dv[{reg_idx}]')
-        rst.append(f'[N{fence}--D---]    FOP.MOV rst_c_dv[{reg_idx + 1}]{fma_suffix_lo}, rst_c_dv[{reg_idx + 1}]')
-    reg_idx = mid * mma3_reg_n_block * 2
-    rst.append(f'[Nww-Ds--]    LSU.ST.2D.L2 rst_c_dv[{reg_idx}]{dma_suffix}, output_dv_ptr, output_dv_offset{mid}, {dkdv_dtype_size}, 16, {8*dkdv_dtype_size}')
-
-  if is_persistence:
-    rst.append(f'[NwwwD---]		CTRL.BR.ALWAYS C_BLOCK_END')
-  else:
-    code_end(rst)
-
-
-  rst.append(f'STORE_MASK:')
   reg_sorted = []
   for nid in range(mma3_reg_n_block):
     reg_id = nid * 2
     reg_sorted.append((reg_id, nid_offset_list[nid]))
-    reg_sorted.append((reg_id+1, nid_offset_list[nid]+dma_offset_stride))
-  reg_sorted = sorted(reg_sorted, key=lambda x:x[1])
-  if False:
-    fc2 = AutoNFence('sw')
-    for mid in range(mma3_reg_m_block):
-      rst.append(f'[N-s-D---]    INT.BYP.TG p0, remain_m.s32, ConstI{mid*16}.s32')
-      for regid, offset in reg_sorted:
-        reg_idx = mid * mma3_reg_n_block * 2 + regid
-        fma_wait_cvt = 'w' if need_cvt2float and regid == reg_sorted[0][0]  else '-'
-        if dkdv_dtype_size == 2:
-          rst.append(f'[N{fc2()}{fma_wait_cvt}D---]    FOP.MUL rst_c_dk[{reg_idx}]{fma_suffix_lo}, ConstF1, rst_c_dk[{reg_idx}]')
-          rst.append(f'[N{fc2()}-D---]    INT.BYP.TG.AP p0, remain_n.s32, ConstI{offset}.s32')
-          stride_str = f'{dkdv_dtype_size*offset}.FST' if offset != 0 else f'_'
-          rst.append(f'[N{fc2()}-D---] P0 LSU.ST.2D.L2 rst_c_dk[{reg_idx}]{dma_suffix}, output_dk_ptr, _, {dkdv_dtype_size}, 1, {stride_str}')
-          rst.append(f'[N{fc2()}{fma_wait_cvt}D---]    FOP.MUL rst_c_dv[{reg_idx}]{fma_suffix_lo}, ConstF1, rst_c_dv[{reg_idx}]')
-          rst.append(f'[N{fc2()}-D---]    INT.BYP.TG.AP p0, remain_n.s32, ConstI{offset}.s32')
-          rst.append(f'[N{fc2()}-D---] P0 LSU.ST.2D.L2 rst_c_dv[{reg_idx}]{dma_suffix}, output_dv_ptr, _, {dkdv_dtype_size}, 1, {stride_str}')
-        else:
-          assert dkdv_dtype_size == 4
-          stride_str = f'{dkdv_dtype_size*offset}.FST' if offset != 0 else f'_'
-          rst.append(f'[N{fc2()}-D---]    INT.BYP.TG.AP p0, remain_n.s32, ConstI{offset}.s32')
-          rst.append(f'[N{fc2()}-D---] P0 LSU.ST.2D.L2 rst_c_dk[{reg_idx}], output_dk_ptr, _, {dkdv_dtype_size}, 1, {stride_str}')
-          rst.append(f'[N{fc2()}-D---]    INT.BYP.TG.AP p0, remain_n.s32, ConstI{offset}.s32')
-          rst.append(f'[N{fc2()}-D---] P0 LSU.ST.2D.L2 rst_c_dv[{reg_idx}]{dma_suffix}, output_dv_ptr, _, {dkdv_dtype_size}, 1, {stride_str}')
-      rst.append(f'[Nsw-D---]		INT.ADD output_dk_ptr.s64, output_dk_ptr.s64, output_dk_temp.s32')
-      rst.append(f'[Nws-D---]		INT.ADD output_dv_ptr.s64, output_dv_ptr.s64, output_dv_temp.s32')
-
+    reg_sorted.append((reg_id + 1, nid_offset_list[nid] + dma_offset_stride))
+  reg_sorted = sorted(reg_sorted, key=lambda x: x[1])
+  fc2 = AutoNFence('sw')
+  for mid in range(mma3_reg_m_block):
+    for regid, offset in reg_sorted:
+      reg_idx = mid * mma3_reg_n_block * 2 + regid
+      stride_str = f'{dkdv_dtype_size * offset}.FST' if offset != 0 else '_'
+      # Empty-tile entry has P0=false; each store needs a fresh row predicate.
+      rst.append(f'[N{fc2()}-D---]    INT.BYP.TG p0, remain_m.s32, ConstI{mid * 16}.s32')
+      rst.append(f'[N{fc2()}-D---]    INT.BYP.TG.AP p0, headdim_qk.s32, ConstI{offset}.s32')
+      rst.append(f'[N{fc2()}-D---] P0 LSU.ST.2D.L2 rst_c_dk[{reg_idx}]{dma_suffix}, output_dk_ptr, _, {dkdv_dtype_size}, 1, {stride_str}')
+      rst.append(f'[N{fc2()}-D---]    INT.BYP.TG p0, remain_m.s32, ConstI{mid * 16}.s32')
+      rst.append(f'[N{fc2()}-D---]    INT.BYP.TG.AP p0, headdim_v.s32, ConstI{offset}.s32')
+      rst.append(f'[N{fc2()}-D---] P0 LSU.ST.2D.L2 rst_c_dv[{reg_idx}]{dma_suffix}, output_dv_ptr, _, {dkdv_dtype_size}, 1, {stride_str}')
+    rst.append(f'[Nsw-D---]    INT.ADD output_dk_ptr.s64, output_dk_ptr.s64, output_dk_temp.s32')
+    rst.append(f'[Nws-D---]    INT.ADD output_dv_ptr.s64, output_dv_ptr.s64, output_dv_temp.s32')
   if is_persistence:
+    # Complete masked stores before the next tile reuses their source registers.
+    rst.append(f'[NwwwD--s]    LSU.BARRIER.CONTEXT')
+    rst.append(f'[N---D--w]    CTRL.NOP')
     rst.append(f'[NwwwD---]		CTRL.BR.ALWAYS C_BLOCK_END')
   else:
     code_end(rst)
+
+
+def zero_dkdv_empty_tile(rst):
+  nreg = mma3_reg_m_block * mma3_reg_n_block * 2
+  for reg_base in ('rst_c_dk', 'rst_c_dv'):
+    for base in range(0, nreg, 4):
+      fence = 's' if base + 4 >= nreg else '-'
+      rst.append(f'[N{fence}--D---]    FOP.MOV.BST4 {reg_base}[{base}:{base + 3}], ConstF0')
+    rst.append(f'[Nw--D---]    CTRL.NOP')
+  output_dkdv_by_reg(rst)
 
 
 
@@ -1372,9 +1325,9 @@ def producer_main_loop(rst, loop_name=None):
 
     #rst.append(f'[N---D---]   ASYNC.SYNC')
     rst.append(f'[N---D---]    ASYNC.ARRIVE phase_id, 8')
-    rst.append(f'[Nsw-D---]    FOP.MOV s_p_bar246_phase_id, p_bar8_phase_id')
-    rst.append(f'[Nws-D---]    ASYNC.WAIT 8, s_p_bar246_phase_id')
-    rst.append(f'[Nsw-D---]    BIT.LUT.XOR p_bar8_phase_id, ConstI1, p_bar8_phase_id')
+    rst.append(f'[Nsw-D---]    FOP.MOV s_p_bar246_phase_id, p_bar8_9_phase_id')
+    rst.append(f'[Nw--D---]    ASYNC.WAIT 8, s_p_bar246_phase_id')
+    # rst.append(f'[Nsw-D---]    BIT.LUT.XOR p_bar8_9_phase_id, ConstI1, p_bar8_9_phase_id')
 
   if is_deterministic:
     pass
@@ -1420,10 +1373,10 @@ def producer_main_loop(rst, loop_name=None):
     rst.append(f'[N---D---]		CTRL.MUTEX.RELEASE.PERMPE 1')
 
     #rst.append(f'[N---D---]   ASYNC.SYNC')
-    rst.append(f'[Nw--D---]    ASYNC.ARRIVE phase_id, 8')
-    rst.append(f'[Nsw-D---]    FOP.MOV s_p_bar246_phase_id, p_bar8_phase_id')
-    rst.append(f'[Nws-D---]    ASYNC.WAIT 8, s_p_bar246_phase_id')
-    rst.append(f'[Nsw-D---]    BIT.LUT.XOR p_bar8_phase_id, ConstI1, p_bar8_phase_id')
+    rst.append(f'[Nw--D---]    ASYNC.ARRIVE phase_id, 9')
+    rst.append(f'[Nsw-D---]    FOP.MOV s_p_bar246_phase_id, p_bar8_9_phase_id')
+    rst.append(f'[Nws-D---]    ASYNC.WAIT 9, s_p_bar246_phase_id')
+    rst.append(f'[Nsw-D---]    BIT.LUT.XOR p_bar8_9_phase_id, ConstI1, p_bar8_9_phase_id')
 
     rst.append(f'[Nws-D---]   INT.BYP.TE p0, threadIdx_x.s32, ConstI256.s32')
     rst.append(f'[Nsw-D---]   INT.ADD flag_ptr[0:1].S64, flag_ptr[0:1].S64, flag_offset.s32')
@@ -1492,7 +1445,6 @@ def consumer_main_loop(rst, zero_c=False, loop_name=None):
     add_mask(rst)
   
   rst.append(f'[N-wsD---]    FOP.MUL.BST4 lse_i_reg[0:3], lse_reg[0:3], nr_log2e')
-
   if mask_size > 0:
     rst.append(f'[N---D---]    FOP.CMP.TE_TZ p0, lse_reg[0], ConstX{neginf_float}')
     rst.append(f'[N---D---]    FOP.MOVC lse_i_reg[0], lse_i_reg[0], ConstF0, p0')
@@ -1514,12 +1466,6 @@ def consumer_main_loop(rst, zero_c=False, loop_name=None):
   rst.append(f'[N---D---]    FOP.FMA.BST4 rst_c_qk[20:23], rln2_scale, rst_c_qk[20:23], lse_i_reg[2].neg')
   rst.append(f'[N---D---]    FOP.FMA.BST4 rst_c_qk[24:27], rln2_scale, rst_c_qk[24:27], lse_i_reg[3].neg')
   rst.append(f'[N--sD---]    FOP.FMA.BST4 rst_c_qk[28:31], rln2_scale, rst_c_qk[28:31], lse_i_reg[3].neg')
-
-  if False:
-    rst.append(f'[NswwD---]    INT.BYP.TE p0, last_bidx.s32, blkn_id.s32')
-    rst.append(f'[Nww-D---]    CTRL.BR.ALLP0F PRE_BN_MASK_END')
-    mov_rst_c_bn_mask_before_exp(rst)
-    rst.append(f'PRE_BN_MASK_END:')
 
   # An unaligned lower-right diagonal can intersect three 64-row blocks.
   if with_causal:
@@ -1607,8 +1553,9 @@ def consumer_main_loop(rst, zero_c=False, loop_name=None):
   if enable_output_dkdv:
     rst.append(f'[Nws-D---]    INT.BYP.TG p0, remain_loop.s32, ConstI1.s32')
     rst.append(f'[Nww-D---]    CTRL.BR.ALLP0T BB0_NO_STORE_DV')
-    # Inline the final dV store to avoid a device subroutine relocation.
-    output_dv_align_mainloop(rst)
+    if True:
+      # Inline the final dV store; published objects need no device linking.
+      output_dv_align_mainloop(rst)
     rst.append(f'BB0_NO_STORE_DV:')
 
   if True:
@@ -1641,6 +1588,72 @@ def consumer_main_loop(rst, zero_c=False, loop_name=None):
 
 
 
+def producer_advance_persistence_tile(rst, skip_label):
+  p_loop_fc = AutoNFence('sw')
+  if with_causal:
+    rst.append(f'[N{p_loop_fc()}-D---]    FOP.MOV load_tile_idx, tile_idx')
+    rst.append(f'[N{p_loop_fc()}-D---]		FOP.MOV double_block_num_, double_block_num')
+    for inst in uint32_divmod('temp1', 'temp0', 'load_tile_idx', 'double_block_num_', p_loop_fc, 'temp_div0', 'temp_div1', 'internal_u64', True, arch=MuArch.PH1, asm_mode=AsmMode.musaasm):
+      rst.append(inst)
+    rst.append(f'[N{p_loop_fc()}-D---]		INT.ADD temp0.s32, double_block_num_sub1.s32, temp0.neg.s32')
+    rst.append(f'[N{p_loop_fc()}-D---]		INT.ADD load_persistent_loop.s32, persistent_loop.s32, ConstI1.s32')
+    rst.append(f'[N{p_loop_fc()}-D---]		BIT.ROT.LSR temp1, ConstI1, load_persistent_loop')
+    rst.append(f'[N{p_loop_fc()}-D---]		INT.MUL temp1.s32, double_block_num.s32, temp1.s32')
+    rst.append(f'[N{p_loop_fc()}-D---]		INT.ADD load_tile_idx.s32, temp0.s32, temp1.s32')
+  else:
+    rst.append(f'[Ns--D---]    INT.ADD load_tile_idx.s32, tile_idx.s32, block_num.s32')
+
+  rst.append(f'[NwswD---]    INT.BYP.TL p0, load_tile_idx.s32, tile_num.s32')
+  rst.append(f'[Nww-D---]    CTRL.BR.ALLP0F {skip_label}')
+  rst.append(f'[Nww-D---]    FOP.MOV.BST2 sglobal_key_ptr[0:1], input_key_ptr[0:1]')
+  rst.append(f'[N-s-D---]    FOP.MOV.BST2 sglobal_v_ptr[0:1], input_v_ptr[0:1]')
+
+  for inst in fast_divmod('load_batch_id', 'load_head_block_idx', 'load_tile_idx', 'seqkv_mul_heads_div', 'seqkv_mul_heads_mul', 'seqkv_mul_heads_sft', p_loop_fc, arch=MuArch.PH1, asm_mode=AsmMode.musaasm, divisor_no_one=False):
+    rst.append(inst)
+  for inst in fast_divmod('load_head_id', 'load_blk_id', 'load_head_block_idx', 'seqkv_div', 'seqkv_mul', 'seqkv_sft', p_loop_fc, arch=MuArch.PH1, asm_mode=AsmMode.musaasm, divisor_no_one=False):
+    rst.append(inst)
+
+  rst.append(f'[Nsw-D---]    INT.MUL load_tile_n.s32, ConstI{nr_n_block}.s32, load_blk_id.s32')
+  rst.append(f'[Nws-D---]    INT.BYP.TE p0, head_group_ori.s32, ConstI1.s32')
+  rst.append(f'[Nsw-D---] !P0 INT.MUL temp_div.u64, head_group_mul.u32, load_head_id.u32')
+  rst.append(f'[Nws-D---] !P0 BIT.ROT.LSR load_head_kv_id, head_group_sft, temp_div[1]')
+  rst.append(f'[Nsw-D---]    INT.BYP.PRB load_head_kv_id.s32, load_head_id.s32, load_head_kv_id.s32.BYP0, p0')
+  rst.append(f'[Nws-D---]    INT.MADD load_head_group_id.s32, head_group_ori.neg.s32, load_head_id.s32, load_head_kv_id.s32')
+
+  rst.append(f'[Nws-D---]    INT.MUL temp_kv_ptr.s64, batch_stride_k.s32, load_batch_id.s32')
+  rst.append(f'[Nsw-D---]    INT.MADD temp_kv_ptr.s64, head_stride_k.s32, temp_kv_ptr.s64, load_head_kv_id.s32')
+  rst.append(f'[Nws-D---]    INT.MADD temp_kv_ptr.s64, seq_stride_k.s32, temp_kv_ptr.s64, load_tile_n.s32')
+  s64_mul(rst, 'iglobal_kv_ptr', 'temp_kv_ptr', f'ConstI{input_dtype_size}', ['[Nsw-D---]','[Nws-D---]','[Nsw-D---]'], src1_64bit=False)
+  rst.append(f'[Nsw-D---]    INT.ADD sglobal_key_ptr.s64, sglobal_key_ptr[0:1].s64, iglobal_kv_ptr.s64')
+
+  rst.append(f'[Nws-D---]    INT.MUL temp_kv_ptr.s64, batch_stride_v.s32, load_batch_id.s32')
+  rst.append(f'[Nsw-D---]    INT.MADD temp_kv_ptr.s64, head_stride_v.s32, temp_kv_ptr.s64, load_head_kv_id.s32')
+  rst.append(f'[Nws-D---]    INT.MADD temp_kv_ptr.s64, seq_stride_v.s32, temp_kv_ptr.s64, load_tile_n.s32')
+  s64_mul(rst, 'iglobal_kv_ptr', 'temp_kv_ptr', f'ConstI{input_dtype_size}', ['[Nsw-D---]','[Nws-D---]','[Nsw-D---]'], src1_64bit=False)
+  rst.append(f'[Nsw-D---]    INT.ADD sglobal_v_ptr.s64, sglobal_v_ptr[0:1].s64, iglobal_kv_ptr.s64')
+  rst.append(f'{skip_label}:')
+
+
+def producer_reload_kv_after_empty(rst):
+  # Empty tasks skip the main loop, including its next-task KV prefetch.
+  # Previous non-empty QK/dP readers completed at bar 2/4 before that task
+  # advanced; empty tasks have no readers. Drain old loads before reusing LM.
+  rst.append(f'[NwwwDwww]    CTRL.NOP')
+  rst.append(f'[N-s-D---]    INT.BYP.TL p0, load_tile_idx.s32, tile_num.s32')
+  # The helper falls directly into P_BLOCK_END; share its label because
+  # the release assembler does not accept consecutive labels.
+  rst.append(f'[Nww-D---]    CTRL.BR.ALLP0F P_BLOCK_END')
+  for name, dfence in (('key', 's--'), ('v', '-s-')):
+    for half in range(2):
+      for part in range(2):
+        for row in range(2):
+          dst = half * 4 + part * 2 + row
+          src = half * 2 + row
+          stride = '16' if part == 0 else f'{nr_k_block * input_dtype_size}.FST'
+          rst.append(f'[N---D{dfence}]    LSU.LDLMS.2D LM[sts_{name}_offset{dst}], sglobal_{name}_ptr[0:1], ldg_{name}_offset{src}, 16, 1, {stride}, _, input_{name}_ptr[0] <.128B>')
+  rst.append(f'[N---Dww-]    CTRL.NOP')
+
+
 def producer_block(rst, block_name=None):
   rst.append(f'{block_name}:')
   if False:
@@ -1656,7 +1669,7 @@ def producer_block(rst, block_name=None):
   rst.append(f'[N---D---]    FOP.MOV p_bar4_phase_id, ConstI0')
   rst.append(f'[N---D---]    FOP.MOV p_bar6_phase_id, ConstI0')
   if is_deterministic:
-    rst.append(f'[N---D---]    FOP.MOV p_bar8_phase_id, ConstI0')
+    rst.append(f'[N---D---]    FOP.MOV p_bar8_9_phase_id, ConstI0')
   rst.append(f'[Ns--D---]    FOP.MOV p_loop_bar_id, ConstI1')
   if True:
     cal_ldg_kv_sts_kv(rst)
@@ -1729,7 +1742,10 @@ def producer_block(rst, block_name=None):
 
   if is_varlen:
     rst.append(f'[NwswD---]    INT.BYP.TL p0, tile_n.s32, actual_seqlen_k.s32')
-    rst.append(f'[NwwwD---]    CTRL.BR.ALLP0F P_BLOCK_END')
+    if is_persistence:
+      rst.append(f'[NwwwD---]    CTRL.BR.ALLP0F P_BLOCK_EMPTY')
+    else:
+      rst.append(f'[NwwwD---]    CTRL.BR.ALLP0F P_BLOCK_END')
     rst.append(f'[Nsw-D---]    INT.ADD last_bidx.s32, actual_seqlen_k.s32, ConstI1.neg.s32')
     rst.append(f'[Nws-D---]    BIT.ROT.LSR last_bidx, ConstI{lg2_nr_n_block}, last_bidx')
   else:
@@ -1758,7 +1774,10 @@ def producer_block(rst, block_name=None):
     if is_deterministic:
       rst.append(f'[Nsw-D---]    INT.MADD flag_offset.s32, ConstI{size_of_int}.s32, flag_offset.s32, causal_sn.s32')
     rst.append(f'[NwswD---]    INT.BYP.TG p0, remain_loop.s32, ConstI0.s32')
-    rst.append(f'[NwwwD---]    CTRL.BR.ALLP0F P_BLOCK_END')
+    if is_persistence:
+      rst.append(f'[NwwwD---]    CTRL.BR.ALLP0F P_BLOCK_EMPTY')
+    else:
+      rst.append(f'[NwwwD---]    CTRL.BR.ALLP0F P_BLOCK_END')
   
   rst.append(f'[Nws-D---]    INT.ADD total_loop.s32, ConstI{0}.s32, remain_loop.s32')   
   rst.append(f'[Nww-D---]    FOP.MOV sts_q_a_row_idx, ConstI{lm_load_buffer0_base}')
@@ -1913,58 +1932,8 @@ def producer_block(rst, block_name=None):
     else:
       rst.append(f'[Nws-D---]    INT.ADD tile_q_do_b_row_idxs[{q_do_b_row_k_idx}].s32, tile_q_do_b_row_idxs[{q_do_b_row_k_idx}].s32, causal_bm.s32')
 
-  if True:
-    p_loop_fc=AutoNFence('sw')
-    if is_persistence:
-      if with_causal:
-        rst.append(f'[N{p_loop_fc()}-D---]    FOP.MOV load_tile_idx, tile_idx')
-        rst.append(f'[N{p_loop_fc()}-D---]    FOP.MOV load_persistent_loop, persistent_loop')
-        # Keep the candidate iteration explicit; lower-right causal has no
-        # empty in-range KV tasks for positive SQ and SK.
-        rst.append(f'[N{p_loop_fc()}-D---]		FOP.MOV double_block_num_, double_block_num')
-        for inst in uint32_divmod('temp1', 'temp0', 'load_tile_idx', 'double_block_num_', p_loop_fc, 'temp_div0', 'temp_div1', 'internal_u64', True, arch=MuArch.PH1, asm_mode=AsmMode.musaasm):
-            rst.append(inst)
-        rst.append(f'[N{p_loop_fc()}-D---]		INT.ADD temp0.s32, double_block_num_sub1.s32, temp0.neg.s32')
-        rst.append(f'[N{p_loop_fc()}-D---]		INT.ADD load_persistent_loop.s32, load_persistent_loop.s32, ConstI1.s32')
-        rst.append(f'[N{p_loop_fc()}-D---]		BIT.ROT.LSR temp1, ConstI1, load_persistent_loop')
-        rst.append(f'[N{p_loop_fc()}-D---]		INT.MUL temp1.s32, double_block_num.s32, temp1.s32')
-        rst.append(f'[N{p_loop_fc()}-D---]		INT.ADD load_tile_idx.s32, temp0.s32, temp1.s32')
-      else:
-        rst.append(f'[Ns--D---]    INT.ADD load_tile_idx.s32, tile_idx.s32, block_num.s32')
-
-      rst.append(f'[NwswD---]    INT.BYP.TL p0, load_tile_idx.s32, tile_num.s32')
-      rst.append(f'[Nww-D---]    CTRL.BR.ALLP0F BB_NO_LOAD_NEXT_KV_OFFSET')
-      rst.append(f'[Nww-D---]    FOP.MOV.BST2 sglobal_key_ptr[0:1], input_key_ptr[0:1]')
-      rst.append(f'[N-s-D---]    FOP.MOV.BST2 sglobal_v_ptr[0:1], input_v_ptr[0:1]')
-
-      # seqkv_mul_heads_mul  != 1
-      for inst in fast_divmod('load_batch_id', 'I0', 'load_tile_idx', 'seqkv_mul_heads_div', 'seqkv_mul_heads_mul', 'seqkv_mul_heads_sft', p_loop_fc, arch=MuArch.PH1, asm_mode=AsmMode.musaasm, divisor_no_one=False):
-        rst.append(inst)
-      # seqkv_mul  != 1
-      for inst in fast_divmod('load_head_id', 'load_blk_id', 'I0', 'seqkv_div', 'seqkv_mul', 'seqkv_sft', p_loop_fc, arch=MuArch.PH1,  asm_mode=AsmMode.musaasm, divisor_no_one=False):
-        rst.append(inst)
-      
-      rst.append(f'[Nsw-D---]    INT.MUL load_tile_n.s32, ConstI{nr_n_block}.s32, load_blk_id.s32')
-      # Lower-right causal has work for every in-range KV tile when SQ > 0.
-      # Do not apply the former upper-left test load_tile_n >= seqlen_q.
-      rst.append(f'[Nws-D---]    INT.BYP.TE p0, head_group_ori.s32, ConstI1.s32')
-      rst.append(f'[Nsw-D---] !P0 INT.MUL temp_div.u64, head_group_mul.u32, load_head_id.u32')
-      rst.append(f'[Nws-D---] !P0 BIT.ROT.LSR load_head_kv_id, head_group_sft, temp_div[1]')
-      rst.append(f'[Nsw-D---]    INT.BYP.PRB load_head_kv_id.s32, load_head_id.s32, load_head_kv_id.s32.BYP0, p0')
-      rst.append(f'[Nws-D---]    INT.MADD load_head_group_id.s32, head_group_ori.neg.s32, load_head_id.s32, load_head_kv_id.s32')
-
-      rst.append(f'[Nws-D---]    INT.MUL temp_kv_ptr.s64, batch_stride_k.s32, load_batch_id.s32')
-      rst.append(f'[Nsw-D---]    INT.MADD temp_kv_ptr.s64, head_stride_k.s32, temp_kv_ptr.s64, load_head_kv_id.s32')
-      rst.append(f'[Nws-D---]    INT.MADD temp_kv_ptr.s64, seq_stride_k.s32, temp_kv_ptr.s64, load_tile_n.s32')
-      s64_mul(rst, 'iglobal_kv_ptr', 'temp_kv_ptr', f'ConstI{input_dtype_size}', ['[Nsw-D---]','[Nws-D---]','[Nsw-D---]'], src1_64bit=False)
-      rst.append(f'[Nsw-D---]    INT.ADD sglobal_key_ptr.s64, sglobal_key_ptr[0:1].s64, iglobal_kv_ptr.s64')
-
-      rst.append(f'[Nws-D---]    INT.MUL temp_kv_ptr.s64, batch_stride_v.s32, load_batch_id.s32')
-      rst.append(f'[Nsw-D---]    INT.MADD temp_kv_ptr.s64, head_stride_v.s32, temp_kv_ptr.s64, load_head_kv_id.s32')
-      rst.append(f'[Nws-D---]    INT.MADD temp_kv_ptr.s64, seq_stride_v.s32, temp_kv_ptr.s64, load_tile_n.s32')
-      s64_mul(rst, 'iglobal_kv_ptr', 'temp_kv_ptr', f'ConstI{input_dtype_size}', ['[Nsw-D---]','[Nws-D---]','[Nsw-D---]'], src1_64bit=False)
-      rst.append(f'[Nsw-D---]    INT.ADD sglobal_v_ptr.s64, sglobal_v_ptr[0:1].s64, iglobal_kv_ptr.s64')
-      rst.append(f'BB_NO_LOAD_NEXT_KV_OFFSET:')
+  if is_persistence:
+    producer_advance_persistence_tile(rst, 'BB_NO_LOAD_NEXT_KV_OFFSET')
 
 
   rst.append(f'[N---Dw-w]    CTRL.NOP')
@@ -2018,9 +1987,19 @@ def producer_block(rst, block_name=None):
       rst.append(f'[N---D---]    LSU.ATOM_32.ADD_F _, rst_c_dq[29], output_dq_3_ptr, output_dq_offset5 <.L2>')
       rst.append(f'[N---D---]    LSU.ATOM_32.ADD_F _, rst_c_dq[30], output_dq_3_ptr, output_dq_offset6 <.L2>')
       rst.append(f'[N---D-o-]    LSU.ATOM_32.ADD_F _, rst_c_dq[31], output_dq_3_ptr, output_dq_offset7 <.L2>')
+  if is_persistence:
+    rst.append(f'[NwwwD---]		CTRL.BR.ALWAYS P_BLOCK_END')
+    rst.append('P_BLOCK_EMPTY:')
+    producer_advance_persistence_tile(rst, 'BB_NO_LOAD_NEXT_EMPTY_KV_OFFSET')
+    producer_reload_kv_after_empty(rst)
   rst.append('P_BLOCK_END:')
 
   if is_persistence:
+    # Complete every dQ atomic source read before the next task clears its
+    # registers, including stores without an individual completion fence.
+    rst.append(f'[NwwwDwww]    CTRL.NOP')
+    rst.append(f'[N---D--s]    LSU.BARRIER.CONTEXT')
+    rst.append(f'[N---D--w]    CTRL.NOP')
     rst.append(f'[Nww-D---]    FOP.MOV tile_idx, load_tile_idx')
     rst.append(f'[N---D---]    FOP.MOV batch_id, load_batch_id')
     rst.append(f'[N---D---]    FOP.MOV head_id, load_head_id')
@@ -2110,7 +2089,7 @@ def consumer_block(rst, block_name=None):
 
   rst.append(f'[Nsw-D---]    BIT.ROT.LSR remain_loop, ConstI{lg2_nr_m_block}, remain_loop')
   rst.append(f'[Nws-D---]    INT.MUL tile_n.s32, ConstI{nr_n_block}.s32, blkn_id.s32')
-  # Persistent tasks must refresh the KV origin before deriving the tail mask.
+  # Derive the mask from this task's K tile, after persistence advances it.
   init_bn_mask(rst)
 
   if is_varlen:
@@ -2141,7 +2120,7 @@ def consumer_block(rst, block_name=None):
     rst.append(f'[Nsw-D---]    INT.ADD remain_loop.s32, remain_loop.s32, causal_sn.neg.s32')
     rst.append(f'[Nws-D---]    INT.MUL causal_bm.s32, ConstI{nr_m_block}.s32, causal_sn.s32')
     rst.append(f'[NwswD---]    INT.BYP.TG p0, remain_loop.s32, ConstI0.s32')
-    rst.append(f'[NwwwD---]    CTRL.BR.ALLP0F C_BLOCK_END')
+    rst.append(f'[NwwwD---]    CTRL.BR.ALLP0F {"C_ZERO_EMPTY" if with_causal else "C_BLOCK_END"}')
   
   rst.append(f'[Nws-D---]    INT.ADD total_loop.s32, ConstI{0}.s32, remain_loop.s32')
 
@@ -2214,7 +2193,7 @@ def consumer_block(rst, block_name=None):
 
 
   rst.append(f'[NwswD---]    INT.BYP.TG p0, remain_loop.s32, ConstI0.s32')
-  rst.append(f'[NwwwD---]    CTRL.BR.ALLP0F C_BLOCK_END')
+  rst.append(f'[NwwwD---]    CTRL.BR.ALLP0F {"C_ZERO_EMPTY" if with_causal else "C_BLOCK_END"}')
 
   # MAIN LOOP
   consumer_main_loop(rst, loop_name='C_MAIN_LOOP')
@@ -2224,8 +2203,16 @@ def consumer_block(rst, block_name=None):
     pass
     rst.append('C_STORE_DK:')
     output_dk_align_by_reg(rst)
+  if with_causal:
+    rst.append('C_ZERO_EMPTY:')
+    zero_dkdv_empty_tile(rst)
   rst.append('C_BLOCK_END:')
   if is_persistence:
+    # Both aligned and masked output paths must release their LSU sources
+    # before the next task reuses dK/dV registers.
+    rst.append(f'[NwwwDwww]    CTRL.NOP')
+    rst.append(f'[N---D--s]    LSU.BARRIER.CONTEXT')
+    rst.append(f'[N---D--w]    CTRL.NOP')
     pass
     persistence_helper(rst, prefix="persistence_func")
     rst.append(f'[NwwwD---]		CTRL.BR.ANYP0T C_BLOCK_PERSISTENCE')
@@ -2310,6 +2297,7 @@ if True:
   rst.append(f'[N---D---] P0 ASYNC.INIT_ARRIVAL 6, {nr_consumer_warp}, 0')
   if is_deterministic:
     rst.append(f'[N---D---] P0 ASYNC.INIT_ARRIVAL 8, {nr_consumer_warp}, 0')
+    rst.append(f'[N---D---] P0 ASYNC.INIT_ARRIVAL 9, {nr_consumer_warp}, 0')
   rst.append(f'[Nsw-D---] P0 ASYNC.INIT_ARRIVAL 7, {nr_consumer_warp}, 0')
   rst.append(f'[Nws-D---]    ASYNC.SYNC')
   rst.append(f'[N---D---]    BIT.ROT.LSR role_idx, ConstI8, threadIdx_x')
@@ -2328,9 +2316,6 @@ if True:
     rst.append(f'[N---D---]    INT.ADD actual_seqlen_q.s32, cu_seqlens_q_reg[1].s32, cu_seqlens_q_reg[0].neg.s32')
     rst.append(f'[N---D---]    INT.ADD actual_seqlen_k.s32, cu_seqlens_k_reg[1].s32, cu_seqlens_k_reg[0].neg.s32')
   
-  if is_persistence and with_causal and not is_varlen:
-    # An empty initial task does not imply that this CTA has no later work.
-    rst.append('DENSE_INITIAL_TASK:')
   if True:
     if is_persistence:
     #   rst.append('PERSISTENCE_LOOP:')
@@ -2376,11 +2361,7 @@ if True:
       rst.append(f'[Nws-D---]    INT.BYP.PRB causal_sn.s32, remain_loop.s32, causal_sn.s32.BYP0, p0')
       rst.append(f'[Nsw-D---]    INT.ADD remain_loop.s32, remain_loop.s32, causal_sn.neg.s32')
       rst.append(f'[Nws-D---]    INT.MUL causal_bm.s32, ConstI{nr_m_block}.s32, causal_sn.s32')
-      rst.append(f'[NwswD---]    INT.BYP.TG p0, remain_loop.s32, ConstI0.s32')
-      if is_persistence and not is_varlen:
-        rst.append(f'[NwwwD---]    CTRL.BR.ALLP0F DENSE_INITIAL_SKIP')
-      else:
-        rst.append(f'[NwwwD---]    CTRL.BR.ALLP0F GLOBAL_END')
+      # Empty tiles still need role-specific zero stores and persistence advance.
 
     rst.append(f'[Nws-D---]    INT.ADD total_loop.s32, ConstI{0}.s32, remain_loop.s32')
   
@@ -2391,10 +2372,6 @@ if True:
 
   producer_block(rst, "P_BLOCK")
 
-  if is_persistence and with_causal and not is_varlen:
-    rst.append('DENSE_INITIAL_SKIP:')
-    persistence_helper(rst)
-    rst.append(f'[NwwwD---]    CTRL.BR.ANYP0T DENSE_INITIAL_TASK')
   rst.append('GLOBAL_END:')
 
   code_end(rst)

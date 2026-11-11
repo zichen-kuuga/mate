@@ -36,6 +36,9 @@ if True:
   with_softmax=init_val('with_softmax', False)
   has_max_logits=init_val('has_max_logits', False)
   rowsum_src_16bit = True
+  # Keep the exp result in FP32 for the LSE row-sum, and stage a separate FP16
+  # copy for the P@V input. Registers 112-127 hold that FP16 copy.
+  use_fp32_add_for_lse = init_val('use_fp32_add_for_lse', True)
   if is_persistence:
     assert(not is_varlen),  'enable is_varlen must close is_persistence'
   assert not (is_varlen and mask_size > 0), 'varlen does not support input mask'
@@ -297,6 +300,12 @@ if True:
   rst.append('63-63 : sl_out_temp0')
   rst.append('65-68 : sl_out_idx<0-3>')
 
+  if is_varlen:
+    # Final V-tail cleanup precedes output setup; reuse its offset/LSE scratch.
+    rst.append('54-55 : v_tail_row, v_tail_smem_offset')
+    rst.append('57-60 : v_tail_tile_start, v_tail_valid_rows, v_tail_smem_base, v_tail_causal_start')
+    rst.append('65-68 : v_tail_zero<0-3>')
+
   rst.append('85-86 : sts_key_base_offset, ldg_key_base_offset')
   # reg_m_idx_base = (tid_in_warp // 8 + warp_idx % 4 * 4)
   # reg_n_idx_base = (tid_in_warp % 8)
@@ -308,7 +317,8 @@ if True:
 
   rst.append('103-106 : tce_q_desc_temp0, tce_key_desc_temp0, tce_p_desc_temp, tce_v_desc_temp')
   rst.append('107-111 : bar_1_phase_id, bar_2_phase_id, bar_3_phase_id, bar_4_phase_id, tce_v_desc_last')
-  #rst.append('112-127 : rst_p_arr<0-15>')  # rst_p_arr store the result of exp, 32 half
+  if use_fp32_add_for_lse:
+    rst.append('112-127 : rst_p_arr<0-15>')  # FP16 stage of exp result for P@V
   rst.append('144-175 : rst_c_softmax<0-31>')
   if mask_size > 0:
     rst.append('144-175 : mask_arr<0-31>')   # 32 half mask, only need 16 temp
@@ -632,6 +642,57 @@ def output_by_reg_v2(rst):
     rst.append(f'[N{fc2()}-D---]		INT.ADD o_ptr.s64, o_ptr.s64, output_temp.s32')
   rst.append(f'[NwwwD---]		CTRL.BR.ALWAYS GLOBAL_END')
 
+def varlen_zero_last_v_tile(rst):
+  if not is_varlen:
+    return
+  # SW-91714: clear only the final tile's invalid rows after bar 2 completes.
+  # Whole 256-byte rows are invariant under the row-local V swizzle.
+  lg2_nr_n_block = int(math.log2(nr_n_block))
+  rst.append(f'[NswwD---]    INT.ADD v_tail_tile_start.s32, actual_seqlen_k.s32, ConstI1.neg.s32')
+  rst.append(f'[Nws-D---]    BIT.ROT.LSR v_tail_tile_start, ConstI{lg2_nr_n_block}, v_tail_tile_start')
+  rst.append(f'[Nsw-D---]    BIT.ROT.LSL v_tail_tile_start, ConstI{lg2_nr_n_block}, v_tail_tile_start')
+  if with_causal:
+    # MATE uses lower-right causal alignment: shift the causal boundary by
+    # actual_seqlen_k - actual_seqlen_q before selecting the V tail tile.
+    rst.append(f'[Nws-D---]    INT.ADD v_tail_causal_start.s32, tile_m.s32, actual_seqlen_k.s32')
+    rst.append(f'[Nsw-D---]    INT.ADD v_tail_causal_start.s32, actual_seqlen_q.neg.s32, v_tail_causal_start.s32')
+    rst.append(f'[Nws-D---]    INT.ADD v_tail_causal_start.s32, ConstI{nr_m_block - nr_n_block}.s32, v_tail_causal_start.s32')
+    # Match the main loop's ceil-to-64-tile rule before selecting the V tail.
+    rst.append(f'[Nsw-D---]    INT.ADD v_tail_causal_start.s32, ConstI{nr_n_block - 1}.s32, v_tail_causal_start.s32')
+    rst.append(f'[Nws-D---]    BIT.ROT.LSR v_tail_causal_start, ConstI{lg2_nr_n_block}, v_tail_causal_start')
+    rst.append(f'[Nsw-D---]    BIT.ROT.LSL v_tail_causal_start, ConstI{lg2_nr_n_block}, v_tail_causal_start')
+    rst.append(f'[Nws-D---]    INT.BYP.TL p0, v_tail_causal_start.s32, v_tail_tile_start.s32')
+    rst.append(f'[Nws-D---] P0 FOP.MOV v_tail_tile_start, v_tail_causal_start')
+    wait_start = '[Nsw-D---]'
+    wait_valid = '[Nws-D---]'
+  else:
+    wait_start = '[Nws-D---]'
+    wait_valid = '[Nsw-D---]'
+  rst.append(f'{wait_start}    INT.ADD v_tail_valid_rows.s32, actual_seqlen_k.s32, v_tail_tile_start.neg.s32')
+  rst.append(f'{wait_valid}    INT.BYP.TGE p0, v_tail_valid_rows.s32, ConstI{nr_n_block}.s32')
+  rst.append(f'[Nww-D---]    CTRL.BR.ALLP0T VARLEN_V_TAIL_DONE')
+  rst.append(f'[Ns--D---]    FOP.MOV v_tail_smem_base, sts_v_idx_last')
+  rst.append(f'[Nws-D---]    INT.BYP.TE p0, v_tail_tile_start.s32, ConstI0.s32')
+  rst.append(f'[Nsw-D---] P0 FOP.MOV v_tail_smem_base, sts_v_idx')
+  rst.append(f'[Nws-D---]    BIT.ROT.LSL v_tail_smem_offset, ConstI4, threadIdx_x')
+  rst.append(f'[Nsw-D---]    INT.ADD v_tail_smem_offset.s32, v_tail_smem_offset.s32, v_tail_smem_base.s32')
+  rst.append(f'[Nws-D---]    BIT.ROT.LSR v_tail_row, ConstI4, threadIdx_x')
+  rst.append(f'[N--sD---]    FOP.MOV.BST4 v_tail_zero[0:3], ConstI0')
+  for pass_idx in range(nr_n_block // (thread_per_block // 16)):
+    rst.append(f'[NswwD---]    INT.BYP.TGE p0, v_tail_row.s32, v_tail_valid_rows.s32')
+    rst.append(f'[Nw-sD---] P0 LMA.WR.BST1 v_tail_zero[0], LM[v_tail_smem_offset*1 + {pass_idx * thread_per_block * 16}].B128, 16')
+    rst.append(f'[N-s-D---]    INT.ADD v_tail_row.s32, v_tail_row.s32, ConstI{thread_per_block // 16}.s32')
+  # All CTA warps cooperate: each thread clears one 16-byte chunk per pass.
+  # Every PV squad reads V rows written by other squads. Wait this warp
+  # LMA writes, then rendezvous all warps before PV; the earlier TME
+  # barrier only covers the load, not these later LMA writes.
+  # Full final tiles branch past both the stores and this rendezvous.
+  # MP31 LMA has one SF field. N2 releases after the LMS operation completes;
+  # the next pass waits N2 before overwriting P0, and SYNC waits the last pass.
+  rst.append(f'[NwwwD---]    ASYNC.SYNC')
+  rst.append(f'[NwwwD---]    CTRL.NOP')
+  rst.append('VARLEN_V_TAIL_DONE:')
+
 
 def init_empty_k(rst):
   for reg_idx in range(0, 64, 4):
@@ -752,7 +813,10 @@ def softmax_reduce_sum(rst):
     fence = 'w' if mid == 0 else '-'
     reg_idx = mid * reg_n_block * 2
     # avoid read conflict
-    rst.append(f'[N--{fence}D---]    FOP.ADD.BST4 sum_temp[0:3], rst_c_softmax[{reg_idx}:{reg_idx+1}]{fma_suffix_lo}, rst_c_softmax[{reg_idx+2}:{reg_idx+3}]{fma_suffix_lo}')
+    if use_fp32_add_for_lse:
+      rst.append(f'[N--{fence}D---]    FOP.ADD.BST4 sum_temp[0:3], rst_c_softmax[{reg_idx}:{reg_idx+3}], rst_c_softmax[{reg_idx+4}:{reg_idx+7}]')
+    else:
+      rst.append(f'[N--{fence}D---]    FOP.ADD.BST4 sum_temp[0:3], rst_c_softmax[{reg_idx}:{reg_idx+1}]{fma_suffix_lo}, rst_c_softmax[{reg_idx+2}:{reg_idx+3}]{fma_suffix_lo}')
     rst.append(f'[N---D---]    FOP.ADD sum_temp{0}, sum_temp{0}, sum_temp{1}')
     rst.append(f'[N---D---]    FOP.ADD sum_temp{2}, sum_temp{2}, sum_temp{3}')
     rst.append(f'[N---D---]    FOP.ADD sum_m{mid}, sum_temp{0}, sum_temp{2}')
@@ -824,10 +888,16 @@ def softmax_main_block(rst, b_m = 0, e_m = reg_m_block, main_loop = False):
     # FIXME(wuke): alpha_m少了个-1次方
     # rst_c_softmax[4:8][8:1]
     # rst_acc[4:16][16:1]
-    rst.append(f'[N--{exp_wait_fence}D---]    AF32.EXP2.BST4 rst_c_softmax[{reg_idx}]{fma_suffix_lo}, rst_c_softmax[{reg_idx}]')
+    if use_fp32_add_for_lse:
+      rst.append(f'[N--{exp_wait_fence}D---]    AF32.EXP2.BST4 rst_c_softmax[{reg_idx}], rst_c_softmax[{reg_idx}]')
+    else:
+      rst.append(f'[N--{exp_wait_fence}D---]    AF32.EXP2.BST4 rst_c_softmax[{reg_idx}]{fma_suffix_lo}, rst_c_softmax[{reg_idx}]')
     rst.append(f'[N---D---]    FOP.MUL.BST4 rst_acc[{reg_acc_idx}:{reg_acc_idx+3}], rst_acc[{reg_acc_idx}:{reg_acc_idx+3}], alpha_m{mid}')
     rst.append(f'[N---D---]    FOP.MUL.BST4 rst_acc[{reg_acc_idx+4}:{reg_acc_idx+7}], rst_acc[{reg_acc_idx+4}:{reg_acc_idx+7}], alpha_m{mid}')
-    rst.append(f'[N--sD---]    AF32.EXP2.BST4 rst_c_softmax[{reg_idx+2}]{fma_suffix_lo}, rst_c_softmax[{reg_idx+4}]')
+    if use_fp32_add_for_lse:
+      rst.append(f'[N--sD---]    AF32.EXP2.BST4 rst_c_softmax[{reg_idx+4}], rst_c_softmax[{reg_idx+4}]')
+    else:
+      rst.append(f'[N--sD---]    AF32.EXP2.BST4 rst_c_softmax[{reg_idx+2}]{fma_suffix_lo}, rst_c_softmax[{reg_idx+4}]')
     rst.append(f'[N---D---]    FOP.MUL.BST4 rst_acc[{reg_acc_idx+8}:{reg_acc_idx+11}], rst_acc[{reg_acc_idx+8}:{reg_acc_idx+11}], alpha_m{mid}')
     rst.append(f'[N-{fop_set_fence}-D---]    FOP.MUL.BST4 rst_acc[{reg_acc_idx+12}:{reg_acc_idx+15}], rst_acc[{reg_acc_idx+12}:{reg_acc_idx+15}], alpha_m{mid}')
 
@@ -842,12 +912,23 @@ def softmax_main_block(rst, b_m = 0, e_m = reg_m_block, main_loop = False):
       rst.append(f'[N--wD--s]    LSU.LD.2D mask_arr[20:{20+mask_size*2-1}], ldg_mask_ptr[0:1], ldg_mask_offset1, {mask_size * 8}, 1, _, _, input_mask_ptr[0]')
       rst.append(f'[N---D--s]    LSU.LD.2D mask_arr[28:{28+mask_size*2-1}], ldg_mask_ptr[0:1], ldg_mask_offset2, {mask_size * 8}, 1, _, _, input_mask_ptr[0]')
 
+  if use_fp32_add_for_lse:
+    # Convert the retained FP32 exp result to the FP16 P that P@V consumes.
+    for mid in range(b_m, e_m):
+      w_fence = 'w' if mid == b_m else '-'
+      s_fence = 's' if mid == e_m - 1 else '-'
+      reg_idx = mid * reg_n_block * 2
+      reg_half_idx = mid * reg_n_block
+      rst.append(f'[N--{w_fence}D---]    FOP.MUL.BST4 rst_p_arr[{reg_half_idx}:{reg_half_idx+1}]{fma_suffix_lo}, rst_c_softmax[{reg_idx}:{reg_idx+3}], ConstF1')
+      rst.append(f'[N--{s_fence}D---]    FOP.MUL.BST4 rst_p_arr[{reg_half_idx+2}:{reg_half_idx+3}]{fma_suffix_lo}, rst_c_softmax[{reg_idx+4}:{reg_idx+7}], ConstF1')
+
   for mid in range(b_m, e_m):
     # LMA.WR P for TCE PV, 256*64/512=32 half, write 8 half a time, mid=0 [0:3], mid=1 [4:7], mid=2 [8:11], mid=3 [12:15]
     sts_p_idx = mid
-    reg_idx_sts = mid * reg_n_block * 2
+    reg_idx_sts = mid * reg_n_block if use_fp32_add_for_lse else mid * reg_n_block * 2
+    p_reg = 'rst_p_arr' if use_fp32_add_for_lse else 'rst_c_softmax'
     wait_fence = 'w' if mid == b_m else '-'
-    rst.append(f'[N--{wait_fence}D--s]    LMA.WR.BST1 rst_c_softmax[{reg_idx_sts}], LM[sts_p_offset{sts_p_idx}*1 + {lm_qk_base}].B128, {8*input_dtype_size}')
+    rst.append(f'[N--{wait_fence}D--s]    LMA.WR.BST1 {p_reg}[{reg_idx_sts}], LM[sts_p_offset{sts_p_idx}*1 + {lm_qk_base}].B128, {8*input_dtype_size}')
     # rst.append(f'[Nsw-D---]		ASYNC.SYNC')
 
 def main_loop(rst, zero_c=False, loop_name=None):
@@ -994,9 +1075,9 @@ def main_loop(rst, zero_c=False, loop_name=None):
 
   if with_causal:
     if is_causal_lower_right:
-      rst.append(f'[Nsw-D---]    INT.BYP.TG p0, remain_loop.s32, ConstI{nr_num_tile_on_diagonal+1}.s32')
+      rst.append(f'[NswwD---]    INT.BYP.TG p0, remain_loop.s32, ConstI{nr_num_tile_on_diagonal+1}.s32')
     else:
-      rst.append(f'[Nsw-D---]    INT.BYP.TG p0, remain_loop.s32, ConstI{nr_num_tile_on_diagonal}.s32')
+      rst.append(f'[NswwD---]    INT.BYP.TG p0, remain_loop.s32, ConstI{nr_num_tile_on_diagonal}.s32')
     rst.append(f'[Nww-D---]    CTRL.BR.ALLP0T BB0_no_mov_c_softmax_causal_mask')
     # rst.append(f'[Nww-D---]    CTRL.BR pc_temp, mov_c_softmax_causal_mask@musarel32@dword')
     mov_rst_c_causal_mask(rst)
@@ -1494,6 +1575,8 @@ if True:
 
   # WAIT TCE SYNC FENCE
   rst.append(f'[N---D--w]    CTRL.NOP')
+  # protect bar 1 reuse
+  rst.append(f'[N-w-D---]    ASYNC.SYNC')
   rst.append(f'[N-wwD---]    FOP.MOV tce_key_desc, tce_key_desc_temp0')
   rst.append(f'[N---D---]    FOP.MOV tce_p_desc, tce_p_desc_temp')
   rst.append(f'[N-s-D---]    FOP.MOV tce_v_desc, tce_v_desc_temp')
@@ -1567,6 +1650,10 @@ if True:
   rst.append(f'[Nws-D---]    ASYNC.WAIT 2, phase_id') # wait TME.LD last V
   rst.append(f'[N-s-D---]    BIT.LUT.XOR bar_2_phase_id, ConstI1, bar_2_phase_id')
 
+  # In packed varlen the TME descriptor extent is total_seqlen_k.  Clear rows
+  # from the following sequence that the final tile fetched into shared memory.
+  varlen_zero_last_v_tile(rst)
+
   # TCE last Out
   rst.append(f'[N-s-D---]    FOP.MOV zero_init_sl, zero_init_temp')
   rst.append(f'[N-w-DSs-]    TCE.SQMMA.M{squad_m_block}N{squad_hdim_block}K{nr_k_block} rst_acc{reg_acc_layout}.{compute_suffix}, tce_p_desc.x0y0.{input_suffix}.{suffix_tce_p}, tce_v_desc.x0y0.{input_suffix}.{suffix_tce_v}, {tce_acc_reg}, zero_init_sl')
@@ -1608,6 +1695,9 @@ if True:
       rst.append(f'[Nsw-D---] P0 INT.ADD tile_q_idxs[{q_k_idx}].s32, ConstI{nr_k_block * 2}.s32, tile_q_idxs[{q_k_idx}].s32')
       # TODO: debug
       rst.append(f'[N-wsD---]    ASYNC.SYNC')
+      rst.append(f'[Nws-D---]    INT.BYP.TL p0, load_tile_idx.s32, tile_num.s32')
+      rst.append(f'[Nww-D---]    CTRL.BR.ALLP0F BB0_NO_NEXT_TILE_LOAD')
+
       rst.append(f'[Nws-D---]    INT.BYP.TLE p0, warp_idx.s32, ConstI2.s32')
       rst.append(f'[Nsw-D---] P0 ASYNC.ADD_TRANS 1, tile_size_q')
       rst.append(f'[Nws-D---] P0 TME.LD.{tme_load_dim} sts_q_idx, q_desc_addr[0], tile_q_idxs[0], tile_q_dims[0], 1, <{tme_preload}.{tme_load_sg_q}_{tme_load_ss_q}_{tme_load_sl_q}>')
@@ -1629,6 +1719,7 @@ if True:
       rst.append(f'[Nww-Ds--]    LSU.LDLMS.2D LM[sts_key_offset0], sglobal_key_ptr[0:1], ldg_key_offset0, 16, 1, 16, _, input_key_ptr[0] <.128B>')
       rst.append(f'[N---Ds--]    LSU.LDLMS.2D LM[sts_key_offset1], sglobal_key_ptr[0:1], ldg_key_offset0, 16, 1, {nr_k_block * io_dtype.bits//8}.FST, _, input_key_ptr[0] <.128B>')
       rst.append(f'[N-s-Ds--]    LSU.LDLMS.2D LM[sts_key_offset2], sglobal_key_ptr[0:1], ldg_key_offset0, 16, 1, {2 * nr_k_block * io_dtype.bits//8}.FST, _, input_key_ptr[0] <.128B>')
+      rst.append(f'BB0_NO_NEXT_TILE_LOAD:')
   if with_softmax:
     if rowsum_src_16bit:
       softmax_reduce_sum(rst)
