@@ -32,7 +32,14 @@ if True:
   mask_size=init_val('mask_size', 0)
   with_softmax=init_val('with_softmax', False)
   has_max_logits=init_val('has_max_logits', False)
-  rowsum_src_16bit = True
+  # LSE can accumulate the FP32 exp values instead of the packed 16-bit P that
+  # P@V consumes. With the FP32 source, softmax_reduce_max() exponentiates and
+  # sums while the values are still FP32, and softmax_main_block0/1() only
+  # narrow them in place, so the P registers and LM addresses are unchanged.
+  # The input-mask path keeps the packed source.
+  rowsum_src_16bit = False
+  if mask_size > 0:
+    rowsum_src_16bit = True
   if is_persistence:
     assert(not is_varlen),  'enable is_varlen must close is_persistence'
   assert not (is_varlen and mask_size > 0), 'varlen does not support input mask'
@@ -306,6 +313,14 @@ if True:
     rst.append('a:8-9 : cu_seqlens_k_reg<0-1>')
     rst.append('s:12-12 : actual_seqlen_k')
 
+    # Final V-tail cleanup only: reuse finished K-load and max_temp scratch. It
+    # must not touch 21-24, which holds the FP32 row-sum from
+    # softmax_reduce_max until softmax_reduce_sum folds it.
+    rst.append('10-10 : v_tail_smem_offset')
+    rst.append('19-20 : v_tail_row, v_tail_valid_rows')
+    rst.append('20-20 : v_tail_thread_row')
+    rst.append('29-32 : v_tail_zero<0-3>')
+
   if with_causal:
     # causal_mask
     rst.append('45-46: causal_remain, remain_kv_loop')
@@ -441,6 +456,27 @@ def mov_rst_c_causal_mask(rst):
           s_fence = 's' if i == 1 and n_idx == reg_n_block - 1 and m_idx == reg_m_block - 1 else '-'
           rst.append(f'[N{wait_fence}D---]    FOP.CMP.GT_GZ p0, causal_remain, ConstF{-(m_idx*reg_n_block * 2) + i * 64 + n_idx}')
           rst.append(f'[N--{s_fence}D---] !P0 FOP.MOV rst_c[{reg_idx}], ConstX{neginf_float}')
+
+def varlen_zero_v_tail(rst, label):
+  rst.append(f'[NswwD---]    INT.ADD v_tail_row.s32, tile_v_idxs[2].s32, cu_seqlens_k_reg[0].neg.s32')
+  rst.append(f'[Nws-D---]    INT.BYP.TE p0, warp_idx.s32, ConstI1.s32')
+  rst.append(f'[Nsw-D---] P0 INT.ADD v_tail_row.s32, ConstI{nr_k_block}.neg.s32, v_tail_row.s32')
+  rst.append(f'[Nws-D---]    INT.ADD v_tail_valid_rows.s32, actual_seqlen_k.s32, v_tail_row.neg.s32')
+  rst.append(f'[Nsw-D---]    INT.BYP.TGE p0, v_tail_valid_rows.s32, ConstI{nr_n_block}.s32')
+  rst.append(f'[Nw--D---]    CTRL.BR.ALLP0T {label}')
+  rst.append(f'[Ns--D---]    BIT.ROT.LSR v_tail_thread_row, ConstI4, threadIdx_x')
+  rst.append(f'[Nws-D---]    INT.ADD v_tail_row.s32, v_tail_row.s32, v_tail_thread_row.s32')
+  rst.append(f'[Nsw-D---]    BIT.ROT.LSL v_tail_smem_offset, ConstI4, threadIdx_x')
+  rst.append(f'[Nws-D---]    INT.ADD v_tail_smem_offset.s32, ConstI{lm_kv_base + half_shmem_kv_size}.s32, v_tail_smem_offset.s32')
+  rst.append(f'[N--sD---]    FOP.MOV.BST4 v_tail_zero[0:3], ConstF0')
+  for i in range(nr_n_block // (thread_per_block // 16)):
+    rst.append(f'[NswwD---]    INT.BYP.TGE p0, v_tail_row.s32, actual_seqlen_k.s32')
+    rst.append(f'[Nw-sD---] P0 LMA.WR.BST1 v_tail_zero[0], LM[v_tail_smem_offset*1 + {i * thread_per_block * 16}].B128, 16')
+    rst.append(f'[N-s-D---]    INT.ADD v_tail_row.s32, ConstI{thread_per_block // 16}.s32, v_tail_row.s32')
+  rst.append(f'[NwwwD---]    ASYNC.SYNC')
+  rst.append(f'[NwwwD---]    CTRL.NOP')
+  rst.append(f'{label}:')
+
 
 def output_logsumexp(rst, is_tme_store = False):
   if is_tme_store:
@@ -746,6 +782,16 @@ def c_add_input_mask(rst):
     rst.append(f'[N-s-D---]    FOP.ADD.BST4 rst_c[60:63], mask_arr[62:63]{fma_suffix_lo}, rst_c[60:63]')
 
 
+def softmax_row_sum(rst, mid, reg_idx):
+  """Row-sum of the four FP32 column groups of one mid, per lane."""
+  rst.append(f'[N--wD---]    FOP.ADD.BST4 sum_temp[4:7], rst_c_softmax[{reg_idx+8}:{reg_idx+11}], rst_c_softmax[{reg_idx+12}:{reg_idx+15}]')
+  rst.append(f'[N---D---]    FOP.ADD.BST4 sum_temp[0:3], rst_c_softmax[{reg_idx}:{reg_idx+3}], rst_c_softmax[{reg_idx+4}:{reg_idx+7}]')
+  rst.append(f'[N---D---]    FOP.ADD.BST4 sum_temp[0:3], sum_temp[0:3], sum_temp[4:7]')
+  rst.append(f'[N---D---]    FOP.ADD sum_temp0, sum_temp0, sum_temp1')
+  rst.append(f'[N---D---]    FOP.ADD sum_temp2, sum_temp2, sum_temp3')
+  rst.append(f'[N--sD---]    FOP.ADD sum_m{mid}, sum_temp0, sum_temp2')
+
+
 def softmax_reduce_max(rst, mainloop = False):
   rst.append('; SOFTMAX REDUCE MAX')
   for mid in range(reg_m_block):
@@ -785,6 +831,19 @@ def softmax_reduce_max(rst, mainloop = False):
     rst.append(f'[N---D---]    FOP.FMA.BST4 rst_c_softmax[{reg_idx+4}:{reg_idx+7}], rln2_scale, rst_c[{reg_idx+4}:{reg_idx+7}], max_m{mid}.neg')
     rst.append(f'[N---D---]    FOP.FMA.BST4 rst_c_softmax[{reg_idx+8}:{reg_idx+11}], rln2_scale, rst_c[{reg_idx+8}:{reg_idx+11}], max_m{mid}.neg')
     rst.append(f'[N--{cvt_fence}D---]    FOP.FMA.BST4 rst_c_softmax[{reg_idx+12}:{reg_idx+15}], rln2_scale, rst_c[{reg_idx+12}:{reg_idx+15}], max_m{mid}.neg')
+
+  if not rowsum_src_16bit:
+    # Exponentiate in FP32 and take the per-lane row-sum here, while the values
+    # are still FP32. The P store later only narrows them in place, so its
+    # registers and LM addresses stay identical to the 16-bit source path.
+    for mid in range(reg_m_block):
+      reg_idx = mid * reg_n_block * 2
+      fence = 'w' if mid == 0 else '-'
+      rst.append(f'[N--{fence}D---]    AF32.EXP2.BST4 rst_c_softmax[{reg_idx}], rst_c_softmax[{reg_idx}]')
+      rst.append(f'[N---D---]    AF32.EXP2.BST4 rst_c_softmax[{reg_idx+4}], rst_c_softmax[{reg_idx+4}]')
+      rst.append(f'[N---D---]    AF32.EXP2.BST4 rst_c_softmax[{reg_idx+8}], rst_c_softmax[{reg_idx+8}]')
+      rst.append(f'[N--sD---]    AF32.EXP2.BST4 rst_c_softmax[{reg_idx+12}], rst_c_softmax[{reg_idx+12}]')
+      softmax_row_sum(rst, mid, reg_idx)
 def softmax_exp2(rst):
   rst.append('; SOFTMAX EXP2')
   for mid in range(reg_m_block):
@@ -834,16 +893,18 @@ def softmax_exp2(rst):
 
 def softmax_reduce_sum(rst):
   rst.append('; SOFTMAX REDUCE SUM')
-  for mid in range(reg_m_block):
-    fence = 'w' if mid == 0 else '-'
-    reg_idx = mid * reg_n_block * 2
-    rst.append(f'[N--{fence}D---]    FOP.ADD.BST4 sum_temp[4:7], rst_c_softmax[{reg_idx+8}:{reg_idx+9}]{fma_suffix_lo}, rst_c_softmax[{reg_idx+10}:{reg_idx+11}]{fma_suffix_lo}')
-    rst.append(f'[N---D---]    FOP.ADD.BST4 sum_temp[0:3], rst_c_softmax[{reg_idx}:{reg_idx+1}]{fma_suffix_lo}, rst_c_softmax[{reg_idx+2}:{reg_idx+3}]{fma_suffix_lo}')
-
-    rst.append(f'[N---D---]    FOP.ADD.BST4 sum_temp[0:3], sum_temp[0:3], sum_temp[4:7]')
-    rst.append(f'[N---D---]    FOP.ADD sum_temp{0}, sum_temp{0}, sum_temp{1}')
-    rst.append(f'[N---D---]    FOP.ADD sum_temp{2}, sum_temp{2}, sum_temp{3}')
-    rst.append(f'[N---D---]    FOP.ADD sum_m{mid}, sum_temp{0}, sum_temp{2}')
+  if rowsum_src_16bit:
+    for mid in range(reg_m_block):
+      fence = 'w' if mid == 0 else '-'
+      reg_idx = mid * reg_n_block * 2
+      rst.append(f'[N--{fence}D---]    FOP.ADD.BST4 sum_temp[4:7], rst_c_softmax[{reg_idx+8}:{reg_idx+9}]{fma_suffix_lo}, rst_c_softmax[{reg_idx+10}:{reg_idx+11}]{fma_suffix_lo}')
+      rst.append(f'[N---D---]    FOP.ADD.BST4 sum_temp[0:3], rst_c_softmax[{reg_idx}:{reg_idx+1}]{fma_suffix_lo}, rst_c_softmax[{reg_idx+2}:{reg_idx+3}]{fma_suffix_lo}')
+      rst.append(f'[N---D---]    FOP.ADD.BST4 sum_temp[0:3], sum_temp[0:3], sum_temp[4:7]')
+      rst.append(f'[N---D---]    FOP.ADD sum_temp0, sum_temp0, sum_temp1')
+      rst.append(f'[N---D---]    FOP.ADD sum_temp2, sum_temp2, sum_temp3')
+      rst.append(f'[N---D---]    FOP.ADD sum_m{mid}, sum_temp0, sum_temp2')
+  # FP32 source path: sum_m<0-3> was already accumulated by softmax_reduce_max
+  # before the P values were narrowed, so only the cross-lane fold remains.
   rst.append(f'[N---D---]    FOP.SWPX.BST4 sum_m[{reg_m_block}:{reg_m_block+3}], sum_m[0:3]')
   rst.append(f'[N---D---]    FOP.ADD.BST4 sum_m[0:3], sum_m[{reg_m_block}:{reg_m_block+3}], sum_m[0:3]')
   rst.append(f'[N---D---]    FOP.SWPY.BST4 sum_m[{reg_m_block}:{reg_m_block+3}], sum_m[0:3]')
@@ -855,7 +916,9 @@ def softmax_reduce_sum(rst):
   rst.append(f'[N--wD---]    FOP.ADD.BST4  sum_m[0:3], sum_m[{reg_m_block}:{reg_m_block+3}], sum_m[0:3]')
   rst.append(f'[N--sD---]    FOP.FMA.BST4 lse_m[0:3], lse_m[0:3], alpha_m[0:3], sum_m[0:3]')
 
-  if not rowsum_src_16bit:
+  # Only the non-block softmax path (softmax_exp2 + storeQK) needs the in-place
+  # narrowing; the block paths already staged the packed P copy.
+  if not rowsum_src_16bit and not softmax_block:
     for mid in range(reg_m_block):
       for nid in range(0, reg_n_block):
         reg_idx = mid * reg_n_block * 2 + nid * 2
@@ -911,19 +974,29 @@ def softmax_main_block0(rst, b_m = 0, e_m = reg_m_block, main_loop = False):
     exp_wait_fence = 'w' if mid == 0 else '-'
     exp_set_fence = 's' if mid == e_m - 1 else '-'
     fop_set_fence = 's' if mid == reg_m_block - 1 else '-'
+    if rowsum_src_16bit:
+      exp_col0 = f'AF32.EXP2.BST4 rst_c_softmax[{reg_idx}]{fma_suffix_lo}, rst_c_softmax[{reg_idx}]'
+      exp_col1 = f'AF32.EXP2.BST4 rst_c_softmax[{reg_idx+2}]{fma_suffix_lo}, rst_c_softmax[{reg_idx+4}]'
+      exp_col2 = f'AF32.EXP2.BST4 rst_c_softmax[{reg_idx+8}]{fma_suffix_lo}, rst_c_softmax[{reg_idx+8}]'
+    else:
+      # softmax_reduce_max already exponentiated in FP32; here we only narrow
+      # into the same destination pair the 16-bit source path uses.
+      exp_col0 = f'FOP.MUL.BST4 rst_c_softmax[{reg_idx}:{reg_idx+1}]{fma_suffix_lo}, rst_c_softmax[{reg_idx}:{reg_idx+3}], ConstF1'
+      exp_col1 = f'FOP.MUL.BST4 rst_c_softmax[{reg_idx+2}:{reg_idx+3}]{fma_suffix_lo}, rst_c_softmax[{reg_idx+4}:{reg_idx+7}], ConstF1'
+      exp_col2 = f'FOP.MUL.BST4 rst_c_softmax[{reg_idx+8}:{reg_idx+9}]{fma_suffix_lo}, rst_c_softmax[{reg_idx+8}:{reg_idx+11}], ConstF1'
     if main_loop:
-      rst.append(f'[N--{exp_wait_fence}D---]    AF32.EXP2.BST4 rst_c_softmax[{reg_idx}]{fma_suffix_lo}, rst_c_softmax[{reg_idx}]')
+      rst.append(f'[N--{exp_wait_fence}D---]    {exp_col0}')
       rst.append(f'[N---D---]    FOP.MUL.BST4 rst_acc[{reg_idx}:{reg_idx+3}], rst_acc[{reg_idx}:{reg_idx+3}], alpha_m{mid}')
-      rst.append(f'[N---D---]    AF32.EXP2.BST4 rst_c_softmax[{reg_idx+2}]{fma_suffix_lo}, rst_c_softmax[{reg_idx+4}]')
+      rst.append(f'[N---D---]    {exp_col1}')
       rst.append(f'[N---D---]    FOP.MUL.BST4 rst_acc[{reg_idx+4}:{reg_idx+7}], rst_acc[{reg_idx+4}:{reg_idx+7}], alpha_m{mid}')
-      rst.append(f'[N--{exp_set_fence}D---]    AF32.EXP2.BST4 rst_c_softmax[{reg_idx+8}]{fma_suffix_lo}, rst_c_softmax[{reg_idx+8}]')
+      rst.append(f'[N--{exp_set_fence}D---]    {exp_col2}')
       rst.append(f'[N---D---]    FOP.MUL.BST4 rst_acc[{reg_idx+8}:{reg_idx+11}], rst_acc[{reg_idx+8}:{reg_idx+11}], alpha_m{mid}')
       rst.append(f'[N-{fop_set_fence}-D---]    FOP.MUL.BST4 rst_acc[{reg_idx+12}:{reg_idx+15}], rst_acc[{reg_idx+12}:{reg_idx+15}], alpha_m{mid}')
     else:
-      rst.append(f'[N--{exp_wait_fence}D---]    AF32.EXP2.BST4 rst_c_softmax[{reg_idx}]{fma_suffix_lo}, rst_c_softmax[{reg_idx}]')
+      rst.append(f'[N--{exp_wait_fence}D---]    {exp_col0}')
       rst.append(f'[N---D---]    FOP.MUL.BST4 rst_acc[{reg_idx}:{reg_idx+3}], rst_acc[{reg_idx}:{reg_idx+3}], alpha_m{mid}')
       rst.append(f'[N---D---]    FOP.MUL.BST4 rst_acc[{reg_idx+4}:{reg_idx+7}], rst_acc[{reg_idx+4}:{reg_idx+7}], alpha_m{mid}')
-      rst.append(f'[N--{exp_set_fence}D---]    AF32.EXP2.BST4 rst_c_softmax[{reg_idx+2}]{fma_suffix_lo}, rst_c_softmax[{reg_idx+4}]')
+      rst.append(f'[N--{exp_set_fence}D---]    {exp_col1}')
       rst.append(f'[N---D---]    FOP.MUL.BST4 rst_acc[{reg_idx+8}:{reg_idx+11}], rst_acc[{reg_idx+8}:{reg_idx+11}], alpha_m{mid}')
       rst.append(f'[N-{fop_set_fence}-D---]    FOP.MUL.BST4 rst_acc[{reg_idx+12}:{reg_idx+15}], rst_acc[{reg_idx+12}:{reg_idx+15}], alpha_m{mid}')
 
@@ -950,11 +1023,18 @@ def softmax_main_block1(rst, main_loop = False):
     exp_wait_fence = 'w' if mid == 0 else '-'
     exp_set_fence = 's' if mid == reg_m_block - 1 else '-'
     use_bst = True
-    if main_loop:
-      rst.append(f'[N--{exp_set_fence}D---]    AF32.EXP2.BST4 rst_c_softmax[{reg_idx+10}]{fma_suffix_lo}, rst_c_softmax[{reg_idx+12}]')
+    if rowsum_src_16bit:
+      exp_col0 = f'AF32.EXP2.BST4 rst_c_softmax[{reg_idx+8}]{fma_suffix_lo}, rst_c_softmax[{reg_idx+8}]'
+      exp_col1 = f'AF32.EXP2.BST4 rst_c_softmax[{reg_idx+10}]{fma_suffix_lo}, rst_c_softmax[{reg_idx+12}]'
     else:
-      rst.append(f'[N---D---]    AF32.EXP2.BST4 rst_c_softmax[{reg_idx+8}]{fma_suffix_lo}, rst_c_softmax[{reg_idx+8}]')
-      rst.append(f'[N--{exp_set_fence}D---]    AF32.EXP2.BST4 rst_c_softmax[{reg_idx+10}]{fma_suffix_lo}, rst_c_softmax[{reg_idx+12}]')
+      exp_col0 = f'FOP.MUL.BST4 rst_c_softmax[{reg_idx+8}:{reg_idx+9}]{fma_suffix_lo}, rst_c_softmax[{reg_idx+8}:{reg_idx+11}], ConstF1'
+      exp_col1 = f'FOP.MUL.BST4 rst_c_softmax[{reg_idx+10}:{reg_idx+11}]{fma_suffix_lo}, rst_c_softmax[{reg_idx+12}:{reg_idx+15}], ConstF1'
+    if main_loop:
+      # Columns 8-11 were already exponentiated by softmax_main_block0.
+      rst.append(f'[N--{exp_set_fence}D---]    {exp_col1}')
+    else:
+      rst.append(f'[N---D---]    {exp_col0}')
+      rst.append(f'[N--{exp_set_fence}D---]    {exp_col1}')
 
   if main_loop:
     if mask_size > 0:
@@ -1020,7 +1100,7 @@ def main_loop(rst, zero_c=False, loop_name=None):
   if with_softmax and softmax_block:
     pass
     softmax_main_block1(rst, True)
-  if with_softmax and rowsum_src_16bit:
+  if with_softmax:
     softmax_reduce_sum(rst)
 
   if mask_size > 0:
@@ -1534,6 +1614,8 @@ if True:
   #  rst.append(f'[N-wsD---]    ASYNC.SYNC')
 
   rst.append(f'[N---Dw--]    CTRL.NOP')
+  # protect bar 1 reuse
+  rst.append(f'[N---D---]    ASYNC.SYNC')
   rst.append(f'[Nws-D---]    INT.BYP.TNE p0, remain_loop.s32, ConstI1.s32')
   rst.append(f'[Nsw-D---] P0 ASYNC.ARRIVE phase_id, 1')
   rst.append(f'[N--sD---]    FOP.ADD bn_mask, bn_mask, ConstF{nr_n_block}.neg')
@@ -1564,6 +1646,8 @@ if True:
   rst.append(f'[N---D--w]    CTRL.NOP')
 
   rst.append(f'[Nws-D---]    ASYNC.WAIT 4, bar_4_phase_id')
+  if is_varlen:
+    varlen_zero_v_tail(rst, 'VARLEN_V_TAIL_DONE')
   rst.append(f'[N-s-D---]    FOP.MOV zero_init_sl, zero_init_ar')
   # TCE last Out
   rst.append(f'[N-w-DSs-]    TCE.SQMMA.M{squad_m_block}N{squad_hdim_block}K{nr_k_block} rst_acc{reg_acc_layout}.{compute_suffix}, tce_p_desc.x0y0.{input_suffix}.{suffix_tce_p}, tce_v_desc.x0y0.{input_suffix}.{suffix_tce_v}, {tce_acc_reg}, zero_init_sl')
@@ -1605,6 +1689,9 @@ if True:
       rst.append(f'[Ns--D---]    FOP.MOV tile_q_idxs[3], load_batch_id')
       rst.append(f'[N-s-D---]    FOP.MOV.BST2 sglobal_key_ptr[0:1], input_key_ptr[0:1]')
 
+      rst.append(f'[Ns--D---]    INT.BYP.TL p0, load_tile_idx.s32, tile_num.s32')
+      rst.append(f'[Nww-D---]    CTRL.BR.ALLP0F BB0_NO_NEXT_TILE_LOAD')
+
       rst.append(f'[Nws-D---]    INT.BYP.TE p0, warp_idx.s32, ConstI1.s32')
       rst.append(f'[Nsw-D---] P0 INT.ADD sts_q_idx.s32, ConstI{nr_m_block * nr_k_block * io_dtype.bits//8}.s32, sts_q_idx.s32')
       rst.append(f'[Nws-D---] P0 INT.ADD tile_q_idxs[{q_k_idx}].s32, ConstI{nr_k_block}.s32, tile_q_idxs[{q_k_idx}].s32')
@@ -1629,10 +1716,10 @@ if True:
       rst.append(f'[N---Ds--]    LSU.LDLMS.2D LM[sts_key_offset1], sglobal_key_ptr[0:1], ldg_key_base_offset1, 16, 1, 16, _, input_key_ptr[0] <.128B>')
       rst.append(f'[N---Ds--]    LSU.LDLMS.2D LM[sts_key_offset2], sglobal_key_ptr[0:1], ldg_key_base_offset0, 16, 1, {nr_k_block * io_dtype.bits//8}.FST, _, input_key_ptr[0] <.128B>')
       rst.append(f'[N--sDs--]    LSU.LDLMS.2D LM[sts_key_offset3], sglobal_key_ptr[0:1], ldg_key_base_offset1, 16, 1, {nr_k_block * io_dtype.bits//8}.FST, _, input_key_ptr[0] <.128B>')
+      rst.append(f'BB0_NO_NEXT_TILE_LOAD:')
 
   if with_softmax:
-    if rowsum_src_16bit:
-      softmax_reduce_sum(rst)
+    softmax_reduce_sum(rst)
     rst.append(f'[N--sD---]    AF32.RCP.BST4 lse_m_temp[0], lse_m[0]')
     rst.append(f'[N---D-w-]    CTRL.NOP')
   else:
