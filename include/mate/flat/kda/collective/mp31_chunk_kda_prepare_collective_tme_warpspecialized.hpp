@@ -709,13 +709,14 @@ struct Mp31ChunkKdaPrepareCollectiveTmeWarpSpecialized {
       store_qk_vec4(sGCumsum, row, col_base, simd::fast_exp2(cumsum));
     }
     int    record = Workspace::record(problem_size, work_desc, chunk_idx);
-    float4 total  = simd::fast_exp2(cumsum);
-    // `total` is an Element row: one rounding to the workspace type here, so K2
-    // and the reference replay read back exactly the same decay product.
-    using TotalVec = mutlass::Array<float, 4>;
-    mutlass::NumericArrayConverter<Element, float, 4, mutlass::FloatRoundStyle::round_to_nearest> round_total;
-    *reinterpret_cast<mutlass::Array<Element, 4>*>(params.workspace.total + int64_t(record) * Workspace::RecordStride +
-                                                   col_base) = round_total(*reinterpret_cast<TotalVec const*>(&total));
+    float4 total  = make_float4(Components::encode_total(cumsum.x),
+                               Components::encode_total(cumsum.y),
+                               Components::encode_total(cumsum.z),
+                               Components::encode_total(cumsum.w));
+    // `total` stays FP32 in the workspace.  Rounding here would erase the
+    // per-chunk decay at long context lengths before K2 applies it.
+    *reinterpret_cast<float4*>(params.workspace.total + int64_t(record) * Workspace::RecordStrideFloat + col_base) =
+        total;
   }
 
   // Producer-squad warp 3: TME store of the decayed tile and k_restored once consumers

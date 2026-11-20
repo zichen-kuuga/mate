@@ -329,20 +329,20 @@ struct Mp31ChunkKdaRecurrenceCollectiveTmeWarpSpecialized {
   // per-chunk strided gmem reads in scale_state.  inverse/P land in the SQMMA
   // operand layout with plain cooperative loads (a swizzled tile is not a
   // row-major copy target); only the flat total row is a robust LDGSTS copy.
-  // The total row is kHeadDim Elements and the producer warp is 32 lanes, so a
-  // 64-bit atom (4 Elements) covers it in exactly one pass: 32 * 4 == kHeadDim.
-  static constexpr int kTotalVectorBits = 64;
-  static constexpr int kTotalFragment   = kTotalVectorBits / sizeof_bits_v<Element>;
+  // The total row is kHeadDim FP32 values and the producer warp is 32 lanes, so
+  // a 128-bit atom (4 floats) covers it in exactly one pass: 32 * 4 * 4 B = 512 B.
+  static constexpr int kTotalVectorBits = 128;
+  static constexpr int kTotalFragment   = kTotalVectorBits / sizeof_bits_v<float>;
   static_assert(kHeadDim % kTotalFragment == 0);
   // See mate/attention/fmha/load_primitive_builder.hpp
   // (Mp31FmhaLsuLoadKeyBuilder): the atom width follows from the element width
   // and the per-lane vector width, and the tiled copy's alignment argument is
   // that same per-lane element count.
-  using GmemCopyAtomTotal = mute::MP31_ROBUST_LDGSTS<mute::uint_bit_t<sizeof_bits_v<Element> * kTotalFragment>>;
+  using GmemCopyAtomTotal = mute::MP31_ROBUST_LDGSTS<mute::uint_bit_t<sizeof_bits_v<float> * kTotalFragment>>;
   using StrideTotalTile   = Stride<Int<kHeadDim>, _1>;
   using GmemTiledCopyTotal =
       decltype(mutlass::gemm::collective::detail::make_simt_tiled_copy<mutlass::NumThreadsPerWarp,
-                                                                       Element,
+                                                                       float,
                                                                        kTotalFragment,
                                                                        StrideTotalTile,
                                                                        1,
@@ -408,7 +408,7 @@ struct Mp31ChunkKdaRecurrenceCollectiveTmeWarpSpecialized {
     SmemArray<Element, SmemLayoutInverseA> smem_inverse;
     SmemArray<Element, SmemLayoutP>        smem_p;
     SmemArray<Element, SmemLayoutState>    smem_state;
-    SmemArray<Element, SmemLayoutTotal>    smem_total;
+    SmemArray<float, SmemLayoutTotal>      smem_total;
   };
 
   static constexpr int     SharedStorageSize  = sizeof(SharedStorage);
@@ -454,7 +454,7 @@ struct Mp31ChunkKdaRecurrenceCollectiveTmeWarpSpecialized {
     TMEWorkspaceKRestored  tme_workspace_k_restored;
     Element const*         ptr_workspace_inverse;
     Element const*         ptr_workspace_p;
-    Element const*         ptr_workspace_total;
+    float const*           ptr_workspace_total;
     mute::RobustDescriptor desc_inverse;
     mute::RobustDescriptor desc_p;
     mute::RobustDescriptor desc_total;
@@ -713,17 +713,15 @@ struct Mp31ChunkKdaRecurrenceCollectiveTmeWarpSpecialized {
   // 16 * (lane % 8) .. + 15, so the lane's factor is sixteen consecutive floats:
   // four vector loads, reused by the four rows it holds.
   template <class TensorState>
-  static MUTLASS_DEVICE void scale_state(TensorState& rState, Element const* total_smem, int local_tid) {
+  static MUTLASS_DEVICE void scale_state(TensorState& rState, float const* total_smem, int local_tid) {
     using FloatVec4     = mutlass::Array<float, 4>;
-    using ElementVec16  = mutlass::Array<Element, 16>;
+    using FloatVec16    = mutlass::Array<float, 16>;
     auto      rStateVec = recast<FloatVec4>(rState);
     int const r         = local_tid % mutlass::NumThreadsPerWarp % 8;
-    // This lane's sixteen consecutive headDim columns: one Element vector load,
-    // widened once and reused by the four rows the lane holds.  The workspace
-    // total is an Element row, so the widening happens here.
-    auto total_f32 = mutlass::NumericArrayConverter<float, Element, 16>{}(
-        *reinterpret_cast<ElementVec16 const*>(total_smem + 16 * r));
-    auto const* total_v4 = reinterpret_cast<float4 const*>(&total_f32);
+    // This lane's sixteen consecutive headDim columns are already FP32 and are
+    // reused by the four rows it holds.
+    auto        total_f32 = *reinterpret_cast<FloatVec16 const*>(total_smem + 16 * r);
+    auto const* total_v4  = reinterpret_cast<float4 const*>(&total_f32);
 
     // The lane's sixteen registers are row-major: group 4 * row + c is row
     // `row` and headDim columns 16 * (lane % 8) + 4 * c .. + 3, and the four rows
@@ -733,7 +731,10 @@ struct Mp31ChunkKdaRecurrenceCollectiveTmeWarpSpecialized {
       MUTLASS_PRAGMA_UNROLL
       for (int c = 0; c < 4; ++c) {
         auto& values = reinterpret_cast<float4&>(rStateVec(4 * row + c));
-        values       = simd::vmul(values, total_v4[c]);
+        values.x     = Components::apply_total(total_v4[c].x, values.x);
+        values.y     = Components::apply_total(total_v4[c].y, values.y);
+        values.z     = Components::apply_total(total_v4[c].z, values.z);
+        values.w     = Components::apply_total(total_v4[c].w, values.w);
       }
     }
   }
@@ -992,7 +993,7 @@ struct Mp31ChunkKdaRecurrenceCollectiveTmeWarpSpecialized {
         {
           GmemTiledCopyTotal tiled_total;
           auto               thr_total = tiled_total.get_thread_slice(lane);
-          auto g_total = make_tensor(make_gmem_ptr(params.ptr_workspace_total + rec * Workspace::RecordStride),
+          auto g_total = make_tensor(make_gmem_ptr(params.ptr_workspace_total + rec * Workspace::RecordStrideFloat),
                                      make_layout(make_shape(_1{}, Int<kHeadDim>{}), StrideTotalTile{}));
           auto s_total = make_tensor(make_smem_ptr(shared_storage.smem_total.data() + g_stage * kHeadDim),
                                      make_layout(make_shape(_1{}, Int<kHeadDim>{}), StrideTotalTile{}));
@@ -1037,7 +1038,9 @@ struct Mp31ChunkKdaRecurrenceCollectiveTmeWarpSpecialized {
       // The state squad owns the state export; wait for its drain before writing
       // this item's final rows back to gmem.
       wait_warp(BarrierMap::Drained, int(sd_phase));
-      state_drain(shared_storage, params, problem_size, work_desc, local_tid);
+      if constexpr (!std::is_same_v<StateElement, float>) {
+        state_drain(shared_storage, params, problem_size, work_desc, local_tid);
+      }
     }
   }
 
@@ -1055,7 +1058,7 @@ struct Mp31ChunkKdaRecurrenceCollectiveTmeWarpSpecialized {
 
     uint32_t const sd_phase = item_idx & 1u;
 
-    // ---- S_0 comes from the producer's tile (it owns the state gmem traffic) --
+    // FP32 state bypasses the rounded SQMMA operand in shared memory.
     wait_warp(BarrierMap::Seeded, int(sd_phase));
     {
       auto thr_mma_ku     = tiled_mma_ku.get_thread_slice(local_tid);
@@ -1067,9 +1070,22 @@ struct Mp31ChunkKdaRecurrenceCollectiveTmeWarpSpecialized {
       int const k0        = 16 * (local_tid % mutlass::NumThreadsPerWarp % 8);
       MUTLASS_PRAGMA_UNROLL
       for (int j = 0; j < 8; ++j) {
-        int const         row    = int(get<0>(tCcState(8 * j)));
-        ElementVec8 const packed = *reinterpret_cast<ElementVec8 const*>(&sState(make_coord(row, k0 + 8 * (j % 2))));
-        rStateVec(j)             = unpack_to<float, 8>(packed);
+        int const row = int(get<0>(tCcState(8 * j)));
+        int const key = k0 + 8 * (j % 2);
+        if constexpr (std::is_same_v<StateElement, float>) {
+          FloatVec8 value{};
+          if constexpr (HasStateIn) {
+            using StateRowFromTileRow = decltype(mute::right_inverse(TileRowFromInternal{}));
+            int32_t const state_idx   = params.ptr_state_indices[work_desc.seq_idx];
+            int64_t const offset = (int64_t(state_idx) * problem_size.H + work_desc.head_idx) * kHeadDim * kHeadDim +
+                                   int64_t(work_desc.value_start + int(StateRowFromTileRow{}(row))) * kHeadDim + key;
+            value = *reinterpret_cast<FloatVec8 const*>(static_cast<float const*>(params.ptr_initial_state) + offset);
+          }
+          rStateVec(j) = value;
+        } else {
+          ElementVec8 const packed = *reinterpret_cast<ElementVec8 const*>(&sState(make_coord(row, key)));
+          rStateVec(j)             = unpack_to<float, 8>(packed);
+        }
       }
     }
 
@@ -1119,6 +1135,25 @@ struct Mp31ChunkKdaRecurrenceCollectiveTmeWarpSpecialized {
       sync_warp_squad(BarrierMap::Local + 0);
       arrive_warp(BarrierMap::StateCommitted);
       ++sequence;
+    }
+
+    if constexpr (HasStateOut && std::is_same_v<StateElement, float>) {
+      auto thr_mma_ku           = tiled_mma_ku.get_thread_slice(local_tid);
+      auto cState               = make_identity_tensor(make_shape(Int<kValueTile>{}, Int<kHeadDim>{}));
+      auto tCcState             = thr_mma_ku.partition_C(cState);
+      using FloatVec8           = mutlass::Array<float, 8>;
+      using StateRowFromTileRow = decltype(mute::right_inverse(TileRowFromInternal{}));
+      auto          rStateVec   = recast<FloatVec8 const>(rState);
+      int const     k0          = 16 * (local_tid % mutlass::NumThreadsPerWarp % 8);
+      int32_t const state_idx   = params.ptr_state_indices[work_desc.seq_idx];
+      MUTLASS_PRAGMA_UNROLL
+      for (int j = 0; j < 8; ++j) {
+        int const     row    = int(get<0>(tCcState(8 * j)));
+        int64_t const offset = (int64_t(state_idx) * problem_size.H + work_desc.head_idx) * kHeadDim * kHeadDim +
+                               int64_t(work_desc.value_start + int(StateRowFromTileRow{}(row))) * kHeadDim + k0 +
+                               8 * (j % 2);
+        *reinterpret_cast<FloatVec8*>(static_cast<float*>(params.ptr_final_state) + offset) = rStateVec(j);
+      }
     }
 
     if constexpr (HasChunkStatesOut) {
