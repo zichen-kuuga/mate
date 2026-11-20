@@ -362,6 +362,19 @@ if True:
   nr_tce_regs = tce_m_block * tce_n_block // 128
   nr_c_regs = nr_tce_regs * 2 if scale_dual_buffer else nr_tce_regs
   group_gemm_mode = init_val('gmode', 0)
+  enable_k_group_clear = group_gemm_mode == 6
+  compact_k_group_clear = (
+    enable_k_group_clear
+    and mu_arch == MuArch.PH1
+    and thread_per_block == 768
+    and nr_m_block == 384
+    and nr_n_block == 256
+    and not block_group_quant_mode
+    and not is_w4a8_mode
+    and a_dtype != Dtype.tf32
+    and b_dtype != Dtype.tf32
+    and dead_loop < 0
+  )
   stable_splitk = stable_splitk_requested and group_gemm_mode == 0
   if n_split:
     if is_w4a8_mode:
@@ -947,7 +960,7 @@ if True:
     else:
       rst.append('237-239: group_nr_m, group_nr_m_tme, group_nr_m_max')
   if group_gemm_mode == 6:
-    if True:
+    if enable_k_group_clear:
       # for k_group
       if mu_arch == MuArch.PH1S:
         rst.append('223-229: clear_remain_k, skip_loop, remain_loop, start_k, clear_m_idx, clear_sts_offset, clear_sts_offset_use')
@@ -956,10 +969,18 @@ if True:
         rst.append('232-239: clear_zero_reg<0-7>')
         rst.append('a: 11: clear_k_idx')
       else:
-        rst.append('a:4-11: clear_remain_k, skip_loop, remain_loop, start_k, clear_k_idx, clear_m_idx, clear_sts_offset, clear_sts_offset_use')
-        ## overlap clear_m_idx
-        rst.append('a:9-9: clear_swizzle_temp')
-        rst.append('230-237: clear_zero_reg<0-7>')
+        if compact_k_group_clear:
+          rst.append('a:4: clear_sts_offset')
+          rst.append('a:7: start_k')
+          rst.append('a:7: clear_sts_offset_use')
+          rst.append('14: remain_loop')
+          rst.append('10-13: clear_remain_k, skip_loop, clear_m_idx, clear_k_idx')
+          rst.append('10-13: clear_zero_reg<0-3>')
+        else:
+          rst.append('a:4-11: clear_remain_k, skip_loop, remain_loop, start_k, clear_k_idx, clear_m_idx, clear_sts_offset, clear_sts_offset_use')
+          ## overlap clear_m_idx
+          rst.append('a:9-9: clear_swizzle_temp')
+          rst.append('230-237: clear_zero_reg<0-7>')
     if mu_arch == MuArch.PH1S:
       rst.append('s: 26-27: group_id_tme, base_k_idx_tme')
     elif scale_dual_buffer and a_quant_mode == 4 and b_quant_mode == 4:
@@ -4570,6 +4591,8 @@ def w4a8_cvt_code(rst, prefix):
 
 
 def clear_k_regs_code(rst, prefix=''):
+  if not enable_k_group_clear:
+    return
   # clear_remain_k = group_nr_k % 128
   # skip_loop = clear_remain_k // 16
   # remain_loop = 8 - skip_loop
@@ -4613,24 +4636,35 @@ def clear_k_regs_code(rst, prefix=''):
   rst.append(f'[Nws-D---]		INT.MADD clear_sts_offset.s32, ConstI{128 * a_dtype.bits // 8}.s32, clear_m_idx.s32, clear_k_idx.s32')
   rst.append(f'[Nsw-D---]		INT.MADD clear_sts_offset.s32, ConstI{128*128}.s32, clear_sts_offset.s32, squad_m_idx.s32')
   rst.append(f'[Nws-D---]		INT.MADD clear_sts_offset.s32, ConstI{ab_buffer_size}.s32, clear_sts_offset.s32, tce_buffer_id.s32')
-  swizzle_functor(rst, 'clear_sts_offset_use', f'ConstI{yyy}', f'ConstI{sft}', 'clear_swizzle_temp', [f'[N{fc()}-D---]', f'[N{fc()}-D---]'], lms_addr_in='clear_sts_offset')
-
-  #rst.append(f'[N---D---]		INT.ADD remain_loop.s32, remain_loop.s32, ConstI1.neg.s32')
+  clear_swizzle_temp_name = 'clear_sts_offset_use' if compact_k_group_clear else 'clear_swizzle_temp'
+  swizzle_functor(rst, 'clear_sts_offset_use', f'ConstI{yyy}', f'ConstI{sft}', clear_swizzle_temp_name, [f'[N{fc()}-D---]', f'[N{fc()}-D---]'], lms_addr_in='clear_sts_offset')
   rst.append(f'[Nsw-D---]		INT.BYP.TGE p0, clear_k_idx.s32, clear_remain_k.s32')
 
   # debug_code(rst, 'clear_remain_k', 1, use_blk_xyz=True, use_temp=True)
-  rst.append(f'[N-s-D---]		FOP.MOV.BST4 clear_zero_reg[0:3], ConstI0')
+  rst.append(f'[{"Nws-" if compact_k_group_clear else "N-s-"}D---]		FOP.MOV.BST4 clear_zero_reg[0:3], ConstI0')
   rst.append(f'[Nsw-D---]	P0	LMA.WR.BST1 clear_zero_reg[0], LM[clear_sts_offset_use*1 + {lm_a_base}].B128, 16')
   if True:
+    clear_done_label = f'{prefix}_CLEAR_K_RESTORE' if compact_k_group_clear else end_label
     rst.append(f'[Nws-D---]		INT.BYP.TG p0, remain_loop.s32, ConstI1.s32')
-    rst.append(f'[Nww-D---]		CTRL.BR.ALLP0F _, {end_label}')
+    rst.append(f'[Nww-D---]		CTRL.BR.ALLP0F _, {clear_done_label}')
     rst.append(f'{loop_label}:')
     rst.append(f'[Nws-D---]		INT.ADD clear_sts_offset.s32, ConstI{clear_rows*128*a_dtype.bits//8}.s32, clear_sts_offset.s32')
-    swizzle_functor(rst, 'clear_sts_offset_use', f'ConstI{yyy}', f'ConstI{sft}', 'clear_swizzle_temp', [f'[Nsw-D---]', f'[Nws-D---]'], lms_addr_in='clear_sts_offset')
+    swizzle_functor(rst, 'clear_sts_offset_use', f'ConstI{yyy}', f'ConstI{sft}', clear_swizzle_temp_name, [f'[Nsw-D---]', f'[Nws-D---]'], lms_addr_in='clear_sts_offset')
     rst.append(f'[Ns--D---]		INT.ADD remain_loop.s32, remain_loop.s32, ConstI1.neg.s32')
     rst.append(f'[N-s-D---]		LMA.WR.BST1 clear_zero_reg[0], LM[clear_sts_offset_use*1 + {lm_a_base}].B128, 16')
     rst.append(f'[Ns--D---]		INT.BYP.TG p0, remain_loop.s32, ConstI1.s32')
     rst.append(f'[Nww-D---]		CTRL.BR.ANYP0T _, {loop_label}')
+    if compact_k_group_clear:
+      rst.append(f'{prefix}_CLEAR_K_RESTORE:')
+      rst.append(f'[Nww-D---]		CTRL.NOP')
+      rst.append(f'[Nsw-D---]		BIT.LUT.AND remain_k, ConstI{nr_k_block - 1}, group_nr_k')
+      rst.append(f'[Nws-D---]		INT.ADD remain_k.s32, remain_k.s32, ConstI{nr_k_block}.neg.s32')
+      output_offset_calc(rst, squad_m_block, squad_n_block, sqmma_m_block, sqmma_n_block, output_pack_elem, input_c_dtype_size, is_output_offset_trans)
+      if mainloop_ldz:
+        rst.append(f'[N-s-D---]		FOP.MOV output_temp, ldz')
+        rst.append(f'[Nws-D---]		INT.MUL output_temp.s32, ConstI{sqmma_m_block * input_c_dtype_size}.s32, output_temp.s32')
+        rst.append(f'[N-s-D---]		INT.ADD output_temp.s32, ConstI{(sqmma_n_block // 2) * input_c_dtype_size * reg_n_block * 2}.neg.s32, output_temp.s32')
+      rst.append(f'[Nww-D---]		CTRL.NOP')
     rst.append(f'{end_label}:')
 
 def mxs_reg_merge(rst):

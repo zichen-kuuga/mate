@@ -317,6 +317,7 @@ def get_gemm_16bit_asm_specs():
         (256, 256, 128, 512, 2),
         (128, 256, 128, 256, 4),
         (256, 128, 128, 256, 4),
+        (384, 256, 128, 768, 2),
     ]
 
     data_dtypes = [
@@ -383,6 +384,23 @@ def get_gemm_16bit_asm_specs():
 
         enable_tme_split = thread_per_block != 128
         enable_persistence = thread_per_block != 128
+
+        is_384x256_block = (
+            tile_m == 384
+            and tile_n == 256
+            and tile_k_bytes == 128
+            and thread_per_block == 768
+            and nr_buffer == 2
+        )
+        if is_384x256_block and not (
+            group_mode == MoeGemmMode.K_CONTIG
+            and a_dtype == torch.bfloat16
+            and b_dtype == torch.bfloat16
+            and dst_dtype == torch.float32
+            and not tme_nc_a
+            and not tme_nc_b
+        ):
+            continue
 
         if group_mode == MoeGemmMode.K_CONTIG and not (ta and not tb):
             continue
