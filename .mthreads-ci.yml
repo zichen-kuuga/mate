@@ -112,7 +112,9 @@ test.mate-ph1:
     submoduleShallow: false
   execution:
     nodeSelector:
-      DDK_VERSION: "master-revert"
+      GPU_CHIP: "ph1"
+      GPU_TYPE: "s5000"
+      DDK_VERSION: "master"
   rules:
     - if: '$EVENT_TYPE == "mr"'
   needs: ["build.mate"]
@@ -142,7 +144,7 @@ test.mate-ph1:
     K8S_STORAGE_REQUEST: "50Gi"
     K8S_STORAGE_LIMIT: "50Gi"
     GPU_NUM: "1"
-    MUSA_EXECUTION_TIMEOUT: "100"
+    MUSA_EXECUTION_TIMEOUT: "1000"
     TORCH_ALLOW_TF32_MUBLAS_OVERRIDE: "1"
     MUSA_ENABLE_CPU_COREDUMP_ON_EXCEPTION: "1"
     PYTEST_XDIST_AUTO_NUM_WORKERS: "32"
