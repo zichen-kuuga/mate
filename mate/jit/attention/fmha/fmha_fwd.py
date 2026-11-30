@@ -1,4 +1,5 @@
 import functools
+import os
 from pathlib import Path
 import torch
 from typing import Optional, Dict, Any, Mapping, Sequence, cast
@@ -52,6 +53,8 @@ _MCC_FMHA_FP16_CVT_WORKAROUND_CUTOFF = Version("5.3.0")
 
 def _get_fmha_fwd_extra_cuda_cflags(config: Mapping[str, object]) -> list[str]:
     flags = list(FMHA_FWD_EXTRA_CUDA_CFLAGS)
+    if config.get("disable_v_guard"):
+        flags.append("-DMATE_FMHA_DISABLE_V_GUARD")
     mcc_version = get_mcc_version()
     if mcc_version is not None and mcc_version < _MCC_FMHA_WORKAROUND_CUTOFF:
         flags.extend(("-fno-slp-vectorize", "-DMATE_FMHA_USE_SCALAR_EXP2"))
@@ -702,7 +705,9 @@ def _fmha_fwd(
     if page_table is not None:
         max_num_pages_per_seq = page_table.shape[1]
         num_pages, page_size = k.shape[:2]
-        seqlen_k = max_num_pages_per_seq * page_size
+        # Keep the page-table capacity separate from the scalar logical length.
+        capacity = max_num_pages_per_seq * page_size
+        seqlen_k = capacity if max_seqlen_k is None else min(max_seqlen_k, capacity)
     else:
         num_pages, page_size = 0, 1
         seqlen_k = k.shape[-3]
@@ -1122,6 +1127,11 @@ def _fmha_fwd(
     }
     if return_max_logits:
         constexpr_dict["has_max_logits"] = True
+    if os.getenv("MATE_FMHA_DISABLE_V_GUARD") == "1" and (
+        cu_seqlens_k is not None or seqused_k is not None or page_table is not None
+    ):
+        # Select a separate module so a cached guarded kernel cannot be reused.
+        constexpr_dict["disable_v_guard"] = True
     # print(f"tile_m: {tile_m}, tile_n: {tile_n}")
 
     dispatch_name, mod = _fmha_fwd_module(constexpr_dict)
