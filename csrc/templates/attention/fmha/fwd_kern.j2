@@ -189,7 +189,9 @@ ffi::Array<ffi::Any> {{ func_name }} (
   int const max_num_pages_per_seq = PagedKV ? page_table.value().size(1) : 1;
   int const num_pages = PagedKV ? static_cast<int>(k.size(0)) : 0;
   int const page_size = PagedKV ? static_cast<int>(k.size(1)) : 1;
-  int const seqlen_k = PagedKV ? max_num_pages_per_seq * page_size : static_cast<int>(HasCuseqlensK ? max_seqlen_kv.value() : k.size(1));
+  int const paged_k_capacity = max_num_pages_per_seq * page_size;
+  int const seqlen_k = PagedKV ? std::min(max_seqlen_kv.value_or(paged_k_capacity), paged_k_capacity)
+                              : static_cast<int>(HasCuseqlensK ? max_seqlen_kv.value() : k.size(1));
   int const total_q = static_cast<int>(HasCuseqlensQ ? q.size(0) : batch_size * q.size(1));
   int const total_k = static_cast<int>(HasCuseqlensK ? k.size(0) : batch_size * k.size(1));
   int const headdim = static_cast<int>(q.size(-1));
@@ -435,6 +437,8 @@ ffi::Array<ffi::Any> {{ func_name }} (
     .ptr_V = static_cast<Element*>(params.v_ptr),
     .headdim_V = params.dv,
     .stride_V = {params.v_row_stride, _1{}, params.v_head_stride, HasCuseqlensK ? 0 : params.v_batch_stride},
+    .total_k = params.total_k,
+    .seqlen_k_static = params.seqlen_k,
 
     // AppendKV
     .ptr_K_new = static_cast<Element const*>(params.knew_ptr),
@@ -458,7 +462,7 @@ ffi::Array<ffi::Any> {{ func_name }} (
 
     // PageTable Args
     .ptr_pagetable = params.page_table,
-    .shape_pagetable = {HasKvBatchIdx ? params.b_k : params.b, PagedKV ? params.seqlen_k / params.page_size : 0},
+    .shape_pagetable = {HasKvBatchIdx ? params.b_k : params.b, PagedKV ? max_num_pages_per_seq : 0},
     .stride_pagetable = {params.page_table_batch_stride, _1{}},
 
     // Scale

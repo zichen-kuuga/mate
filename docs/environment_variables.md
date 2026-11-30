@@ -44,6 +44,7 @@ imported.
 | `MATE_WORKSPACE_BASE` | home directory | Base directory for the MATE cache workspace. |
 | `MATE_DISABLE_JIT` | `0` | Disable runtime JIT and require matching AOT modules. |
 | `MATE_JIT_VERBOSE` | `0` | Show verbose ninja output for runtime JIT builds. |
+| `MATE_FMHA_DISABLE_V_GUARD` | `0` | Set to `1` to compile out V-tail clearing in MP31 MUTLASS FlashAttention forward. This selects a separate JIT module. |
 
 Runtime loading prefers a matching AOT library when one exists.
 `MATE_DISABLE_JIT=1` switches to AOT-only behavior and raises an error if no

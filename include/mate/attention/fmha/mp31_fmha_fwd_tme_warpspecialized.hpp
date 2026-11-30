@@ -6,6 +6,7 @@
 #include <mute/tensor.hpp>
 #include <mutlass/gemm/collective/collective_builder.hpp>
 
+#include "../../common/barrier_mp31.hpp"
 #include "../../common/mma_mp31_sqmma.hpp"
 #include "../../common/numeric_conversion.hpp"
 #include "block_info.hpp"
@@ -161,7 +162,19 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       UseLSULoadQ || UseLSULoadK || UseLSULoadV ? mutlass::NumThreadsPerWarpSquad : mutlass::NumThreadsPerWarp;
   static constexpr bool SingleProducerWarp = NumProducerThreads == mutlass::NumThreadsPerWarp;
 
-  static constexpr bool IntraWarpSquadOverlap = !HasQv || (InKernelTranspose && StagesV_ >= 2);
+#if defined(MATE_FMHA_DISABLE_V_GUARD)
+  static constexpr bool ClearVarlenVTail = false;
+#else
+  static constexpr bool ClearVarlenVTail = HasCuseqlensK || HasSequsedK || IsPagedKV;
+#endif
+  static constexpr int NumVTailClearBarriers = ClearVarlenVTail ? mate::Mp31AsyncBarrier::NumBarriers : 0;
+
+  // A tiled K/V pipeline can fill with K[next] before all V[first] chunks arrive.
+  // Use the per-chunk PV path when the guarded prologue cannot reserve them together.
+  static constexpr bool GuardNeedsChunkedPV =
+      ClearVarlenVTail && IsHeadDimTiled && !HasQv && QKIterations + PVIterations > StagesV_;
+  static constexpr bool IntraWarpSquadOverlap =
+      !GuardNeedsChunkedPV && (!HasQv || (InKernelTranspose && StagesV_ >= 2));
 
   static constexpr bool IsMmaPvRS = false;
 
@@ -183,6 +196,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
   static constexpr int MaxBarPerStageRatio = IsHeadDimTiled ? 2 : 4;
 
   static constexpr int AdditionalBarrier = static_cast<int>(FwdNamedBarriers::NumFwdNamedBarriers) +
+                                           NumVTailClearBarriers +
                                            static_cast<int>(mutlass::arch::AsyncBarrier::ReservedAsyncBarrierCount);
 
   using BarPerStageRatioHelper =
@@ -633,6 +647,8 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     Element* const       ptr_V;
     int32_t const        headdim_V;
     StrideQKV const      stride_V;
+    int32_t const        total_k;
+    int32_t const        seqlen_k_static;
 
     // AppendKV
     Element const* const ptr_K_new;
@@ -714,6 +730,8 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     PermutedShapeV const permuted_shape_V;
     int32_t const        headdim_V;
     StrideQKV const      stride_V;
+    int32_t const        total_k;
+    int32_t const        seqlen_k_static;
 
     // AppendKV
     Element const* const ptr_K_new;
@@ -932,7 +950,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     attention_chunk_divmod.divisor = args.attention_chunk;
 
     RobustDescriptor desc_page_table =
-        make_robust_desc(args.ptr_pagetable, cosize_64(make_layout(args.shape_pagetable)));
+        make_robust_desc(args.ptr_pagetable, cosize_64(make_layout(args.shape_pagetable, args.stride_pagetable)));
 
     // SHOW(shape_Q_packed);
     // SHOW(stride_Q_packed);
@@ -969,6 +987,8 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
         .permuted_shape_V = permuted_shape_V,
         .headdim_V        = args.headdim_V,
         .stride_V         = args.stride_V,
+        .total_k          = args.total_k,
+        .seqlen_k_static  = args.seqlen_k_static,
 
         // AppendKV
         .ptr_K_new    = args.ptr_K_new,
@@ -1681,6 +1701,53 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
     auto release_pv = [&](auto state) { pipeline_vt.consumer_release(state); };
 
+    auto clear_v_tail = [&](auto const& state, int const valid_rows) {
+      // SmemLayoutVMmaPV is (head dim, keys, stages): the key index is the second mode.
+      // The head-dim mode is contiguous and 16B aligned, so clear a 16B chunk per store.
+      Tensor               sV_tile         = sV(_, _, state.index());
+      constexpr int        Dims            = decltype(size<0>(sV_tile))::value;
+      constexpr int        Keys            = decltype(size<1>(sV_tile))::value;
+      static constexpr int Vec             = 16 / (sizeof_bits<Element>::value / 8);
+      constexpr int        Vecs            = Dims / Vec;
+      constexpr int        Chunks          = Keys * Vecs;
+      constexpr int        ChunksPerThread = (Chunks + NumMmaThreads - 1) / NumMmaThreads;
+      uint4 const          zero            = uint4{0, 0, 0, 0};
+      MUTE_UNROLL
+      for (int i = 0; i < ChunksPerThread; ++i) {
+        int const chunk = thread_idx + i * NumMmaThreads;
+        if (chunk < Chunks) {
+          int const key = chunk / Vecs;
+          int const vec = chunk - key * Vecs;
+          if (key >= valid_rows) {
+            *reinterpret_cast<uint4*>(&sV_tile(vec * Vec, key)) = zero;
+          }
+        }
+      }
+    };
+
+    // Only the first tile in the reverse traversal can contain rows past seqlen_k.
+    int v_tail_valid_rows = TileN;
+    if constexpr (ClearVarlenVTail) {
+      if constexpr (HasCuseqlensK && !UseLSULoadV) {
+        // TME already zero-fills the rows beyond the packed descriptor.
+        if (seqlen_info.offset_k + seqlen_info.seqlen_k < params.total_k) {
+          v_tail_valid_rows = static_cast<int>(seqlen_info.seqlen_k) - (n_block_max - 1) * TileN;
+        }
+      } else {
+        v_tail_valid_rows = static_cast<int>(seqlen_info.seqlen_k) - (n_block_max - 1) * TileN;
+      }
+    }
+    mate::Mp31AsyncBarrier v_tail_clear_barrier(reinterpret_cast<uint64_t>(&barrier_storage->VTailClear));
+    auto                   clear_loaded_v_tail = [&](auto const& state) {
+      if constexpr (ClearVarlenVTail) {
+        if (v_tail_valid_rows < TileN) {
+          clear_v_tail(state, v_tail_valid_rows);
+          __syncwarp();
+          v_tail_clear_barrier.sync();
+        }
+      }
+    };
+
     R2STiledCopy tiled_copy_r2s;
     ThrCopy      thr_copy_r2s = tiled_copy_r2s.get_thread_slice(thread_idx);
     Tensor       tPsP         = thr_copy_r2s.partition_D(sP);
@@ -1836,10 +1903,13 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       return retained_kp_state;
     };
 
-    auto gemm_pv_chunks = [&]() {
+    auto gemm_pv_chunks = [&](auto clear_first) {
       for_each(pv_iter_seq, [&](auto pv_iter) {
         auto state = take_next_state(smem_pipe_read_vt, reserve_v_before_release);
         wait_pv(state);
+        if constexpr (decltype(clear_first)::value) {
+          clear_loaded_v_tail(state);
+        }
         gemm_pv(state, pv_iter);
         mate::warpsquad_commit_batch();
         mate::warpsquad_wait<0>();
@@ -1944,6 +2014,20 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       clear(acc_qk);
 
       gemm_qk_chunks(acc_qk);
+
+      if constexpr (ClearVarlenVTail) {
+        if (v_tail_valid_rows < TileN) {
+          // Producer can acquire K[next] before issuing V[first]. Release K[first]
+          // through QK before waiting on V, especially with a single K stage.
+          auto v_tail_state = smem_pipe_read_vt;
+          MUTLASS_PRAGMA_UNROLL
+          for (int pv_iter = 0; pv_iter < PVIterations; ++pv_iter) {
+            wait_pv(v_tail_state);
+            clear_loaded_v_tail(v_tail_state);
+            ++v_tail_state;
+          }
+        }
+      }
 
       apply_softcap(acc_qk);
 
@@ -2107,7 +2191,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       ++smem_pipe_read_q;
 
       // Last PV MMA
-      gemm_pv_chunks();
+      gemm_pv_chunks(mute::false_type{});
     } else {
       auto fwd_step = [&](int const n_block, auto mask_fn, auto is_first_iter_type, auto check_inf_type) {
         static constexpr bool IsFirstIter = decltype(is_first_iter_type)::value;
@@ -2158,7 +2242,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
           arrive_on_P_write_barrier();
         }
 
-        gemm_pv_chunks();
+        gemm_pv_chunks(is_first_iter_type);
         if constexpr (ReuseKPStorage) {
           pipeline_k.consumer_release(retained_kp_state);
         }
@@ -2209,6 +2293,12 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     if constexpr (HasQv) {
       pipeline_qv.consumer_release(smem_pipe_read_qv);
       ++smem_pipe_read_qv;
+    }
+    if constexpr (ClearVarlenVTail && PVIterations % 2 != 0) {
+      if (v_tail_valid_rows < TileN) {
+        // Finish the pair before the next mma() recreates the barrier at slot zero.
+        v_tail_clear_barrier.sync();
+      }
     }
     ++work_idx;
 

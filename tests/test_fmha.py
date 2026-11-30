@@ -798,3 +798,51 @@ def test_kvcache_qv_rotary_layout(dtype, head_dim_v, page_size, rotary_interleav
         num_splits=0,
     )
     _run_fmha_workload(workload)
+
+
+@pytest.mark.mate_dry_run
+@supported_musa_compute_capability([31])
+@pytest.mark.parametrize("layout", ["packed", "dense", "paged-lsu", "paged-tme"])
+@torch.inference_mode()
+def test_fmha_v_tail_nan(layout):
+    options = {"device": "musa", "dtype": torch.float16}
+    valid, heads, dim = 65, 8, 128
+    if layout == "packed":
+        q = torch.ones((2, heads, dim), **options)
+        k = torch.ones((2 * valid, heads, dim), **options)
+        v = k.clone()
+        v[valid:] = float("nan")
+        out = flash_attn_varlen_func(
+            q,
+            k,
+            v,
+            cu_seqlens_q=torch.tensor([0, 1, 2], device="musa", dtype=torch.int32),
+            cu_seqlens_k=torch.tensor(
+                [0, valid, 2 * valid], device="musa", dtype=torch.int32
+            ),
+            max_seqlen_q=1,
+            max_seqlen_k=valid,
+            backend="mutlass",
+        )[:1]
+    else:
+        q = torch.ones((1, 1, heads, dim), **options)
+        if layout == "dense":
+            k = torch.ones((1, 128, heads, dim), **options)
+            v = k.clone()
+            v[:, valid:] = float("nan")
+            seqlen = torch.tensor([valid], device="musa", dtype=torch.int32)
+            out = flash_attn_varlen_func(q, k, v, seqused_k=seqlen, backend="mutlass")
+        else:
+            page_size = 32 if layout == "paged-lsu" else 64
+            num_pages = (valid + page_size - 1) // page_size
+            k = torch.ones((num_pages, page_size, heads, dim), **options)
+            v = k.clone()
+            v[-1, valid % page_size :] = float("nan")
+            page_table = torch.arange(num_pages, device="musa", dtype=torch.int32)[
+                None, :
+            ]
+            out = flash_attn_varlen_func(
+                q, k, v, page_table=page_table, max_seqlen_k=valid, backend="mutlass"
+            )
+    raise_complete_if_dry_run()
+    assert not torch.isnan(out).any()
