@@ -176,6 +176,12 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
   static constexpr bool IntraWarpSquadOverlap =
       !GuardNeedsChunkedPV && (!HasQv || (InKernelTranspose && StagesV_ >= 2));
 
+#if defined(MATE_ENABLE_BATCH_INVARIANT)
+  static constexpr bool QvBeforeQk = InKernelTranspose && !OnlyQv;
+#else
+  static constexpr bool QvBeforeQk = false;
+#endif
+
   static constexpr bool IsMmaPvRS = false;
 
   static constexpr int StagesQ         = 1;
@@ -1817,9 +1823,7 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
 
     auto gemm_qv = [&](auto& acc_score, auto state, auto pv_iter) {
       wait_v(state);
-      if constexpr (IsFP8 && HasQv && IsHeadDimTiled) {
-        mute::gemm(tiled_mma_qv, tSrQv(_, _, _, pv_iter), tSrV(_, _, _, state.index()), acc_score);
-      } else if constexpr (IsFP8) {
+      if constexpr (IsFP8 && !IsHeadDimTiled && !QvBeforeQk) {
         Tensor acc_qv = make_fragment_like(acc_score);
         clear(acc_qv);
         mute::gemm(tiled_mma_qv, tSrQv(_, _, _, pv_iter), tSrV(_, _, _, state.index()), acc_qv);
@@ -1839,6 +1843,26 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
     auto gemm_qk = [&](auto& acc_qk, auto state, auto qk_iter) {
       if constexpr (!OnlyQv) {
         mute::gemm(tiled_mma_qk, tSrQ(_, _, _, qk_iter), tSrK(_, _, _, state.index()), acc_qk);
+      }
+    };
+
+    auto gemm_qk_qv = [&](auto& acc_score, auto k_state, auto k_iter, auto v_state) {
+      if constexpr (QvBeforeQk && IsFP8) {
+        // FP8 descales apply to the two dot products independently.
+        Tensor acc_qv = make_fragment_like(acc_score);
+        clear(acc_qv);
+        gemm_qv(acc_qv, v_state, _0{});
+        gemm_qk(acc_score, k_state, k_iter);
+        MUTLASS_PRAGMA_UNROLL
+        for (int i = 0; i < size(acc_score); ++i) {
+          acc_score(i) = acc_score(i) * qk_descale + acc_qv(i) * qv_descale;
+        }
+      } else if constexpr (QvBeforeQk) {
+        gemm_qv(acc_score, v_state, _0{});
+        gemm_qk(acc_score, k_state, k_iter);
+      } else {
+        gemm_qk(acc_score, k_state, k_iter);
+        gemm_qv(acc_score, v_state, _0{});
       }
     };
 
@@ -1878,16 +1902,16 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
       for_each(qk_iter_seq, [&](auto qk_iter) {
         auto state = take_next_state(smem_pipe_read_k, reserve_k_before_release);
         wait_k(state);
-        gemm_qk(acc_qk, state, qk_iter);
         if constexpr (InKernelTranspose) {
           auto qv_v_state = take_next_state(smem_pipe_read_v, reserve_v_before_release);
-          gemm_qv(acc_qk, qv_v_state, _0{});
+          gemm_qk_qv(acc_qk, state, qk_iter, qv_v_state);
           mate::warpsquad_commit_batch();
           mate::warpsquad_wait<0>();
           pipeline_k.consumer_release(state);
           pipeline_v.consumer_release(qv_v_state);
           advance_cursor_after_release(smem_pipe_read_v, reserve_v_before_release);
         } else {
+          gemm_qk(acc_qk, state, qk_iter);
           if constexpr (!OnlyQv) {
             mate::warpsquad_commit_batch();
             mate::warpsquad_wait<0>();
@@ -2078,11 +2102,12 @@ struct Mp31FmhaFwdTmeWarpSpecialized {
           pipeline_k.consumer_release(current_state);
         });
 
-        gemm_qk(acc_qk, state, back(qk_iter_seq));
         PipelineVState qv_v_state;
         if constexpr (InKernelTranspose) {
           qv_v_state = take_next_state(smem_pipe_read_v, reserve_v_before_release);
-          gemm_qv(acc_qk, qv_v_state, _0{});
+          gemm_qk_qv(acc_qk, state, back(qk_iter_seq), qv_v_state);
+        } else {
+          gemm_qk(acc_qk, state, back(qk_iter_seq));
         }
         mate::warpsquad_commit_batch();
 

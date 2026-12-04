@@ -123,6 +123,7 @@ the Python process; the helper reads and caches the value on first use.
 | `MATE_EXTRA_MUSAFLAGS` | empty | Extra `mcc` flags for JIT builds. |
 | `MATE_EXTRA_LDFLAGS` | empty | Extra linker flags for JIT builds. |
 | `MATE_MCC` | auto-detected | Override the `mcc` compiler path used by JIT builds. |
+| `MATE_ENABLE_BATCH_INVARIANT` | `0` | Set to `1` to enable batch-invariant execution where supported. |
 | `MATE_MUBIN_SOURCE_DIR` | unset | Build `mate-mubin` from an existing complete artifact cache instead of downloading the payload. |
 
 MATE JIT builds also honor common build-tool variables such as `CXX` for the
