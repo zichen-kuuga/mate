@@ -1,5 +1,6 @@
 import functools
 import math
+import os
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Sequence
 
@@ -426,6 +427,8 @@ def _fmha_get_metadata(
     fmha_metadata_impl = mod.get_function(dispatch_name)
 
     if not skip_kernel_launch_if_dry_run():
+        if os.getenv("MATE_ENABLE_BATCH_INVARIANT") == "1":
+            num_splits = 1
         fmha_metadata_impl(
             batch_size,
             num_heads_q,

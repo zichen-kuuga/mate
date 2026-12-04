@@ -53,6 +53,8 @@ _MCC_FMHA_FP16_CVT_WORKAROUND_CUTOFF = Version("5.3.0")
 
 def _get_fmha_fwd_extra_cuda_cflags(config: Mapping[str, object]) -> list[str]:
     flags = list(FMHA_FWD_EXTRA_CUDA_CFLAGS)
+    if config.get("batch_invariant"):
+        flags.append("-DMATE_ENABLE_BATCH_INVARIANT")
     if config.get("disable_v_guard"):
         flags.append("-DMATE_FMHA_DISABLE_V_GUARD")
     mcc_version = get_mcc_version()
@@ -1127,6 +1129,8 @@ def _fmha_fwd(
     }
     if return_max_logits:
         constexpr_dict["has_max_logits"] = True
+    if os.getenv("MATE_ENABLE_BATCH_INVARIANT") == "1":
+        constexpr_dict["batch_invariant"] = True
     if os.getenv("MATE_FMHA_DISABLE_V_GUARD") == "1" and (
         cu_seqlens_k is not None or seqused_k is not None or page_table is not None
     ):
