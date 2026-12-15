@@ -123,6 +123,15 @@ def tilelang_kkt_solve(
         for j_s, j_t in T.Parallel(block_S, block_S):
             if j_s < j_t:
                 a64_fragment[j_s, j_t] = 0.0
+        # MUSA-100063: the 32x32 diagonal-block inverse below couples every row
+        # of a block, so tail rows past valid_seqs (the next sequence's tokens
+        # in packed varlen, or stale residue) would be folded into this
+        # sequence's valid rows. a64_fragment is a register fragment, so this
+        # register-only pass needs no barrier; full chunks skip it entirely.
+        if valid_seqs < block_S:
+            for j_s, j_t in T.Parallel(block_S, block_S):
+                if j_s >= valid_seqs or j_t >= valid_seqs:
+                    a64_fragment[j_s, j_t] = 0.0
 
         # Load b
         if right <= seq_end_idx:

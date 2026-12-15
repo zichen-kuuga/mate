@@ -277,6 +277,9 @@ def tilelang_fused_chunk_gdn_prefill(
             with T.ws(0):
                 w_local = T.alloc_local([4], accum_dtype)
                 for i_s in T.serial(num_iters):
+                    valid_seqs = T.min(
+                        seq_end_idx - seq_start_idx - i_s * block_S, block_S
+                    )
                     T.barrier_wait(h_is_ready, i_s % 2)
                     T.barrier_wait(k_is_ready[i_s % 2], consumer_phase(i_s))
                     # U = K @ S
@@ -316,9 +319,15 @@ def tilelang_fused_chunk_gdn_prefill(
                                     )
                                 for j_u in T.vectorized(4):
                                     j_s = j_r * 16 + ldg_ty
+                                    # MUSA-100063: W's tail rows must be
+                                    # exactly zero before Ag @ W, otherwise a
+                                    # non-finite neighbour row is blended into
+                                    # valid Vd rows through 0 * NaN.
                                     v_shared[
                                         j_s, ldg_tx * 8 + j_p * 64 + j_q * 4 + j_u
-                                    ] = w_local[j_u]
+                                    ] = T.if_then_else(
+                                        j_s < valid_seqs, w_local[j_u], 0.0
+                                    )
                     T.barrier_arrive(gb_is_free[i_s % 2])
 
                     T.barrier_wait(inv_is_ready[i_s % 2], consumer_phase(i_s))
@@ -337,8 +346,12 @@ def tilelang_fused_chunk_gdn_prefill(
                     T.barrier_arrive(inv_is_free[i_s % 2])
                     T.barrier_wait(vd_is_free, T.bitwise_xor(i_s % 2, 1))
                     for j_s, j_v in T.Parallel(block_S, DV):
-                        v_shared[j_s, perm_dv(j_v)] = uv_fragment[j_s, j_v]
-                        vd_shared[j_s, perm_dv(j_v)] = uv_fragment[j_s, j_v]
+                        v_shared[j_s, perm_dv(j_v)] = T.if_then_else(
+                            j_s < valid_seqs, uv_fragment[j_s, j_v], 0.0
+                        )
+                        vd_shared[j_s, perm_dv(j_v)] = T.if_then_else(
+                            j_s < valid_seqs, uv_fragment[j_s, j_v], 0.0
+                        )
                     T.lma_wait()
                     T.barrier_arrive(vd_is_ready)
 
@@ -379,8 +392,6 @@ def tilelang_fused_chunk_gdn_prefill(
                     )
                     T.warpgroup_commit_batch()
                     T.warpgroup_wait(0)
-                    T.barrier_arrive(a_is_free[i_s % 2])
-                    T.barrier_arrive(v_is_free)
                     # S2[S] O.  o_fragment's DV register order is not natural;
                     # remap it while storing directly to the global output.
                     for j_s, j_v in T.Parallel(block_S, DV):
@@ -390,6 +401,8 @@ def tilelang_fused_chunk_gdn_prefill(
                                 if use_state_indices
                                 else o_fragment[j_s, j_v]
                             )
+                    T.barrier_arrive(a_is_free[i_s % 2])
+                    T.barrier_arrive(v_is_free)
 
             with T.ws(2, 3, 4, 5):
                 # Initialize S
@@ -473,17 +486,27 @@ def tilelang_fused_chunk_gdn_prefill(
 
                     # Ag = G * Ar * b
                     T.barrier_wait(a_is_ready[i_s % 2], consumer_phase(i_s))
+                    # MUSA-100063: rows past valid_seqs hold the *next*
+                    # sequence's tokens (packed varlen) or stale residue.
+                    # Select them to exactly zero instead of multiplying by a
+                    # zero gate so a non-finite neighbour cannot leak in.
                     for j_s, j_t in T.Parallel(block_S, block_S):
-                        pa_shared[i_s % 2, j_s, j_t] = (
+                        pa_shared[i_s % 2, j_s, j_t] = T.if_then_else(
+                            j_s < valid_seqs and j_t <= j_s,
                             g_fragment[j_s, j_t]
                             * pa_shared[i_s % 2, j_s, j_t]
-                            * b_shared[i_s % 2, j_t]
+                            * b_shared[i_s % 2, j_t],
+                            0.0,
                         )
                     T.lma_wait()
                     T.barrier_arrive(inv_is_ready[i_s % 2])
                     T.barrier_wait(scaled_k_is_ready, i_s % 2)
                     for j_s, j_k in T.Parallel(block_S, DK):
-                        scaled_k_shared[j_s, j_k] *= g_exp_rev_shared[i_s % 2, j_s]
+                        scaled_k_shared[j_s, j_k] = T.if_then_else(
+                            j_s < valid_seqs,
+                            scaled_k_shared[j_s, j_k] * g_exp_rev_shared[i_s % 2, j_s],
+                            0.0,
+                        )
 
                     T.warpgroup_wait(0)
                     T.barrier_arrive(q_is_free[i_s % 2])
@@ -496,8 +519,10 @@ def tilelang_fused_chunk_gdn_prefill(
                     T.barrier_wait(inv_is_free[i_s % 2], consumer_phase(i_s))
                     # Pg = s * G * P
                     for j_s, j_t in T.Parallel(block_S, block_S):
-                        pa_shared[i_s % 2, j_s, j_t] = (
-                            g_fragment[j_s, j_t] * p_fragment[j_s, j_t] * scale
+                        pa_shared[i_s % 2, j_s, j_t] = T.if_then_else(
+                            j_s < valid_seqs and j_t <= j_s,
+                            g_fragment[j_s, j_t] * p_fragment[j_s, j_t] * scale,
+                            0.0,
                         )
                     T.lma_wait()
                     T.barrier_arrive(p_is_ready[i_s % 2])
